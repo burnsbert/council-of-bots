@@ -1,0 +1,6 @@
+node_modules/
+.council-of-bots/
+.converso/
+test-results/
+*.tgz
+.playwright-mcp/

@@ -1,0 +1,52 @@
+{
+  "name": "@burnsbert/council-of-bots",
+  "version": "0.2.0",
+  "description": "Local collaboration rooms for coding agents and humans",
+  "type": "module",
+  "bin": {
+    "council-of-bots": "bin/council-of-bots.js",
+    "council": "bin/council-of-bots.js",
+    "converso": "bin/council-of-bots.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "postinstall": "node bin/council-of-bots.js seed-personas",
+    "launch": "node bin/council-of-bots.js launch",
+    "start": "node bin/council-of-bots.js start",
+    "test": "node --test --test-concurrency=1",
+    "check": "node --check src/config.js && node --check src/persona.js && node --check src/store.js && node --check src/server.js && node --check src/mcp.js && node --check src/discussion.js && node --check src/participants.js && node --check src/engines.js && node --check src/adapters.js && node --check src/process.js && node --check src/bound-mcp.js && node --check bin/council-of-bots.js && node --check bin/converso.js && node --check scripts/install.mjs && node --check web/app.js && node --check web/theme.js"
+  },
+  "files": [
+    "bin",
+    "scripts",
+    "src",
+    "web",
+    "skills",
+    "persona-templates",
+    "personas/.gitignore",
+    "install.sh",
+    "install.ps1",
+    "PLAN.md",
+    "tech-design-converso.md",
+    "tech-design-converso.html",
+    "VERIFICATION.md",
+    "MANAGED-SESSIONS.md",
+    "COUNCIL-INSPIRATION.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/burnsbert/council-of-bots.git"
+  },
+  "devDependencies": {
+    "prettier": "^3.10.1"
+  }
+}

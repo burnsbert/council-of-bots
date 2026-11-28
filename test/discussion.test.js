@@ -213,7 +213,8 @@ test("managed and external members share HTTP bid ordering, passes and end-of-ro
         start: async () => {},
         turn: (text) =>
           new Promise((resolve) => {
-            if (text.startsWith("BID REQUEST")) resolveBid = resolve;
+            if (text.startsWith("ROUND ZERO")) resolve("Prepared");
+            else if (text.startsWith("BID REQUEST")) resolveBid = resolve;
             else resolveSpeech = resolve;
           }),
         stop: async () => {
@@ -584,7 +585,7 @@ test("rooms default to 5-round budget, allow lower/higher budgets, migrate v3 DB
       migrated.room("11111111-1111-1111-1111-111111111111").roundBudget,
       5,
     );
-    assert.equal(migrated.get("PRAGMA user_version").user_version, 4);
+    assert.equal(migrated.get("PRAGMA user_version").user_version, 6);
   } finally {
     migrated.close();
   }

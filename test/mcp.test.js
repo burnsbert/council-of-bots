@@ -43,6 +43,7 @@ test("two real stdio MCP connections of one engine converse, receive alerts, pub
     return JSON.parse(r.content[0].text);
   };
   assert.ok((await a.listTools()).tools.some((t) => t.name === "wait"));
+  assert.equal((await invoke(a, "personas")).temperaments.length, 7);
   assert.deepEqual(
     (await invoke(a, "personas")).personas,
     (await invoke(a, "souls")).souls,
@@ -50,6 +51,12 @@ test("two real stdio MCP connections of one engine converse, receive alerts, pub
   const createdRoom = await invoke(a, "create_room", {
     title: "MCP conversation",
     roundBudget: 7,
+    attachments: [
+      {
+        name: "brief.txt",
+        content: Buffer.from("Shared brief").toString("base64"),
+      },
+    ],
   });
   assert.equal(createdRoom.room.roundBudget, 7);
   const roomId = createdRoom.room.id;
@@ -61,10 +68,19 @@ test("two real stdio MCP connections of one engine converse, receive alerts, pub
     engine: "Codex",
     model: "same-model",
     personaPath: persona,
-    bid: 5,
+    temperament: "perfectionist",
   });
   assert.equal(joined.member.name, "Lucy");
+  assert.equal(joined.temperament.id, "perfectionist");
+  assert.match(joined.agentInstructions, /Adopt a perfectionist temperament/);
   assert.ok(!joined.token);
+  assert.equal(joined.state.attachments.length, 1);
+  await invoke(a, "preparation_done", { roomId });
+  await invoke(a, "bid", {
+    roomId,
+    roundId: joined.rounds.bidRoundId,
+    value: 5,
+  });
   const legacyPersona = join(root, "SOUL.md");
   writeFileSync(legacyPersona, "# Frank\nA practical engineer.");
   const frank = await invoke(b, "join", {
@@ -76,6 +92,7 @@ test("two real stdio MCP connections of one engine converse, receive alerts, pub
     bid: 5,
   });
   assert.equal(frank.persona.name, "Frank");
+  assert.equal(frank.temperament.id, "analytical");
   app.participants.queue(roomId);
   const alerts = [];
   b.setNotificationHandler(LoggingMessageNotificationSchema, (n) =>
@@ -141,6 +158,24 @@ test("two real stdio MCP connections of one engine converse, receive alerts, pub
   assert.deepEqual(
     await invoke(a, "bid", { roomId, roundId: bidding.bidRoundId, value: 8 }),
     nextBid,
+  );
+  await invoke(b, "bid", { roomId, roundId: bidding.bidRoundId, value: 5 });
+  app.participants.queue(roomId);
+  const researchRound = await invoke(a, "round_state", { roomId });
+  const task = await invoke(a, "research_round", {
+    roomId,
+    roundId: researchRound.roundId,
+    topic: "Brief implications",
+  });
+  await invoke(b, "pass_turn", { roomId, roundId: researchRound.roundId });
+  const document = await invoke(a, "research_results", {
+    roomId,
+    researchId: task.id,
+    content: "Findings based on brief.txt. No external sources consulted.",
+  });
+  assert.match(
+    (await invoke(b, "read_artifact", { roomId, path: document.path })).content,
+    /Findings/,
   );
   // Server-side expiry (401) must clear local bridge state so rejoining does not deadlock.
   const lucyId = app.store

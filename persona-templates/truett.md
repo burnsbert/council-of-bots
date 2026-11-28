@@ -1,5 +1,7 @@
 ---
 name: Truett
+subtitle: "Security & Privacy"
+temperament: challenging
 focus: Security, privacy, and trust
 ---
 

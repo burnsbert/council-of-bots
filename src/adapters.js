@@ -7,21 +7,46 @@ import {
   initializeClaude,
   initializeAcp,
   findAcpConfigOption,
+  isAcpEngine,
+  acpLaunchArgs,
 } from "./engines.js";
 
-function isAcpEngine(engine) {
-  return ["cursor", "grok", "opencode", "opencode2"].includes(engine);
-}
 const BOUND_COUNCIL_TOOL_RE =
-  /^(?:mcp__council_session__|council_session(?::\s*|__|[/:._-]))(?:history|claim_artifact|renew_artifact|release_artifact|read_artifact|publish_artifact|delete_artifact)$/i;
+  /^(?:mcp__council_session__|mcp_council_session\.|council_session(?::\s*|__|[/:._-]))(?:room|history|claim_artifact|renew_artifact|release_artifact|read_artifact|publish_artifact|delete_artifact|channel|channel_history|channel_message|channel_status)$/i;
+
+function mergeAcpToolCall(previous, incoming) {
+  const prev = previous && typeof previous === "object" ? previous : {};
+  const next = incoming && typeof incoming === "object" ? incoming : {};
+  const fields = Object.fromEntries(
+    Object.entries(next).filter(([, value]) => value != null),
+  );
+  const prevMeta =
+    prev._meta && typeof prev._meta === "object" ? prev._meta : null;
+  const nextMeta =
+    fields._meta && typeof fields._meta === "object"
+      ? Object.fromEntries(
+          Object.entries(fields._meta).filter(([, value]) => value != null),
+        )
+      : null;
+  return {
+    ...prev,
+    ...fields,
+    ...(prevMeta || nextMeta ? { _meta: { ...prevMeta, ...nextMeta } } : {}),
+  };
+}
 
 function isScopedCouncilTool(toolCall) {
   if (!toolCall || typeof toolCall !== "object") return false;
   if (toolCall.kind === "execute") return false;
   // Check only the host-reported tool identity, never model-controlled rawInput.
-  const candidates = [toolCall.toolName, toolCall.name, toolCall.title].filter(
-    (v) => typeof v === "string",
-  );
+  const candidates = [
+    toolCall.toolName,
+    toolCall.name,
+    toolCall._meta?.tool_name,
+    toolCall._meta?.toolName,
+  ].filter((v) => typeof v === "string" && v.trim());
+  if (!candidates.length && typeof toolCall.title === "string")
+    candidates.push(toolCall.title);
   return candidates.some((s) => BOUND_COUNCIL_TOOL_RE.test(s.trim()));
 }
 function acpPermissionOutcome(params) {
@@ -62,14 +87,20 @@ export class AgentSession {
     this.stopped = false;
     this.sentInstructions = false;
     this.deferredInstructions = "";
+    this.acpToolCalls = new Map();
   }
   async start() {
     const c = this.config;
-    const bridge = {
-      command: process.execPath,
-      args: [fileURLToPath(new URL("./bound-mcp.js", import.meta.url))],
-      env: { COUNCIL_BINDING: c.bindingPath },
-    };
+    const bridge = c.setupOnly
+      ? null
+      : {
+          command: process.execPath,
+          args: [
+            c.bridgeScript ||
+              fileURLToPath(new URL("./bound-mcp.js", import.meta.url)),
+          ],
+          env: { COUNCIL_BINDING: c.bindingPath },
+        };
     let args;
     const acp = isAcpEngine(c.engine);
     if (c.engine === "codex") args = ["app-server"];
@@ -92,29 +123,36 @@ export class AgentSession {
         ...(c.effort ? ["--effort", c.effort] : []),
         "--strict-mcp-config",
         "--mcp-config",
-        JSON.stringify({ mcpServers: { council_session: bridge } }),
+        JSON.stringify({
+          mcpServers: bridge ? { council_session: bridge } : {},
+        }),
         "--permission-mode",
         "dontAsk",
-        "--allowedTools",
-        "mcp__council_session__*",
+        ...(bridge ? ["--allowedTools", "mcp__council_session__*"] : []),
         ...(systemPrompt ? ["--append-system-prompt", systemPrompt] : []),
       ];
     } else if (c.engine === "cursor") {
       mkdirSync(join(c.workspace, ".cursor"), { recursive: true });
       writeFileSync(
         join(c.workspace, ".cursor", "mcp.json"),
-        JSON.stringify({ mcpServers: { council_session: bridge } }, null, 2),
+        JSON.stringify(
+          { mcpServers: bridge ? { council_session: bridge } : {} },
+          null,
+          2,
+        ),
       );
       args = ["acp"];
-    } else if (c.engine === "grok") {
-      args = ["--no-auto-update", "agent", "stdio"];
-    } else if (c.engine === "opencode" || c.engine === "opencode2") {
-      args = ["acp"];
+    } else if (acp) {
+      args = acpLaunchArgs(c.engine);
     } else {
       mkdirSync(join(c.workspace, ".agents"), { recursive: true });
       writeFileSync(
         join(c.workspace, ".agents", "mcp_config.json"),
-        JSON.stringify({ mcpServers: { council_session: bridge } }, null, 2),
+        JSON.stringify(
+          { mcpServers: bridge ? { council_session: bridge } : {} },
+          null,
+          2,
+        ),
       );
       args = [
         "--input-format",
@@ -126,7 +164,9 @@ export class AgentSession {
         "--mode",
         "accept-edits",
         "--settings",
-        JSON.stringify({ permissions: { allow: ["mcp(council_session/*)"] } }),
+        JSON.stringify({
+          permissions: { allow: bridge ? ["mcp(council_session/*)"] : [] },
+        }),
         "--disable-slash-commands",
       ];
     }
@@ -139,6 +179,25 @@ export class AgentSession {
     this.p.on("message", (m) => {
       if (this.stopped || this.p.closed || this.p.lastError) return;
       try {
+        if (
+          acp &&
+          m.method === "session/update" &&
+          m.params?.sessionId === this.sessionId
+        ) {
+          const update = m.params.update;
+          if (
+            ["tool_call", "tool_call_update"].includes(update?.sessionUpdate) &&
+            update.toolCallId
+          ) {
+            this.acpToolCalls.set(
+              update.toolCallId,
+              mergeAcpToolCall(
+                this.acpToolCalls.get(update.toolCallId),
+                update,
+              ),
+            );
+          }
+        }
         // No hidden approval UI: deny unsupported interactive requests explicitly.
         if (c.engine === "codex" && m.id != null && m.method) {
           if (m.method === "item/permissions/requestApproval")
@@ -159,7 +218,16 @@ export class AgentSession {
             this.p.send({
               jsonrpc: "2.0",
               id: m.id,
-              result: acpPermissionOutcome(m.params),
+              result: acpPermissionOutcome({
+                ...m.params,
+                toolCall:
+                  !c.setupOnly && m.params?.sessionId === this.sessionId
+                    ? mergeAcpToolCall(
+                        this.acpToolCalls.get(m.params?.toolCall?.toolCallId),
+                        m.params?.toolCall,
+                      )
+                    : null,
+              }),
             });
           else
             this.p.send({
@@ -195,27 +263,33 @@ export class AgentSession {
         approvalPolicy: "never",
         sandbox: "read-only",
         developerInstructions: c.instructions,
-        config: {
-          "mcp_servers.council_session": {
-            ...bridge,
-            enabled: true,
-            default_tools_approval_mode: "approve",
-          },
-        },
+        ...(bridge
+          ? {
+              config: {
+                "mcp_servers.council_session": {
+                  ...bridge,
+                  enabled: true,
+                  default_tools_approval_mode: "approve",
+                },
+              },
+            }
+          : {}),
       });
       this.sessionId = r.thread.id;
     } else if (acp) {
       await initializeAcp(this.p);
       const created = await this.p.request("session/new", {
         cwd: c.workspace,
-        mcpServers: [
-          {
-            name: "council_session",
-            command: bridge.command,
-            args: bridge.args,
-            env: [{ name: "COUNCIL_BINDING", value: c.bindingPath }],
-          },
-        ],
+        mcpServers: bridge
+          ? [
+              {
+                name: "council_session",
+                command: bridge.command,
+                args: bridge.args,
+                env: [{ name: "COUNCIL_BINDING", value: c.bindingPath }],
+              },
+            ]
+          : [],
       });
       this.sessionId = created.sessionId;
       let configOptions = created.configOptions || [];
@@ -307,6 +381,7 @@ export class AgentSession {
       }
     }
     if (isAcpEngine(engine)) {
+      this.acpToolCalls.clear();
       let reply = "";
       const listener = (m) => {
         if (

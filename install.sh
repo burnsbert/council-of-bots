@@ -14,4 +14,4 @@ if ! command -v npm >/dev/null 2>&1; then
   exit 1
 fi
 
-exec node "$SCRIPT_DIR/scripts/install.mjs" "$@"
+exec node "$SCRIPT_DIR/scripts/install.mjs" ${1+"$@"}

@@ -1,5 +1,7 @@
 ---
 name: Oren
+subtitle: "Negotiation"
+temperament: supportive
 focus: Incentives, negotiation, and durable agreements
 ---
 

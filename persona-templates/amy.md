@@ -1,5 +1,7 @@
 ---
 name: Amy
+subtitle: "Product Strategy"
+temperament: decisive
 focus: Product strategy and customer value
 ---
 

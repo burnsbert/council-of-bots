@@ -1,3 +1,5 @@
+import { createChannelUI } from "./channels.js";
+import { roundProgress } from "./round-progress.js";
 const $ = (id) => document.getElementById(id);
 const node = (tag, text, cls) => {
   const el = document.createElement(tag);
@@ -5,10 +7,298 @@ const node = (tag, text, cls) => {
   if (cls) el.className = cls;
   return el;
 };
+
+const AGENT_TONES = [
+  "tone-amber",
+  "tone-blue",
+  "tone-emerald",
+  "tone-violet",
+  "tone-coral",
+  "tone-teal",
+];
+function agentTone(name) {
+  const s = String(name || "")
+    .trim()
+    .toLowerCase();
+  if (!s) return "";
+  let hash = 0;
+  for (let i = 0; i < s.length; i++) hash = (hash * 31 + s.charCodeAt(i)) | 0;
+  return AGENT_TONES[Math.abs(hash) % AGENT_TONES.length];
+}
+
+function safeHref(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/api/rooms/")) return trimmed;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+  } catch {}
+  return null;
+}
+
+function appendInlineMarkdown(parent, text) {
+  const tokenRe =
+    /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|\*[^*\n]+?\*|_[^_\n]+?_|\[[^\]\n]+\]\(([^)\s]+)\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  let last = 0;
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > last)
+      parent.append(document.createTextNode(text.slice(last, match.index)));
+    const tok = match[0];
+    if (tok.startsWith("`") && tok.endsWith("`")) {
+      parent.append(node("code", tok.slice(1, -1)));
+    } else if (
+      (tok.startsWith("**") && tok.endsWith("**")) ||
+      (tok.startsWith("__") && tok.endsWith("__"))
+    ) {
+      const strong = node("strong");
+      appendInlineMarkdown(strong, tok.slice(2, -2));
+      parent.append(strong);
+    } else if (tok.startsWith("~~") && tok.endsWith("~~")) {
+      const del = node("del");
+      appendInlineMarkdown(del, tok.slice(2, -2));
+      parent.append(del);
+    } else if (
+      (tok.startsWith("*") && tok.endsWith("*")) ||
+      (tok.startsWith("_") && tok.endsWith("_"))
+    ) {
+      const em = node("em");
+      appendInlineMarkdown(em, tok.slice(1, -1));
+      parent.append(em);
+    } else if (tok.startsWith("[")) {
+      const mid = tok.indexOf("](");
+      const label = tok.slice(1, mid);
+      const href = safeHref(tok.slice(mid + 2, -1));
+      if (href) {
+        const a = node("a", label);
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      } else {
+        parent.append(document.createTextNode(tok));
+      }
+    } else if (/^https?:\/\//.test(tok)) {
+      const href = safeHref(tok);
+      if (href) {
+        const a = node("a", tok);
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      } else {
+        parent.append(document.createTextNode(tok));
+      }
+    } else {
+      parent.append(document.createTextNode(tok));
+    }
+    last = match.index + tok.length;
+  }
+  if (last < text.length)
+    parent.append(document.createTextNode(text.slice(last)));
+}
+
+function appendLinesWithBreaks(parent, lines) {
+  lines.forEach((line, idx) => {
+    if (idx > 0) parent.append(document.createElement("br"));
+    appendInlineMarkdown(parent, line);
+  });
+}
+
+function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|")) s = s.slice(0, -1);
+  return s.split("|").map((c) => c.trim());
+}
+
+function isTableSeparator(line) {
+  const cells = splitTableRow(line);
+  return cells.length >= 2 && cells.every((c) => /^:?-{3,}:?$/.test(c.trim()));
+}
+
+function renderMarkdown(source) {
+  const frag = document.createDocumentFragment();
+  const lines = String(source ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n");
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Blank line
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+
+    // Fenced code block
+    const fence = line.match(/^```([^\s`]*)\s*$/);
+    if (fence) {
+      const lang = fence[1] || "";
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const codeText = codeLines.join("\n");
+      const wrap = node("div", undefined, "md-code-block");
+      const head = node("div", undefined, "md-code-head");
+      head.append(node("span", lang || "code"));
+      const copyBtn = node("button", "Copy", "md-code-copy");
+      copyBtn.type = "button";
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(codeText);
+          copyBtn.textContent = "Copied";
+          setTimeout(() => (copyBtn.textContent = "Copy"), 1500);
+        } catch {
+          toast("Could not copy code block.");
+        }
+      };
+      head.append(copyBtn);
+      const pre = node("pre");
+      pre.append(node("code", codeText));
+      wrap.append(head, pre);
+      frag.append(wrap);
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^\s*(?:[-*_]\s*){3,}$/.test(line)) {
+      frag.append(document.createElement("hr"));
+      i++;
+      continue;
+    }
+
+    // Heading
+    const heading = line.match(/^(#{1,4})\s+(.+?)\s*#*$/);
+    if (heading) {
+      const h = node(`h${heading[1].length}`);
+      appendInlineMarkdown(h, heading[2]);
+      frag.append(h);
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
+        i++;
+      }
+      const bq = node("blockquote");
+      bq.append(renderMarkdown(quoteLines.join("\n")));
+      frag.append(bq);
+      continue;
+    }
+
+    // Markdown table
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      isTableSeparator(lines[i + 1])
+    ) {
+      const headers = splitTableRow(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      const wrap = node("div", undefined, "md-table-wrap");
+      const table = node("table");
+      const thead = node("thead");
+      const trh = node("tr");
+      for (const h of headers) {
+        const th = node("th");
+        appendInlineMarkdown(th, h);
+        trh.append(th);
+      }
+      thead.append(trh);
+      table.append(thead);
+      if (rows.length) {
+        const tbody = node("tbody");
+        for (const r of rows) {
+          const tr = node("tr");
+          headers.forEach((_, idx) => {
+            const td = node("td");
+            appendInlineMarkdown(td, r[idx] || "");
+            tr.append(td);
+          });
+          tbody.append(tr);
+        }
+        table.append(tbody);
+      }
+      wrap.append(table);
+      frag.append(wrap);
+      continue;
+    }
+
+    // Unordered list
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const ul = node("ul");
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        const li = node("li");
+        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*+]\s+/, ""));
+        ul.append(li);
+        i++;
+      }
+      frag.append(ul);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const ol = node("ol");
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const li = node("li");
+        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+\.\s+/, ""));
+        ol.append(li);
+        i++;
+      }
+      frag.append(ol);
+      continue;
+    }
+
+    // Paragraph
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^```/.test(lines[i]) &&
+      !/^(#{1,4})\s+/.test(lines[i]) &&
+      !/^\s*>\s?/.test(lines[i]) &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !/^\s*(?:[-*_]\s*){3,}$/.test(lines[i])
+    ) {
+      if (
+        lines[i].includes("|") &&
+        i + 1 < lines.length &&
+        isTableSeparator(lines[i + 1])
+      )
+        break;
+      paraLines.push(lines[i]);
+      i++;
+    }
+    const p = node("p");
+    appendLinesWithBreaks(p, paraLines);
+    frag.append(p);
+  }
+  return frag;
+}
+
 let token,
   roomId,
   stream,
   state,
+  roomsCache = [],
   events = new Map(),
   historyCursor = 0,
   syncPromise = null,
@@ -23,6 +313,7 @@ let token,
   continuingRoom = false;
 const drafts = new Map();
 let legacyPersonaApi = false;
+
 async function api(path, body, retry = true, method) {
   // A daemon already running during an upgrade can still serve the new UI.
   if (legacyPersonaApi && /^\/personas(?:\/|$)/.test(path))
@@ -31,9 +322,15 @@ async function api(path, body, retry = true, method) {
     body = { ...body, soulId: body.personaId, soul: body.persona };
   const httpMethod = method || (body === undefined ? "GET" : "POST");
   const isMutation = httpMethod !== "GET";
+  const needsToken =
+    isMutation ||
+    path.startsWith("/team-plans/") ||
+    path.startsWith("/channels") ||
+    path === "/server-status" ||
+    path === "/settings";
   const r = await fetch("/api" + path, {
     method: httpMethod,
-    headers: isMutation
+    headers: needsToken
       ? {
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           Authorization: `Bearer ${token}`,
@@ -50,7 +347,7 @@ async function api(path, body, retry = true, method) {
   } catch {
     data = { error: text.slice(0, 200) || r.statusText };
   }
-  if (r.status === 401 && isMutation && retry) {
+  if (r.status === 401 && needsToken && retry) {
     token = (await api("/bootstrap")).token;
     return api(path, body, false, httpMethod);
   }
@@ -63,12 +360,14 @@ async function api(path, body, retry = true, method) {
   if (data.souls && !data.personas) data.personas = data.souls;
   return data;
 }
+
 function toast(text) {
   $("toast").textContent = text;
   $("toast").hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => ($("toast").hidden = true), 6000);
+  toastTimer = setTimeout(() => ($("toast").hidden = true), 5000);
 }
+
 function safely(fn) {
   return async (...args) => {
     try {
@@ -78,68 +377,308 @@ function safely(fn) {
     }
   };
 }
-async function lobby() {
-  const { rooms } = await api("/rooms");
-  $("room-total").textContent = rooms.length;
+
+// =========================================================
+// LAYOUT PERSISTENCE (SIDEBAR, INSPECTOR, TABS)
+// =========================================================
+function setRailCollapsed(collapsed) {
+  document.body.classList.toggle("rail-collapsed", collapsed);
+  try {
+    localStorage.setItem("council-rail-collapsed", collapsed ? "1" : "0");
+  } catch {}
+}
+
+function setInspectorCollapsed(collapsed) {
+  $("room-layout").classList.toggle("inspector-collapsed", collapsed);
+  const btn = $("toggle-inspector");
+  if (btn) {
+    btn.classList.toggle("active", !collapsed);
+    btn.setAttribute("aria-pressed", String(!collapsed));
+  }
+  try {
+    localStorage.setItem("council-inspector-collapsed", collapsed ? "1" : "0");
+  } catch {}
+}
+
+try {
+  if (localStorage.getItem("council-rail-collapsed") === "1")
+    setRailCollapsed(true);
+  if (localStorage.getItem("council-inspector-collapsed") === "1")
+    setInspectorCollapsed(true);
+} catch {}
+
+$("collapse-rail").onclick = () => setRailCollapsed(true);
+for (const btn of document.querySelectorAll("[data-expand-rail]"))
+  btn.onclick = () => setRailCollapsed(false);
+$("toggle-inspector").onclick = () =>
+  setInspectorCollapsed(
+    !$("room-layout").classList.contains("inspector-collapsed"),
+  );
+
+function setInspectorTab(tabName) {
+  for (const tab of document.querySelectorAll(".inspector-tab")) {
+    const active = tab.dataset.tab === tabName;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+  for (const panel of document.querySelectorAll(".inspector-panel")) {
+    const active = panel.dataset.panel === tabName;
+    panel.hidden = !active;
+    panel.classList.toggle("active", active);
+  }
+}
+
+for (const tab of document.querySelectorAll(".inspector-tab")) {
+  tab.onclick = () => setInspectorTab(tab.dataset.tab);
+}
+
+$("purpose-toggle").onclick = () => {
+  const banner = $("room-purpose-banner");
+  if (!state?.room?.purpose) return;
+  banner.hidden = !banner.hidden;
+};
+
+// =========================================================
+// SIDEBAR ROOM LIST & FILTER
+// =========================================================
+let lobbyGeneration = 0,
+  searchTimer,
+  roomsTotal = 0,
+  renderedQuery = "",
+  pendingRoomDeletion = null,
+  deletingRoom = false;
+function renderRoomList() {
+  const rooms = roomsCache;
+  const query = renderedQuery;
+  $("room-total").textContent = query
+    ? `${rooms.length} / ${roomsTotal}`
+    : roomsTotal;
+  $("room-search-status").textContent = query
+    ? `${rooms.length} matching conversations`
+    : `${roomsTotal} conversations`;
+  const filtered = rooms;
   const list = $("room-list");
   list.replaceChildren();
-  if (!rooms.length)
+  if (!rooms.length) {
     list.append(
-      node("p", "Your first conversation starts here.", "aside-note"),
+      node(
+        "p",
+        query
+          ? "No conversations match. Try a title or a word from the discussion."
+          : "No conversations yet. Click New conversation above to start.",
+        "rail-empty",
+      ),
     );
-  for (const r of rooms) {
-    const link = node(
-      "a",
-      undefined,
-      "room-link" + (r.id === roomId ? " active" : ""),
-    );
+    return;
+  }
+  if (!filtered.length) {
+    list.append(node("p", "No matching conversations.", "rail-empty"));
+    return;
+  }
+  const activeRooms = filtered.filter((r) => !r.archived);
+  const archivedRooms = filtered.filter((r) => r.archived);
+
+  const appendRoom = (r) => {
+    const cls = [
+      "room-link",
+      r.id === roomId ? "active" : "",
+      r.archived ? "is-archived" : r.activeCount ? "has-active" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const link = node("a", undefined, cls);
     link.href = `#room=${r.id}`;
-    link.append(
+    link.title = r.title;
+    const body = node("div", undefined, "room-link-body");
+    body.append(
       node("strong", r.title),
       node(
         "small",
         r.archived
           ? "Archived"
           : r.activeCount
-            ? `${r.activeCount} at the table`
-            : "Quiet · history saved",
+            ? `${r.activeCount} agent${r.activeCount === 1 ? "" : "s"} active`
+            : "Idle · history saved",
       ),
     );
-    list.append(link);
+    link.append(node("span", "", "room-link-dot"), body);
+    const row = node("div", undefined, "conversation-row");
+    const remove = node("button", "×", "delete-conversation");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Delete ${r.title}`);
+    remove.disabled = r.activeCount > 0;
+    remove.title = remove.disabled
+      ? "Shut down this conversation before deleting it"
+      : "Delete conversation";
+    remove.onclick = () => {
+      pendingRoomDeletion = r;
+      $("delete-room-name").textContent = r.title;
+      $("delete-room-error").hidden = true;
+      $("delete-room-dialog").showModal();
+    };
+    row.append(link, remove);
+    list.append(row);
+  };
+
+  for (const r of activeRooms) appendRoom(r);
+  if (archivedRooms.length) {
+    list.append(node("div", "Archived", "room-group-label"));
+    for (const r of archivedRooms) appendRoom(r);
   }
 }
+
+async function lobby() {
+  const generation = ++lobbyGeneration;
+  const query = $("room-search").value.trim();
+  const suffix = query ? `?q=${encodeURIComponent(query)}` : "";
+  const [{ rooms, total = rooms.length }, channelResult] = await Promise.all([
+    api(`/rooms${suffix}`),
+    api(`/channels${suffix}`),
+  ]);
+  if (generation !== lobbyGeneration || query !== $("room-search").value.trim())
+    return;
+  roomsCache = rooms;
+  roomsTotal = total;
+  renderedQuery = query;
+  renderRoomList();
+  channelUI.renderList(channelResult.channels, query);
+  void refreshServerStatus();
+}
+$("room-search").addEventListener("input", () => {
+  ++lobbyGeneration;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => void safely(lobby)(), 150);
+});
+$("room-search").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    $("room-search").value = "";
+    clearTimeout(searchTimer);
+    void safely(lobby)();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    if (renderedQuery === $("room-search").value.trim())
+      (
+        $("room-list").querySelector(".room-link") ||
+        $("channel-list").querySelector(".room-link")
+      )?.click();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === "k" &&
+    !document.querySelector("dialog[open]")
+  ) {
+    e.preventDefault();
+    setRailCollapsed(false);
+    $("room-search").focus();
+    $("room-search").select();
+  }
+});
+$("cancel-delete-room").onclick = () => $("delete-room-dialog").close();
+$("delete-room-dialog").addEventListener("cancel", (e) => {
+  if (deletingRoom) e.preventDefault();
+});
+async function forgetConversation(id) {
+  drafts.delete(id);
+  if (roomId === id) {
+    roomId = null;
+    history.replaceState(null, "", location.pathname + location.search);
+    await select();
+  } else await lobby();
+}
+$("confirm-delete-room").onclick = async () => {
+  if (!pendingRoomDeletion || deletingRoom) return;
+  const target = pendingRoomDeletion;
+  deletingRoom = true;
+  $("confirm-delete-room").disabled = $("cancel-delete-room").disabled = true;
+  $("delete-room-error").hidden = true;
+  try {
+    const result = await api(`/rooms/${target.id}`, undefined, true, "DELETE");
+    $("delete-room-dialog").close();
+    await forgetConversation(target.id);
+    $("room-search").focus();
+    toast(
+      result.cleanupPending
+        ? "Conversation deleted. Some local files could not be removed; they remain in a .deleted- folder in the rooms directory."
+        : "Conversation deleted.",
+    );
+  } catch (e) {
+    $("delete-room-error").textContent = e.message;
+    $("delete-room-error").hidden = false;
+  } finally {
+    deletingRoom = false;
+    $("confirm-delete-room").disabled = $("cancel-delete-room").disabled =
+      false;
+  }
+};
+
+// =========================================================
+// ROOM STATE RENDERING
+// =========================================================
 const DEFAULT_MAX_AGENTS = 6;
 const DEFAULT_ROUND_BUDGET = 5;
 const activeAgentCount = () =>
   (state?.members || []).filter((m) => !m.leftAt).length;
 const roomMaxAgents = () => state?.maxAgents || DEFAULT_MAX_AGENTS;
 
+function autoSizeComposer() {
+  const ta = $("message");
+  ta.style.height = "auto";
+  const needed = Math.max(28, ta.scrollHeight);
+  ta.style.height = Math.min(200, needed) + "px";
+  ta.style.overflowY = needed > 200 ? "auto" : "hidden";
+}
+$("message").addEventListener("input", autoSizeComposer);
+
+// Platform-aware shortcut hint labels
+{
+  const isMac = /Mac|iPhone|iPad/i.test(
+    navigator.platform || navigator.userAgent || "",
+  );
+  if ($("new-room-kbd")) $("new-room-kbd").textContent = isMac ? "⌥N" : "Alt+N";
+  if ($("new-channel-kbd"))
+    $("new-channel-kbd").textContent = isMac ? "⌥W" : "Alt+W";
+  if ($("room-search"))
+    $("room-search").placeholder = isMac ? "Search… (⌘K)" : "Search… (Ctrl+K)";
+}
+
 function renderState() {
   if (!state) return;
   document.title = `${state.room.title} · Council of Bots`;
   $("room-title").textContent = state.room.title;
-  $("room-purpose").textContent = state.room.purpose;
+  const purpose = (state.room.purpose || "").trim();
+  $("room-purpose").textContent = purpose;
+  $("purpose-toggle").classList.toggle("is-empty", !purpose);
+  $("room-purpose-full").textContent = purpose;
+  if (!purpose) $("room-purpose-banner").hidden = true;
+
   const shutdownBtn = $("shutdown-room");
   shutdownBtn.textContent = state.room.archived ? "Reopen" : "Shut down";
   shutdownBtn.classList.toggle("danger", !state.room.archived);
   shutdownBtn.title = state.room.archived
     ? "Reopen this conversation"
     : "Stop all teammates and end this chat";
+
   const active = state.members.filter((m) => !m.leftAt);
   const maxAgents = roomMaxAgents();
   const roomFull = active.length >= maxAgents;
-  $("member-count").textContent = `${active.length} / ${maxAgents} agents`;
+  $("member-count").textContent = `${active.length}/${maxAgents}`;
+  $("inspector-badge").textContent = `${active.length}/${maxAgents}`;
+
   const previousOpen = $("members").querySelector(".previous-sessions")?.open;
   $("members").replaceChildren();
+
   const human = node("div", undefined, "person human");
   human.append(node("div", "Y", "avatar"));
   const hd = node("div", undefined, "person-info");
-  hd.append(
-    node("strong", "You"),
-    node("small", "Human · leading the conversation"),
-  );
+  const hHead = node("div", undefined, "person-head");
+  hHead.append(node("strong", "You"));
+  hd.append(hHead, node("small", "Human · leading the table"));
   human.append(hd, node("span", "", "dot"));
   $("members").append(human);
+
   const previous = node("details", undefined, "previous-sessions");
   previous.open = !!previousOpen;
   const departed = state.members.filter(
@@ -160,66 +699,96 @@ function renderState() {
       `${departed.length} previous session${departed.length === 1 ? "" : "s"}`,
     ),
   );
+
   for (const m of state.members) {
     const p = node("div", undefined, "person" + (m.leftAt ? " offline" : ""));
-    p.append(node("div", m.name.slice(0, 1), "avatar"));
+    const av = node(
+      "div",
+      m.name.slice(0, 1).toUpperCase(),
+      `avatar ${agentTone(m.name)}`,
+    );
+    p.append(av);
     const d = node("div", undefined, "person-info");
     const managed = state.participants?.find((p) => p.id === m.id);
-    d.append(
-      node("strong", m.name),
-      node("small", `${m.engine} · ${m.model}${m.leftAt ? " · left" : ""}`),
-    );
-    const persona = m.persona ?? m.soul;
-    if (persona) d.append(node("small", `Persona · ${persona.filename}`));
+    const head = node("div", undefined, "person-head");
+    head.append(node("strong", m.name));
     if (managed) {
-      d.append(
-        node(
-          "small",
-          `${managed.status === "idle" ? "Ready" : managed.status}${managed.effort ? ` · ${managed.effort} thinking` : ""}`,
-          "session-state",
-        ),
-      );
-      if (managed.error)
-        d.append(node("small", managed.error, "session-error"));
-      if (!["stopped", "error"].includes(managed.status)) {
-        const actions = node("div", undefined, "session-actions");
-        for (const action of [
-          managed.status === "paused" ? "resume" : "pause",
-          "stop",
-        ]) {
-          const button = node(
-            "button",
-            action === "resume"
-              ? "Resume"
-              : action === "pause"
-                ? "Pause"
-                : "Stop",
-            "text-button",
-          );
-          button.type = "button";
-          button.title = `${button.textContent} ${m.name}'s session`;
-          button.onclick = safely(async () => {
-            button.disabled = true;
-            const id = roomId,
-              generation = loadGeneration;
-            try {
-              await api(`/rooms/${id}/participants/${m.id}/${action}`, {});
-              await refresh(id, generation);
-            } finally {
-              button.disabled = false;
-            }
-          });
-          actions.append(button);
-        }
-        d.append(actions);
+      const label = managed.status === "idle" ? "Ready" : managed.status;
+      const stateCls =
+        managed.status === "idle"
+          ? "state-ready"
+          : managed.status === "paused"
+            ? "state-paused"
+            : managed.status === "error"
+              ? "state-error"
+              : "";
+      head.append(node("span", label, `session-state ${stateCls}`.trim()));
+    }
+    d.append(head);
+
+    const effortInModel =
+      managed?.effort &&
+      new RegExp(`[-_(\\s]${managed.effort}\\)?$`, "i").test(m.model);
+    const runtimeLine = `${m.engine} · ${m.model}${
+      managed?.effort && !effortInModel
+        ? ` · ${formatEffortLabel(managed.effort)}`
+        : ""
+    }${m.leftAt ? " · left" : ""}`;
+    d.append(node("small", runtimeLine));
+
+    const persona = m.persona ?? m.soul;
+    if (m.temperament || persona) {
+      const tags = node("div", undefined, "person-tags");
+      if (m.temperament)
+        tags.append(node("span", m.temperament.name, "mini-tag"));
+      if (persona) {
+        const pname = persona.subtitle || persona.filename;
+        if (pname) tags.append(node("span", pname, "mini-tag"));
       }
+      d.append(tags);
+    }
+
+    if (managed?.error) d.append(node("small", managed.error, "session-error"));
+    if (managed && !["stopped", "error"].includes(managed.status)) {
+      const actions = node("div", undefined, "session-actions");
+      for (const action of [
+        managed.status === "paused" ? "resume" : "pause",
+        "stop",
+      ]) {
+        const button = node(
+          "button",
+          action === "resume"
+            ? "Resume"
+            : action === "pause"
+              ? "Pause"
+              : "Stop",
+          "text-button",
+        );
+        button.type = "button";
+        button.title = `${button.textContent} ${m.name}'s session`;
+        button.onclick = safely(async () => {
+          button.disabled = true;
+          const id = roomId,
+            generation = loadGeneration;
+          try {
+            await api(`/rooms/${id}/participants/${m.id}/${action}`, {});
+            await refresh(id, generation);
+          } finally {
+            button.disabled = false;
+          }
+        });
+        actions.append(button);
+      }
+      d.append(actions);
     }
     p.append(d, node("span", "", "dot"));
     if (departed.includes(m)) previous.append(p);
     else $("members").append(p);
   }
   if (departed.length) $("members").append(previous);
+
   renderStick();
+
   const managed = (state.participants || []).filter(
     (p) => !["stopped", "error", "paused"].includes(p.status),
   );
@@ -238,7 +807,7 @@ function renderState() {
     !state.room.archived &&
     (rounds.paused || (!managed.length && !!paused.length));
   const pauseBtn = $("pause-room");
-  pauseBtn.textContent = canResume ? "▶ Resume" : "⏸ Pause";
+  pauseBtn.textContent = canResume ? "Resume" : "Pause";
   pauseBtn.classList.toggle("resume-action", canResume);
   pauseBtn.disabled =
     pausingRoom || !!state.room.archived || (!active.length && !paused.length);
@@ -249,17 +818,50 @@ function renderState() {
       : active.length
         ? "Pause all teammates and suspend the chat"
         : "Add a teammate to pause the chat";
+
   const isRunning = !!rounds.active;
+  const progress = roundProgress(state);
+  $("round-overview").dataset.tone = progress.tone;
+  for (const [id, text] of Object.entries({
+    "round-headline": progress.title,
+    "round-phase": progress.phase,
+    "round-activity": progress.detail,
+    "round-completed": `${progress.completed} / ${progress.total} complete`,
+  })) {
+    if ($(id).textContent !== text) $(id).textContent = text;
+  }
+  $("round-progress").max = progress.total;
+  $("round-progress").value = progress.completed;
+  $("round-progress").setAttribute(
+    "aria-valuetext",
+    `${progress.completed} of ${progress.total} rounds complete`,
+  );
   const isExhausted =
     !state.room.archived && !isRunning && !!active.length && !!rounds.exhausted;
   const roundBar = $("round-bar");
   roundBar.classList.toggle("round-exhausted", isExhausted);
   roundBar.classList.toggle("round-running", !state.room.archived && isRunning);
+
   if (state.room.archived)
-    $("round-status").textContent = "Chat ended · history saved";
+    $("round-status").textContent = "Conversation archived · history saved";
   else if (canResume)
-    $("round-status").textContent = "Chat paused · click Resume to continue.";
-  else if (isRunning) {
+    $("round-status").textContent = "Paused · click Resume to continue.";
+  else if (rounds.phase === "preparing") {
+    const pending = (rounds.preparation || []).filter(
+      (p) => p.status === "pending",
+    );
+    const prepMinutes = state.room.maxPrepMinutes || 3;
+    const researchingNames = (rounds.researching || []).map((p) => p.name);
+    $("round-status").textContent =
+      `Preparing: ${pending.map((p) => p.name).join(", ")} (up to ${prepMinutes}m)${
+        researchingNames.length
+          ? ` · researching: ${researchingNames.join(", ")}`
+          : ""
+      }`;
+  } else if (rounds.phase === "researching") {
+    $("round-status").textContent =
+      `Researching: ${(rounds.researching || []).map((p) => p.name).join(", ")}`;
+  } else if (isRunning) {
     const progress =
       rounds.total > 1
         ? `Round ${Math.min(rounds.completed + 1, rounds.total)} of ${rounds.total} · `
@@ -267,85 +869,103 @@ function renderState() {
     const pendingCount = rounds.pendingBids?.length || 0;
     $("round-status").textContent =
       rounds.phase === "bidding"
-        ? `${progress}Waiting for ${pendingCount} eagerness bid${pendingCount === 1 ? "" : "s"}`
+        ? `${progress}Waiting for ${pendingCount} bid${pendingCount === 1 ? "" : "s"}`
         : `${progress}${state.members.find((m) => m.id === rounds.currentMemberId)?.name || "Next agent"}'s turn`;
+  } else if (rounds.summary?.status === "pending") {
+    $("round-status").textContent =
+      `${rounds.summary.name} is writing the wrap-up summary`;
   } else if (isExhausted) {
     $("round-status").textContent =
       rounds.stoppedEarly === "quiet"
-        ? `Discussion settled after ${rounds.completed} of ${rounds.total} rounds (all teammates stayed quiet).`
+        ? `Settled after ${rounds.completed}/${rounds.total} rounds (all passed).`
         : rounds.total > 1
-          ? `All ${rounds.total} allowed rounds complete — waiting for you.`
-          : "Round complete — waiting for you to continue or reply.";
+          ? `All ${rounds.total} rounds complete — waiting for you.`
+          : "Round complete — continue or reply below.";
   } else {
     const budget = state.room.roundBudget || DEFAULT_ROUND_BUDGET;
-    const budgetLabel = `Budget: ${budget} round${budget === 1 ? "" : "s"}`;
+    const budgetLabel = `${budget}-round budget`;
     $("round-status").textContent =
       rounds.phase === "bidding" && active.length
-        ? `${budgetLabel} · Collecting opening bids. Send a message or continue when ready.`
+        ? `${budgetLabel} · Collecting opening bids…`
         : rounds.phase === "ready" && active.length
-          ? `${budgetLabel} · All opening bids are in. Send a message or continue to start.`
-          : `${budgetLabel} · Each round follows the agents' bids.`;
+          ? `${budgetLabel} · Opening bids ready. Send a prompt or continue.`
+          : `${budgetLabel} · Add teammates or send a prompt to begin.`;
   }
+
+  // Turn Order & Bids Inspector Section
   const details = $("round-details");
   details.replaceChildren();
-  details.append(
-    node(
-      "p",
-      "Score = eagerness (1–10) + arrival bonus (+10 down to 0). Ties are random.",
-      "aside-note",
-    ),
-  );
   if (rounds.order?.length) {
     details.append(
       node(
         "strong",
-        rounds.phase === "speaking" ? "Current order" : "Last round",
+        rounds.phase === "speaking" ? "Turn order" : "Last round order",
         "round-subheading",
       ),
     );
     const order = node("ol", undefined, "bid-order");
-    for (const b of rounds.order) {
+    rounds.order.forEach((b, idx) => {
       const isUpNow =
         rounds.phase === "speaking" && b.memberId === rounds.currentMemberId;
-      const suffix =
-        rounds.phase === "speaking"
-          ? b.done
-            ? " · done"
-            : isUpNow
-              ? " · up now"
-              : ""
-          : "";
-      order.append(
-        node(
-          "li",
-          `${b.name || "Departed agent"} · ${b.value} + ${b.bonus} = ${b.score}${suffix}`,
-          isUpNow
-            ? "up-now"
-            : b.done && rounds.phase === "speaking"
-              ? "done"
-              : "",
-        ),
+      const isDone = b.done && rounds.phase === "speaking";
+      const li = node(
+        "li",
+        undefined,
+        isUpNow ? "up-now" : isDone ? "done" : "",
       );
-    }
+      li.title = `Eagerness ${b.value} + arrival bonus ${b.bonus} = ${b.score}`;
+      li.append(
+        node("span", isDone ? "✓" : String(idx + 1), "bid-rank"),
+        node(
+          "span",
+          `${b.name || "Departed agent"}${isUpNow ? " · typing" : ""}`,
+          "bid-name",
+        ),
+        node("span", String(b.score), "bid-score"),
+      );
+      order.append(li);
+    });
     details.append(order);
   }
-  details.append(node("strong", "Bids for next round", "round-subheading"));
-  if (!rounds.eligibleCount)
+
+  details.append(node("strong", "Next round bids", "round-subheading"));
+  if (!rounds.eligibleCount) {
     details.append(
       node(
         "p",
         rounds.paused
-          ? "Chat paused · bidding resumes when you continue."
-          : "No active bidders yet.",
+          ? "Paused · bidding resumes when continued."
+          : "No active agents yet.",
         "aside-note",
       ),
     );
-  else {
-    for (const b of rounds.bids || [])
+  } else {
+    for (const b of rounds.bids || []) {
+      const row = node("div", undefined, "bid-row");
+      row.title = `Eagerness ${b.value} + arrival bonus ${b.bonus} = ${b.score}`;
+      row.append(
+        node("span", b.name || "Agent"),
+        node("span", `${b.value}+${b.bonus} = ${b.score}`, "bid-score"),
+      );
+      details.append(row);
+    }
+    const pendingPrep = (rounds.preparation || []).filter(
+      (p) => p.status === "pending",
+    );
+    const researching = rounds.researching || [];
+    if (pendingPrep.length)
       details.append(
         node(
           "p",
-          `${b.name || "Agent"}: ${b.value} + ${b.bonus} = ${b.score}`,
+          `Preparing: ${pendingPrep.map((p) => p.name).join(", ")}`,
+          "aside-note",
+        ),
+      );
+    if (researching.length)
+      details.append(
+        node(
+          "p",
+          `Researching: ${researching.map((w) => `${w.name} (${w.topic})`).join(", ")}`,
           "aside-note",
         ),
       );
@@ -366,7 +986,7 @@ function renderState() {
           details.append(
             node(
               "p",
-              `Bid after this round: ${after.map((m) => m.name).join(", ")}`,
+              `After this round: ${after.map((m) => m.name).join(", ")}`,
               "aside-note",
             ),
           );
@@ -379,8 +999,15 @@ function renderState() {
           ),
         );
       }
-    } else details.append(node("p", "All bids received.", "aside-note"));
+    } else if (
+      !pendingPrep.length &&
+      !researching.length &&
+      (rounds.bids?.length || 0) >= rounds.eligibleCount
+    ) {
+      details.append(node("p", "All bids received.", "aside-note"));
+    }
   }
+
   const canContinue =
     !!rounds.eligibleCount && !state.room.archived && !rounds.paused;
   $("continue-round").disabled = continuingRoom || !canContinue;
@@ -388,6 +1015,7 @@ function renderState() {
   for (const btn of document.querySelectorAll(".round-preset"))
     btn.disabled = continuingRoom || !canContinue;
   updateContinueLabel(isRunning);
+
   const addDisabled = !!state.room.archived || roomFull;
   $("add-participant").disabled = $("add-participant-side").disabled =
     addDisabled;
@@ -397,52 +1025,119 @@ function renderState() {
     : roomFull
       ? `Maximum of ${maxAgents} agents reached. Stop a teammate to add another.`
       : `Add a teammate (${active.length} of ${maxAgents} agents)`;
-  $("add-participant-side").textContent = roomFull
-    ? `Table full (${maxAgents} / ${maxAgents} agents)`
-    : "＋ Add a teammate";
+  $("add-participant-side").textContent = roomFull ? "Full" : "+ Add";
   updateParticipantCapacity();
+
   $("message").disabled = !!state.room.archived;
   $("message").placeholder = state.room.archived
     ? "Reopen this conversation to send messages."
-    : "Give your team something to think about…";
-  $("composer").querySelector("button").disabled =
+    : "Message your council…";
+  $("composer").querySelector('button[type="submit"]').disabled =
     sending || !!state.room.archived;
+
+  // Artifacts Tab
   $("artifact-count").textContent = state.artifacts.length;
   $("artifacts").replaceChildren();
   for (const a of state.artifacts) {
+    const attachment = state.attachments?.find((file) => file.path === a.path);
     const link = node("a", undefined, "artifact");
     link.href = `/api/rooms/${roomId}/artifact/view?path=${encodeURIComponent(a.path)}`;
     link.target = "_blank";
     link.rel = "noopener";
+    const attachmentTag =
+      attachment?.kind === "research"
+        ? " · research"
+        : attachment
+          ? " · attachment"
+          : "";
     link.append(
-      node("span", "↗ " + a.path),
+      node("strong", attachment?.name || a.path),
       node(
         "small",
-        `v${a.version} · ${a.size < 1024 ? a.size + " B" : Math.ceil(a.size / 1024) + " KB"}${state.leases.some((l) => l.path === a.path) ? " · being edited" : ""}`,
+        `v${a.version} · ${a.size < 1024 ? a.size + " B" : Math.ceil(a.size / 1024) + " KB"}${attachmentTag}${state.leases.some((l) => l.path === a.path) ? " · editing" : ""}`,
       ),
     );
     $("artifacts").append(link);
   }
   if (!state.artifacts.length)
-    $("artifacts").append(node("p", "No shared artifacts yet.", "aside-note"));
+    $("artifacts").append(
+      node(
+        "p",
+        "No shared files yet. Attachments, research notes, and files published by agents appear here.",
+        "aside-note",
+      ),
+    );
   for (const l of state.leases.filter(
     (l) => !state.artifacts.some((a) => a.path === l.path),
   ))
     $("artifacts").append(node("p", `${l.path} · being created`, "aside-note"));
+
   $("invite").textContent =
-    `Join Council of Bots room ${roomId}. Read the context, then help with: ${state.room.purpose}`;
+    `Join Council of Bots conversation ${roomId}. Read the context, then help with: ${state.room.purpose || state.room.title}`;
+
+  renderEmptyRoomIfNeeded();
 }
+
 function renderStick() {
   if (!state) return;
   const s = state.stick;
   const left = s
     ? Math.max(0, Math.ceil((s.expiresAt - Date.now()) / 1000))
     : 0;
-  $("stick").textContent =
-    s && left
-      ? `${state.members.find((m) => m.id === s.memberId)?.name || "An agent"} has the stick · ${left}s`
-      : "Talking stick available";
+  const el = $("stick");
+  if (s && left) {
+    const holder =
+      state.members.find((m) => m.id === s.memberId)?.name || "An agent";
+    el.textContent = `· ${holder} typing (${left}s)`;
+    el.classList.add("held");
+  } else {
+    el.textContent = "";
+    el.classList.remove("held");
+  }
 }
+
+function renderEmptyRoomIfNeeded() {
+  const box = $("messages");
+  if (!state || events.size > 0) return;
+  const existing = box.querySelector(".empty-chat");
+  if (existing) existing.remove();
+  const active = activeAgentCount();
+  const maxAgents = roomMaxAgents();
+  const budget = state.room.roundBudget || DEFAULT_ROUND_BUDGET;
+  const empty = node("div", undefined, "empty-chat");
+  empty.append(
+    node("strong", active ? "Your council is ready." : "The table is open."),
+    node(
+      "p",
+      active
+        ? `${active} teammate${active === 1 ? "" : "s"} seated · ${budget}-round budget. Send your opening prompt below to kick off the discussion.`
+        : `Add up to ${maxAgents} local AI agents—or connect an existing MCP session—then send a prompt below.`,
+    ),
+  );
+  if (!state.room.archived) {
+    const actions = node("div", undefined, "empty-chat-actions");
+    if (active < maxAgents) {
+      const addBtn = node(
+        "button",
+        "+ Add a teammate",
+        active ? "secondary" : "primary",
+      );
+      addBtn.type = "button";
+      addBtn.onclick = safely(() => openParticipant());
+      actions.append(addBtn);
+    }
+    const copyBtn = node("button", "Copy MCP invite", "secondary");
+    copyBtn.type = "button";
+    copyBtn.onclick = safely(async () => {
+      await navigator.clipboard.writeText($("invite").textContent);
+      toast("Invitation copied.");
+    });
+    actions.append(copyBtn);
+    empty.append(actions);
+  }
+  box.append(empty);
+}
+
 function insertOrdered(box, el, id) {
   el.dataset.eventId = String(id);
   let ref = box.lastElementChild;
@@ -451,25 +1146,33 @@ function insertOrdered(box, el, id) {
   if (ref) ref.after(el);
   else box.prepend(el);
 }
+
 function addEvent(e, forceScroll = false) {
   if (events.has(e.id)) return;
   events.set(e.id, e);
   const box = $("messages");
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 100;
   let el = null;
+
   if (e.type === "message") {
-    const human = e.payload.author.engine === "Human",
-      m = node("article", undefined, "message" + (human ? " human" : ""));
-    m.append(node("div", e.payload.author.name.slice(0, 1), "avatar"));
-    const content = node("div", undefined, "message-content"),
-      meta = node("div", undefined, "message-meta");
+    const human = e.payload.author.engine === "Human";
+    const m = node("article", undefined, "message" + (human ? " human" : ""));
+    const av = node(
+      "div",
+      e.payload.author.name.slice(0, 1).toUpperCase(),
+      human ? "avatar" : `avatar ${agentTone(e.payload.author.name)}`,
+    );
+    m.append(av);
+    const content = node("div", undefined, "message-content");
+    const meta = node("div", undefined, "message-meta");
     meta.append(
       node("strong", e.payload.author.name),
       node(
         "span",
         human
-          ? "Human"
+          ? "You"
           : `${e.payload.author.engine} · ${e.payload.author.model}`,
+        "author-engine",
       ),
     );
     const time = node(
@@ -481,28 +1184,131 @@ function addEvent(e, forceScroll = false) {
     );
     time.dateTime = new Date(e.createdAt).toISOString();
     time.title = new Date(e.createdAt).toLocaleString();
-    meta.append(time);
-    content.append(meta, node("div", e.payload.text, "message-body"));
+    const copyBtn = node("button", "Copy", "msg-copy-btn");
+    copyBtn.type = "button";
+    copyBtn.title = "Copy message";
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(e.payload.text);
+        copyBtn.textContent = "Copied";
+        copyBtn.classList.add("copied");
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+          copyBtn.classList.remove("copied");
+        }, 1500);
+      } catch {
+        toast("Could not copy message.");
+      }
+    };
+    meta.append(time, copyBtn);
+    if (e.payload.kind === "summary") {
+      m.classList.add("summary-message");
+      meta.append(node("span", "Discussion summary", "summary-label"));
+    }
+
+    const body = node("div", undefined, "message-body");
+    body.append(renderMarkdown(e.payload.text));
+    content.append(meta, body);
+    if (e.payload.kind === "summary") {
+      const followup = node("div", undefined, "summary-followup");
+      followup.append(
+        node(
+          "p",
+          "Question the summary, request changes, or ask the council to reconsider.",
+        ),
+      );
+      const actions = node("div", undefined, "summary-followup-actions");
+      for (const [label, draft] of [
+        ["Ask a question", "About this summary: "],
+        ["Request changes", "Please revise the proposed plan: "],
+        ["Reconsider", "Please reconsider this conclusion: "],
+      ]) {
+        const button = node("button", label);
+        button.type = "button";
+        button.onclick = () => {
+          if ($("message").disabled)
+            return toast("Reopen this conversation to send a follow-up");
+          if (!$("message").value.trim()) $("message").value = draft;
+          $("message").focus();
+          autoSizeComposer();
+        };
+        actions.append(button);
+      }
+      followup.append(actions);
+      content.append(followup);
+    }
     m.append(content);
     el = m;
-  } else if (e.type === "member.joined")
+  } else if (e.type === "summary.requested") {
     el = node(
       "div",
-      `${e.payload.name} joined the conversation`,
+      `${e.payload.name} is writing a wrap-up summary`,
       "system-event",
     );
-  else if (e.type === "member.left")
+  } else if (e.type === "summary.failed") {
+    el = node(
+      "div",
+      `${e.payload.name} could not finish the summary. Send a follow-up to continue the discussion.`,
+      "system-event",
+    );
+  } else if (e.type === "member.joined") {
+    el = node("div", `${e.payload.name} joined the conversation`, "system-event");
+  } else if (e.type === "member.left") {
     el = node(
       "div",
       `${e.payload.name} left · ${e.payload.reason}`,
       "system-event",
     );
-  else if (e.type === "artifact.published" || e.type === "artifact.deleted")
+  } else if (e.type === "artifact.published" || e.type === "artifact.deleted") {
     el = node(
       "div",
       `${e.payload.path} ${e.type === "artifact.deleted" ? "deleted" : `published · v${e.payload.version}`}`,
+      "system-event event-artifact",
+    );
+  } else if (e.type === "research.started") {
+    el = node(
+      "div",
+      `${e.payload.name} is researching ${e.payload.topic}`,
+      "system-event event-research",
+    );
+  } else if (e.type === "research.finished") {
+    el = node(
+      "div",
+      `${e.payload.name}'s research results: `,
+      "system-event event-research",
+    );
+    const link = node(
+      "a",
+      e.payload.topic
+        ? `${e.payload.name}'s research (${e.payload.topic})`
+        : `${e.payload.name}'s research document`,
+    );
+    link.href = `/api/rooms/${e.roomId}/artifact/view?path=${encodeURIComponent(e.payload.path)}`;
+    link.target = "_blank";
+    link.rel = "noopener";
+    el.append(link);
+    if (e.payload.status !== "complete")
+      el.append(node("span", `(${e.payload.status})`));
+  } else if (e.type === "prep.started") {
+    el = node(
+      "div",
+      `${e.payload.name} is preparing (round zero)`,
       "system-event",
     );
+  } else if (e.type === "prep.finished") {
+    el = node(
+      "div",
+      `${e.payload.name} finished prep · ${e.payload.reason}`,
+      "system-event",
+    );
+  } else if (e.type === "attachment.added") {
+    el = node(
+      "div",
+      `Attachment added: ${e.payload.name}`,
+      "system-event event-artifact",
+    );
+  }
+
   if (el) {
     box.querySelector(".empty-chat")?.remove();
     insertOrdered(box, el, e.id);
@@ -512,8 +1318,11 @@ function addEvent(e, forceScroll = false) {
     $("latest").hidden = true;
   } else if (atBottom) {
     box.scrollTop = box.scrollHeight;
-  } else if (e.type === "message") $("latest").hidden = false;
+  } else if (e.type === "message") {
+    $("latest").hidden = false;
+  }
 }
+
 async function syncHistory(id, generation, initial = false) {
   if (syncPromise && syncGeneration === generation) {
     resync = true;
@@ -539,6 +1348,7 @@ async function syncHistory(id, generation, initial = false) {
     if (syncPromise === run) syncPromise = null;
   }
 }
+
 async function refresh(id, generation, sync = true) {
   const s = await api(`/rooms/${id}`);
   if (generation !== loadGeneration) return;
@@ -547,16 +1357,22 @@ async function refresh(id, generation, sync = true) {
   if (sync && s.cursor > historyCursor)
     void syncHistory(id, generation).catch(() => {});
 }
+
 function connectStream(id, generation) {
   if (generation !== loadGeneration) return;
   clearTimeout(reconnectTimer);
   stream?.close();
   let hadError = false;
   const es = new EventSource(`/api/rooms/${id}/events?after=${historyCursor}`);
+  es.addEventListener("room-deleted", () => {
+    if (generation !== loadGeneration || stream !== es) return;
+    es.close();
+    void safely(() => forgetConversation(id))();
+  });
   stream = es;
   es.onopen = () => {
     if (generation !== loadGeneration || stream !== es) return;
-    $("connection").textContent = "● Live conversation";
+    $("connection").textContent = "Live";
     $("connection").classList.add("live");
     if (hadError) {
       hadError = false;
@@ -570,7 +1386,7 @@ function connectStream(id, generation) {
   es.onerror = () => {
     if (generation !== loadGeneration || stream !== es) return;
     hadError = true;
-    $("connection").textContent = "Reconnecting… history is saved";
+    $("connection").textContent = "Reconnecting…";
     $("connection").classList.remove("live");
     if (es.readyState === EventSource.CLOSED) {
       clearTimeout(reconnectTimer);
@@ -598,6 +1414,7 @@ function connectStream(id, generation) {
     );
   };
 }
+
 async function select() {
   if (roomId) drafts.set(roomId, $("message").value);
   const generation = ++loadGeneration;
@@ -612,15 +1429,19 @@ async function select() {
   historyCursor = 0;
   syncPromise = null;
   resync = false;
-  document.title = "Council of Bots — your thinking room";
+  document.title = "Council of Bots — conversations and work channels";
   $("message").value = drafts.get(id) || "";
+  autoSizeComposer();
   $("latest").hidden = true;
+  $("room-purpose-banner").hidden = true;
   $("room").hidden = !id;
-  $("welcome").hidden = !!id;
+  const channelId = new URLSearchParams(location.hash.slice(1)).get("channel");
+  $("welcome").hidden = !!id || !!channelId;
+  await channelUI.select(channelId);
   await lobby();
   if (generation !== loadGeneration || !id) return;
   $("messages").replaceChildren();
-  $("connection").textContent = "Loading history…";
+  $("connection").textContent = "Loading…";
   $("connection").classList.remove("live");
   try {
     await refresh(id, generation, false);
@@ -637,97 +1458,321 @@ async function select() {
       state = null;
       $("room").hidden = true;
       $("welcome").hidden = false;
-      document.title = "Council of Bots — your thinking room";
+      document.title = "Council of Bots — conversations and work channels";
     }
     throw e;
   }
-  if (!$("messages").children.length) {
-    const budget = state.room.roundBudget || DEFAULT_ROUND_BUDGET;
-    const maxAgents = roomMaxAgents();
-    const empty = node("div", undefined, "empty-chat");
-    empty.append(
-      node("strong", "The table is open."),
-      node(
-        "p",
-        `Round budget: ${budget} round${budget === 1 ? "" : "s"} · Add up to ${maxAgents} agents, then give your team something to think about.`,
-      ),
-    );
-    $("messages").append(empty);
-  }
+  renderEmptyRoomIfNeeded();
   connectStream(id, generation);
 }
+
+// =========================================================
+// CREATE CONVERSATION DIALOG
+// =========================================================
 let createLineup = [],
   createSelectedEngine = "codex",
   createUploadedPersona = null;
+
 function selectedCreateBudget() {
   const n = Math.floor(Number($("create-rounds").value));
   if (!Number.isFinite(n) || n < 1) return DEFAULT_ROUND_BUDGET;
   return Math.min(50, n);
 }
+
 function updateCreateBudgetUI() {
   const n = selectedCreateBudget();
   for (const btn of document.querySelectorAll(".budget-preset"))
     btn.classList.toggle("selected", Number(btn.dataset.rounds) === n);
 }
+
 function createAgentError(text = "") {
   $("create-agent-error").textContent = text;
   $("create-agent-error").hidden = !text;
 }
+
 const selectedCreatePersona = () =>
   createUploadedPersona ||
   personas.find((s) => s.id === $("create-agent-persona").value);
+
 function updateCreatePersonaFields() {
   const persona = selectedCreatePersona();
+  if (!persona) $("create-agent-persona-search").value = "";
+  renderPersonaOptions("create-agent-persona");
+  renderTemperament("create-agent-temperament", persona, true);
   $("create-agent-name").disabled = !!persona;
-  $("create-name-note").textContent = persona
-    ? "from this persona"
-    : "optional";
+  $("create-name-note").textContent = persona ? "from persona" : "optional";
   if (persona) $("create-agent-name").value = persona.name;
   $("create-clear-persona").hidden = !persona;
 }
+
+const EFFORT_ORDER = [
+  "none",
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "thinking",
+];
+const EMBEDDED_ID_RE = /-(low|medium|high|xhigh|max|ultra|thinking)$/i;
+const EMBEDDED_LABEL_RE =
+  /\s*\((?:low|medium|high|xhigh|max|ultra|thinking)\)\s*$/i;
+
+function formatEffortLabel(effort) {
+  if (!effort) return "";
+  if (effort.toLowerCase() === "xhigh") return "XHigh";
+  return effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
+function sortEfforts(list) {
+  return [...list].sort((a, b) => {
+    const ia = EFFORT_ORDER.indexOf(a.toLowerCase());
+    const ib = EFFORT_ORDER.indexOf(b.toLowerCase());
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+function modelGroupsFor(engine) {
+  const models = engine?.models || [];
+  const embeddedFamilies = new Map();
+  for (const m of models) {
+    if (!m.effortEmbedded || !m.defaultEffort) continue;
+    const baseId = m.id.replace(EMBEDDED_ID_RE, "");
+    if (baseId === m.id) continue;
+    if (!embeddedFamilies.has(baseId)) embeddedFamilies.set(baseId, []);
+    embeddedFamilies.get(baseId).push(m);
+  }
+  const seen = new Set();
+  const groups = [];
+  for (const m of models) {
+    const baseId =
+      m.effortEmbedded && m.defaultEffort
+        ? m.id.replace(EMBEDDED_ID_RE, "")
+        : null;
+    const family =
+      baseId && baseId !== m.id ? embeddedFamilies.get(baseId) : null;
+    if (family && family.length >= 2) {
+      if (seen.has(baseId)) continue;
+      seen.add(baseId);
+      const variants = new Map();
+      for (const v of family) variants.set(v.defaultEffort, v);
+      const efforts = sortEfforts(variants.keys());
+      const defaultVariant = family.find((v) => v.isDefault) || family[0];
+      groups.push({
+        key: `group:${baseId}`,
+        label:
+          defaultVariant.label.replace(EMBEDDED_LABEL_RE, "").trim() || baseId,
+        grouped: true,
+        variants,
+        efforts,
+        defaultEffort: defaultVariant.defaultEffort,
+        isDefault: family.some((v) => v.isDefault),
+        modelIds: family.map((v) => v.id),
+      });
+    } else {
+      const hasSeparateEfforts =
+        !m.effortEmbedded && (m.efforts?.length || 0) > 0;
+      groups.push({
+        key: m.id,
+        label: `${m.label}${m.resolvedModel && m.resolvedModel !== m.id ? ` · ${m.resolvedModel}` : ""}`,
+        grouped: false,
+        model: m,
+        efforts: hasSeparateEfforts ? m.efforts : [],
+        defaultEffort: hasSeparateEfforts ? m.defaultEffort || "" : "",
+        isDefault: !!m.isDefault,
+        modelIds: [m.id],
+      });
+    }
+  }
+  return groups;
+}
+
+function findModelGroup(engine, keyOrModelId) {
+  const groups = modelGroupsFor(engine);
+  return (
+    groups.find(
+      (g) => g.key === keyOrModelId || g.modelIds.includes(keyOrModelId),
+    ) || null
+  );
+}
+
+function resolveModelChoice(engine, keyOrModelId, effortValue) {
+  const group = findModelGroup(engine, keyOrModelId);
+  if (!group) return null;
+  if (group.grouped) {
+    const model =
+      group.variants.get(effortValue) ||
+      group.variants.get(group.defaultEffort) ||
+      group.variants.values().next().value;
+    return model ? { model, effort: model.defaultEffort || "" } : null;
+  }
+  const effort = group.efforts.length
+    ? effortValue || ""
+    : group.model.defaultEffort || "";
+  return { model: group.model, effort };
+}
+
+function populateEffortSelect(
+  effortSelect,
+  fieldEl,
+  group,
+  preferredEffort,
+  disabledExtra = false,
+) {
+  const hasChoices = !!group?.efforts?.length;
+  fieldEl.hidden = !hasChoices;
+  effortSelect.replaceChildren();
+  if (!hasChoices) {
+    effortSelect.disabled = true;
+    return;
+  }
+  if (!group.grouped) effortSelect.append(new Option("Model default", ""));
+  for (const e of group.efforts)
+    effortSelect.append(new Option(formatEffortLabel(e), e));
+  effortSelect.value = [...effortSelect.options].some(
+    (o) => o.value === preferredEffort,
+  )
+    ? preferredEffort
+    : effortSelect.options[0]?.value || "";
+  effortSelect.disabled = disabledExtra;
+}
+
+function engineStatusMessage(engine) {
+  if (!engine) return "No supported CLI found. Install one and click Refresh.";
+  if (engine.error) return engine.error;
+  if (engine.auth === "required")
+    return `Sign in to ${engine.label} in a terminal, then click Refresh.`;
+  if (engine.source === "npm execution cache")
+    return `Using a cached npm installation of ${engine.label}.`;
+  return "";
+}
+
+function displayModelSummary(modelLabel, effort) {
+  const cleanLabel = String(modelLabel || "");
+  if (!effort) return cleanLabel;
+  const stripped = cleanLabel.replace(
+    new RegExp(`\\s*\\(${effort}\\)\\s*$`, "i"),
+    "",
+  );
+  return `${stripped || cleanLabel} · ${formatEffortLabel(effort)}`;
+}
+
+function orderedEngines(list) {
+  const rank = (e) =>
+    e.installed && !e.error && e.auth !== "required" ? 0 : e.installed ? 1 : 2;
+  return [...list].sort((a, b) => rank(a) - rank(b));
+}
+
+function renderWelcomeEngines() {
+  const installed = engines.filter((e) => e.installed);
+  $("refresh-tool-status").disabled = catalogLoading;
+  $("refresh-tool-status").textContent = catalogLoading
+    ? "Checking…"
+    : "Refresh";
+  $("installed-tool-count").textContent = engines.length
+    ? `(${installed.length})`
+    : "";
+  const list = $("installed-tools");
+  list.replaceChildren();
+  for (const engine of installed) {
+    const item = node("div", undefined, "installed-tool");
+    item.classList.toggle(
+      "needs-attention",
+      !!engine.error || engine.auth === "required" || !engine.models?.length,
+    );
+    item.append(
+      node("strong", engine.label),
+      node("small", toolStatus(engine)),
+    );
+    list.append(item);
+  }
+  if (!installed.length)
+    list.append(
+      node(
+        "p",
+        catalogLoading
+          ? "Checking installed tools…"
+          : discoveryError
+            ? "Could not check installed tools. Try Refresh."
+            : "No supported CLI detected. Install a supported tool, then refresh.",
+        "aside-note",
+      ),
+    );
+  $("tool-discovery-note").textContent =
+    discoveryError ||
+    (catalogLoading
+      ? "Checking local CLIs. Some tools take a moment to respond."
+      : "Uses each CLI's local installation and account.");
+  if (engines.length) {
+    $("supported-tools").replaceChildren();
+    for (const engine of engines) {
+      const item = node("li");
+      item.append(
+        node("strong", engine.label),
+        node("span", toolStatus(engine), engine.installed ? "tool-found" : ""),
+      );
+      if (engine.installed && engine.error)
+        item.append(node("small", engine.error));
+      $("supported-tools").append(item);
+    }
+  }
+}
+function toolStatus(engine) {
+  if (!engine.installed) return "Not found";
+  if (engine.auth === "required") return "Sign-in needed";
+  if (engine.error || !engine.models?.length) return "Needs attention";
+  if (engine.auth === "unknown") return "Detected · access checked on use";
+  const count = modelGroupsFor(engine).length;
+  return `${count} model${count === 1 ? "" : "s"} available`;
+}
+$("refresh-tool-status").onclick = safely(() => loadEngines(true));
+$("tool-directory").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    $("tool-directory").open = false;
+    $("tool-directory").querySelector("summary").focus();
+  }
+});
+
 function renderCreateEfforts() {
   const engine = engines.find((e) => e.id === createSelectedEngine);
-  const model = engine?.models.find(
-    (m) => m.id === $("create-agent-model").value,
+  const group = findModelGroup(engine, $("create-agent-model").value);
+  populateEffortSelect(
+    $("create-agent-effort"),
+    $("create-effort-field"),
+    group,
+    group?.defaultEffort || "",
   );
-  $("create-agent-effort").replaceChildren();
-  if (!model?.effortEmbedded)
-    $("create-agent-effort").append(new Option("Model default", ""));
-  for (const effort of model?.efforts || [])
-    $("create-agent-effort").append(
-      new Option(effort.charAt(0).toUpperCase() + effort.slice(1), effort),
-    );
-  if (!$("create-agent-effort").options.length)
-    $("create-agent-effort").append(new Option("Managed by this model", ""));
-  $("create-agent-effort").value = model?.defaultEffort || "";
-  $("create-agent-effort").disabled =
-    !model?.efforts.length || !!model?.effortEmbedded;
-  $("create-effort-note").textContent = model?.effortEmbedded
-    ? `${engine?.label || "This CLI"} includes the thinking level in the model. Choose another model variant to change it.`
-    : model?.efforts.length
-      ? "Available levels were looked up from your installed CLI."
-      : "This model manages thinking automatically or does not expose separate levels.";
   const atLimit = createLineup.length >= DEFAULT_MAX_AGENTS;
   $("create-add-agent").disabled =
     catalogLoading ||
     atLimit ||
-    !model ||
+    !group ||
     !!engine?.error ||
     engine?.auth === "required";
   $("create-add-agent").textContent = atLimit
-    ? `Lineup full (${DEFAULT_MAX_AGENTS} / ${DEFAULT_MAX_AGENTS} agents)`
-    : "＋ Add to lineup";
+    ? `Lineup full (${DEFAULT_MAX_AGENTS} / ${DEFAULT_MAX_AGENTS})`
+    : "+ Add to lineup";
 }
+
 function renderCreateEngines() {
   $("create-engine-options").replaceChildren();
-  for (const e of engines) {
-    const button = node(
-      "button",
-      undefined,
+  for (const e of orderedEngines(engines)) {
+    const cls = [
       e.id === createSelectedEngine ? "selected" : "",
-    );
+      !e.installed ? "engine-unavailable" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const button = node("button", undefined, cls);
     button.type = "button";
     button.setAttribute("aria-pressed", String(e.id === createSelectedEngine));
+    const count = modelGroupsFor(e).length;
     button.append(
       node("strong", e.label),
       node(
@@ -738,7 +1783,7 @@ function renderCreateEngines() {
             ? "Sign-in needed"
             : e.error
               ? "Needs attention"
-              : `${e.models.length} model${e.models.length === 1 ? "" : "s"}`,
+              : `${count} model${count === 1 ? "" : "s"}`,
       ),
     );
     button.disabled = !e.installed;
@@ -750,25 +1795,18 @@ function renderCreateEngines() {
     $("create-engine-options").append(button);
   }
   const engine = engines.find((e) => e.id === createSelectedEngine);
-  $("create-engine-note").textContent =
-    engine?.error ||
-    (engine?.auth === "required"
-      ? `Sign in to ${engine.label} in a terminal, then click Refresh. The catalog is available, but this CLI is not signed in.`
-      : engine
-        ? `${engine.version || engine.label} · ${engine.source}${engine.auth === "unknown" ? " · access checked on launch" : " · signed in"}`
-        : "No supported engine is available.");
+  const note = engineStatusMessage(engine);
+  $("create-engine-note").textContent = note;
+  $("create-engine-note").hidden = !note;
+  const groups = modelGroupsFor(engine);
   $("create-agent-model").replaceChildren();
-  for (const m of engine?.models || [])
-    $("create-agent-model").append(
-      new Option(
-        `${m.label}${m.resolvedModel !== m.id ? ` · ${m.resolvedModel}` : ""}`,
-        m.id,
-      ),
-    );
-  const defaultModel = engine?.models.find((m) => m.isDefault);
-  if (defaultModel) $("create-agent-model").value = defaultModel.id;
+  for (const g of groups)
+    $("create-agent-model").append(new Option(g.label, g.key));
+  const defaultGroup = groups.find((g) => g.isDefault);
+  if (defaultGroup) $("create-agent-model").value = defaultGroup.key;
   renderCreateEfforts();
 }
+
 function renderCreateLineup() {
   $("create-lineup-count").textContent =
     `${createLineup.length} / ${DEFAULT_MAX_AGENTS} agents`;
@@ -778,7 +1816,7 @@ function renderCreateLineup() {
     box.append(
       node(
         "p",
-        "Optional: add up to 6 agents from any platform, model, and thinking level before starting, or add them later.",
+        "Optional: add agents on the right before starting, or add them once inside the conversation.",
         "aside-note",
       ),
     );
@@ -786,16 +1824,38 @@ function renderCreateLineup() {
     createLineup.forEach((item, index) => {
       const row = node("div", undefined, "lineup-item");
       const labelName = item.displayName || "Auto name";
-      row.append(node("div", labelName.slice(0, 1).toUpperCase(), "avatar"));
+      row.append(
+        node(
+          "div",
+          labelName.slice(0, 1).toUpperCase(),
+          `avatar ${agentTone(labelName)}`,
+        ),
+      );
       const info = node("div", undefined, "lineup-info");
+      const showPersonaLabel =
+        item.personaLabel &&
+        item.personaLabel.toLowerCase() !== labelName.toLowerCase();
       info.append(
         node("strong", labelName),
         node(
           "small",
-          `${item.engineLabel} · ${item.modelLabel}${item.effort ? ` · ${item.effort}` : ""}${item.personaLabel ? ` · ${item.personaLabel}` : ""}`,
+          `${item.engineLabel} · ${displayModelSummary(item.modelLabel, item.effort)}${showPersonaLabel ? ` · ${item.personaLabel}` : ""} · ${item.temperamentLabel}`,
         ),
       );
-      const remove = node("button", "×", "icon-button lineup-remove");
+      if (item.subtitle) info.append(node("small", item.subtitle));
+      if (item.reason) {
+        const details = node("details");
+        details.append(
+          node("summary", "Why this agent"),
+          node("p", item.reason),
+        );
+        info.append(details);
+      }
+      const edit = node("button", "Edit", "text-button");
+      edit.type = "button";
+      edit.setAttribute("aria-label", `Edit ${labelName}`);
+      edit.onclick = () => openLineupEditor(index);
+      const remove = node("button", "×", "icon-btn lineup-remove");
       remove.type = "button";
       remove.title = `Remove ${labelName}`;
       remove.setAttribute("aria-label", `Remove ${labelName}`);
@@ -805,40 +1865,90 @@ function renderCreateLineup() {
         renderCreateLineup();
         renderCreateEfforts();
       };
-      row.append(info, remove);
+      row.append(info, edit, remove);
       box.append(row);
     });
   }
   const n = createLineup.length;
   $("create-submit").textContent = n
-    ? `Start with ${n} agent${n === 1 ? "" : "s"} ↗`
-    : "Create conversation ↗";
+    ? `Start with ${n} agent${n === 1 ? "" : "s"}`
+    : "Create conversation";
+  $("create-submit").disabled =
+    teamPlanning ||
+    teamCancelling ||
+    createStarting ||
+    ($("create-team-mode").value === "dynamic" && !n);
 }
-async function createDialog() {
+
+function setCreateTeamMode(mode) {
+  $("create-team-mode").value = mode;
+  for (const btn of document.querySelectorAll(".mode-opt"))
+    btn.classList.toggle("active", btn.dataset.mode === mode);
+  const dynamic = mode === "dynamic";
+  $("dynamic-team-panel").hidden = !dynamic;
+  $("manual-builder-fields").hidden = dynamic;
+}
+
+for (const btn of document.querySelectorAll(".mode-opt")) {
+  btn.onclick = safely(async () => {
+    const mode = btn.dataset.mode;
+    setCreateTeamMode(mode);
+    if (mode !== "dynamic") await cancelTeamPlan();
+    renderRuntimeChoices("moderator");
+    renderCreateLineup();
+  });
+}
+
+async function createDialog(prefill = null) {
+  await cancelTeamPlan();
+  createAttachments = [];
+  renderCreateAttachments();
   createLineup = [];
   createUploadedPersona = null;
   $("create-form").reset();
+  setCreateTeamMode("manual");
+  $("team-proposal").hidden = true;
+  $("team-plan-status").textContent = "";
+  teamProposal = null;
   $("create-rounds").value = String(DEFAULT_ROUND_BUDGET);
   $("create-agent-persona").disabled = false;
   $("create-agent-persona").value = "";
   $("create-agent-name").value = "";
   $("create-persona-file").value = "";
+  if (prefill?.title) $("title").value = prefill.title;
+  if (prefill?.purpose) $("purpose").value = prefill.purpose;
   createAgentError();
   updateCreateBudgetUI();
   updateCreatePersonaFields();
   renderCreateLineup();
   $("create-dialog").showModal();
   $("title").focus();
+  if (prefill?.title) $("title").select();
   try {
     await loadEngines();
   } catch (e) {
     createAgentError(e.message);
   }
 }
-$("new-room").onclick = safely(createDialog);
-$("welcome-create").onclick = safely(createDialog);
+
+$("new-room").onclick = safely(() => createDialog());
+$("welcome-create").onclick = safely(() => createDialog());
+for (const chip of document.querySelectorAll(".starter-chip")) {
+  chip.onclick = safely(() =>
+    createDialog({
+      title: chip.dataset.starterTitle,
+      purpose: chip.dataset.starterPurpose,
+    }),
+  );
+}
 $("cancel-create").onclick = $("close-create").onclick = () =>
   $("create-dialog").close();
+$("create-dialog").addEventListener("cancel", (ev) => {
+  if (createStarting) ev.preventDefault();
+});
+$("create-dialog").addEventListener("close", () => {
+  safely(cancelTeamPlan)();
+});
 $("create-rounds").oninput = updateCreateBudgetUI;
 $("create-rounds").onblur = () => {
   $("create-rounds").value = String(selectedCreateBudget());
@@ -910,10 +2020,12 @@ $("create-add-agent").onclick = () => {
     return;
   }
   const engine = engines.find((e) => e.id === createSelectedEngine);
-  const model = engine?.models.find(
-    (m) => m.id === $("create-agent-model").value,
+  const choice = resolveModelChoice(
+    engine,
+    $("create-agent-model").value,
+    $("create-agent-effort").value,
   );
-  if (!engine || !model) {
+  if (!engine || !choice) {
     createAgentError("Choose an available platform and model.");
     return;
   }
@@ -939,24 +2051,19 @@ $("create-add-agent").onclick = () => {
     );
     return;
   }
-  const effort = $("create-agent-effort").value;
-  createLineup.push({
-    payload: {
+  createLineup.push(
+    lineupItem({
       engine: engine.id,
-      model: model.id,
-      effort,
+      model: choice.model.id,
+      effort: choice.effort,
       name: rawName || undefined,
+      temperament: effectiveTemperament("create-agent-temperament", persona)
+        ?.id,
       ...(createUploadedPersona
         ? { persona: createUploadedPersona }
         : { personaId: $("create-agent-persona").value || undefined }),
-    },
-    effectiveName: rawName || "",
-    displayName: rawName || "",
-    engineLabel: engine.label,
-    modelLabel: model.label,
-    effort,
-    personaLabel: persona ? persona.filename || persona.id : "",
-  });
+    }),
+  );
   // Reset persona/name for easy back-to-back adding while keeping engine/model ready.
   createUploadedPersona = null;
   $("create-agent-persona").value = "";
@@ -969,6 +2076,16 @@ $("create-add-agent").onclick = () => {
 };
 $("create-form").onsubmit = safely(async (ev) => {
   ev.preventDefault();
+  if (teamPlanning || createStarting) return;
+  if ($("create-team-mode").value === "dynamic" && !createLineup.length) {
+    createAgentError(
+      "Review and use a proposed team, or switch to Pick agents before starting.",
+    );
+    return;
+  }
+  createStarting = true;
+  $("create-form").inert = true;
+  const lineupCopy = [...createLineup];
   const button = $("create-submit");
   const roundBudget = selectedCreateBudget();
   $("create-rounds").value = String(roundBudget);
@@ -977,12 +2094,14 @@ $("create-form").onsubmit = safely(async (ev) => {
     ? `Starting ${createLineup.length} agent${createLineup.length === 1 ? "" : "s"}…`
     : "Creating…";
   try {
+    const attachments = await encodeCreateAttachments();
     const r = await api("/rooms", {
       title: $("title").value,
       purpose: $("purpose").value,
       roundBudget,
+      maxPrepMinutes: Number($("create-prep").value),
+      attachments,
     });
-    const lineupCopy = [...createLineup];
     const failures = [];
     for (const item of lineupCopy) {
       try {
@@ -1004,10 +2123,72 @@ $("create-form").onsubmit = safely(async (ev) => {
         `${lineupCopy.length} agent${lineupCopy.length === 1 ? "" : "s"} joining (${roundBudget}-round budget). Send a message when ready.`,
       );
   } finally {
+    createStarting = false;
+    $("create-form").inert = false;
     button.disabled = false;
     renderCreateLineup();
   }
 });
+
+// Attachments + Drag & Drop
+let createAttachments = [];
+function addAttachmentFiles(fileList) {
+  const files = [...createAttachments, ...fileList];
+  if (
+    files.length > 20 ||
+    files.reduce((sum, f) => sum + f.size, 0) > 10 * 1024 * 1024
+  )
+    toast("Attach up to 20 files, with a combined size of at most 10 MiB.");
+  else createAttachments = files;
+  renderCreateAttachments();
+}
+
+function renderCreateAttachments() {
+  const list = $("create-attachment-list");
+  list.replaceChildren();
+  createAttachments.forEach((file, index) => {
+    const sizeLabel =
+      file.size < 1024
+        ? `${file.size} B`
+        : `${Math.ceil(file.size / 1024)} KiB`;
+    const row = node("div", `${file.name} · ${sizeLabel}`, "attachment-row");
+    const remove = node("button", "Remove", "ghost-btn");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Remove ${file.name}`);
+    remove.onclick = () => {
+      createAttachments.splice(index, 1);
+      renderCreateAttachments();
+    };
+    row.append(remove);
+    list.append(row);
+  });
+}
+
+$("create-attachments").onchange = () => {
+  addAttachmentFiles($("create-attachments").files);
+  $("create-attachments").value = "";
+};
+
+const dropzone = $("attachment-dropzone");
+for (const evt of ["dragenter", "dragover"]) {
+  dropzone.addEventListener(evt, (ev) => {
+    ev.preventDefault();
+    dropzone.classList.add("drag-over");
+  });
+}
+for (const evt of ["dragleave", "drop"]) {
+  dropzone.addEventListener(evt, (ev) => {
+    ev.preventDefault();
+    dropzone.classList.remove("drag-over");
+  });
+}
+dropzone.addEventListener("drop", (ev) => {
+  if (ev.dataTransfer?.files?.length) addAttachmentFiles(ev.dataTransfer.files);
+});
+
+// =========================================================
+// COMPOSER & ROOM CONTROLS
+// =========================================================
 $("composer").onsubmit = safely(async (ev) => {
   ev.preventDefault();
   if (sending || !roomId || state?.room.archived) return;
@@ -1015,15 +2196,19 @@ $("composer").onsubmit = safely(async (ev) => {
   if (!text.trim()) return;
   const id = roomId,
     generation = loadGeneration,
-    button = $("composer").querySelector("button");
+    button = $("composer").querySelector('button[type="submit"]');
   sending = true;
   button.disabled = true;
-  button.textContent = "Sending…";
+  const labelSpan = button.querySelector("span");
+  if (labelSpan) labelSpan.textContent = "Sending…";
   try {
     const sent = await api(`/rooms/${id}/human`, { text });
     drafts.delete(id);
     if (roomId === id && generation === loadGeneration) {
-      if ($("message").value === text) $("message").value = "";
+      if ($("message").value === text) {
+        $("message").value = "";
+        autoSizeComposer();
+      }
       addEvent(sent, true);
       void safely(async () => {
         await refresh(id, generation);
@@ -1032,17 +2217,22 @@ $("composer").onsubmit = safely(async (ev) => {
     }
   } finally {
     sending = false;
-    button.textContent = "Send message ↑";
+    if (labelSpan) labelSpan.textContent = "Send";
     button.disabled = !!state?.room.archived;
   }
 });
+
 $("message").onkeydown = (ev) => {
   if (ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.isComposing) {
     ev.preventDefault();
     $("composer").requestSubmit();
   }
 };
-$("folder").onclick = safely(() => api(`/rooms/${roomId}/open-folder`, {}));
+
+const openRoomFolder = safely(() => api(`/rooms/${roomId}/open-folder`, {}));
+$("folder").onclick = openRoomFolder;
+$("open-folder-side").onclick = openRoomFolder;
+
 $("pause-room").onclick = safely(async () => {
   if (pausingRoom || !state || !roomId || state.room.archived) return;
   const button = $("pause-room");
@@ -1061,6 +2251,7 @@ $("pause-room").onclick = safely(async () => {
     renderState();
   }
 });
+
 $("shutdown-room").onclick = safely(async () => {
   if (!state || !roomId) return;
   const button = $("shutdown-room");
@@ -1086,10 +2277,12 @@ $("shutdown-room").onclick = safely(async () => {
     button.disabled = false;
   }
 });
+
 $("copy-invite").onclick = safely(async () => {
   await navigator.clipboard.writeText($("invite").textContent);
   toast("Invitation copied.");
 });
+
 $("latest").onclick = () => {
   $("messages").scrollTop = $("messages").scrollHeight;
   $("latest").hidden = true;
@@ -1099,8 +2292,12 @@ $("messages").onscroll = () => {
   if (b.scrollHeight - b.scrollTop - b.clientHeight < 100)
     $("latest").hidden = true;
 };
+
 window.addEventListener("hashchange", safely(select));
-// Appearance is local to this browser and applies before the first paint.
+
+// =========================================================
+// APPEARANCE (SEGMENTED CONTROL + PERSISTENCE)
+// =========================================================
 let theme = "dark";
 try {
   const stored =
@@ -1109,6 +2306,7 @@ try {
   if (stored === "dark" || stored === "light" || stored === "system")
     theme = stored;
 } catch {}
+
 function applyTheme() {
   document.documentElement.dataset.theme =
     theme === "system"
@@ -1120,31 +2318,52 @@ function applyTheme() {
     `${theme[0].toUpperCase() + theme.slice(1)} appearance`;
   $("theme").title = `Appearance: ${theme}. Click to switch.`;
   $("theme").setAttribute("aria-label", $("theme").title);
+  for (const btn of document.querySelectorAll(".theme-opt")) {
+    const active = btn.dataset.themeValue === theme;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
 }
-applyTheme();
-$("theme").onclick = () => {
-  theme = ["dark", "light", "system"][
-    (["dark", "light", "system"].indexOf(theme) + 1) % 3
-  ];
+
+function setTheme(next) {
+  theme = next;
   try {
     localStorage.setItem("council-theme", theme);
   } catch {}
   applyTheme();
+}
+
+applyTheme();
+for (const btn of document.querySelectorAll(".theme-opt")) {
+  btn.onclick = () => setTheme(btn.dataset.themeValue);
+}
+$("theme").onclick = () => {
+  setTheme(
+    ["dark", "light", "system"][
+      (["dark", "light", "system"].indexOf(theme) + 1) % 3
+    ],
+  );
 };
 matchMedia("(prefers-color-scheme: dark)").addEventListener(
   "change",
   applyTheme,
 );
 
+// =========================================================
+// ENGINES, PERSONAS & TEMPERAMENTS
+// =========================================================
 let engines = [],
   personas = [],
+  temperaments = [],
   missingDefaultsCount = 0,
   editingPersonaId = null,
   confirmDeletePersonaId = null,
+  libraryTemperamentFilter = "all",
   selectedEngine = "codex",
   uploadedPersona = null,
   participantRoom,
   catalogLoading = false;
+
 const personaBody = (s) =>
   s.content
     .replace(/^\uFEFF/, "")
@@ -1154,32 +2373,132 @@ const personaBody = (s) =>
     .trim();
 const selectedPersona = () =>
   uploadedPersona || personas.find((s) => s.id === $("agent-persona").value);
+
+function effectiveTemperament(selectId, persona) {
+  return temperaments.find(
+    (t) => t.id === ($(selectId).value || persona?.temperament || "analytical"),
+  );
+}
+
+function renderTemperament(selectId, persona, reset = false) {
+  const select = $(selectId);
+  const previous = reset ? "" : select.value;
+  const fallback = temperaments.find(
+    (t) => t.id === (persona?.temperament || "analytical"),
+  );
+  select.replaceChildren(
+    new Option(
+      `${persona ? "Persona default" : "Default"} · ${fallback?.name || "Analytical"}`,
+      "",
+    ),
+  );
+  for (const t of temperaments) select.append(new Option(t.name, t.id));
+  if (temperaments.some((t) => t.id === previous)) select.value = previous;
+  const prefix = selectId.startsWith("create-") ? "create-" : "";
+  const selected = effectiveTemperament(selectId, persona);
+  $(`${prefix}temperament-note`).textContent = selected?.summary || "";
+  $(`${prefix}temperament-prompt`).textContent = selected?.prompt || "";
+  $(`${prefix}temperament-prompt`).closest("details").hidden =
+    !selected?.prompt;
+  if (selectId === "agent-temperament" && $("preview-temperament-badge")) {
+    $("preview-temperament-badge").textContent = selected?.name || "Analytical";
+  }
+}
+
+function renderEditorTemperament(value = "analytical") {
+  const select = $("persona-edit-temperament");
+  select.replaceChildren(...temperaments.map((t) => new Option(t.name, t.id)));
+  select.value = value;
+  $("persona-edit-temperament-note").textContent =
+    temperaments.find((t) => t.id === value)?.summary || "";
+}
+
+$("agent-temperament").onchange = () =>
+  renderTemperament("agent-temperament", selectedPersona());
+$("create-agent-temperament").onchange = () =>
+  renderTemperament("create-agent-temperament", selectedCreatePersona());
+$("persona-edit-temperament").onchange = () =>
+  renderEditorTemperament($("persona-edit-temperament").value);
+
 function participantError(text = "") {
   $("participant-error").textContent = text;
   $("participant-error").hidden = !text;
 }
+
+function matchingPersonas(query) {
+  const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  return personas.filter((p) => {
+    const text =
+      `${p.name} ${p.subtitle || ""} ${p.focus || ""}`.toLocaleLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+}
+
+function renderPersonaOptions(selectId) {
+  const select = $(selectId),
+    search = $(`${selectId}-search`);
+  const previous = select.value;
+  search.disabled = select.disabled;
+  const matches = matchingPersonas(search.value);
+  const selected = personas.find((p) => p.id === previous);
+  const hiddenSelection = selected && !matches.includes(selected);
+  const shown = hiddenSelection ? [selected, ...matches] : matches;
+  select.replaceChildren(new Option("No persona · a fresh perspective", ""));
+  for (const p of shown) {
+    const subtitle = p.subtitle || p.focus;
+    select.append(
+      new Option(
+        `${p.name}${subtitle ? ` — ${subtitle}` : ""}${hiddenSelection && p === selected ? " (selected)" : ""}`,
+        p.id,
+      ),
+    );
+  }
+  if (selected) select.value = previous;
+  $(`${selectId}-search-status`).textContent = search.value.trim()
+    ? `${matches.length ? `${matches.length} match${matches.length === 1 ? "" : "es"} · Enter selects first` : "No matching personas"}${hiddenSelection ? ". Current kept." : ""}`
+    : "";
+}
+
+for (const selectId of ["agent-persona", "create-agent-persona"]) {
+  const search = $(`${selectId}-search`);
+  search.oninput = () => renderPersonaOptions(selectId);
+  search.onkeydown = (event) => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      const first = matchingPersonas(search.value)[0];
+      if (!first) return;
+      $(selectId).value = first.id;
+      $(selectId).dispatchEvent(new Event("change"));
+      $(selectId).focus();
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      $(selectId).focus();
+    }
+  };
+}
+
 function applyPersonasList(list, missing = missingDefaultsCount) {
   personas = list;
   missingDefaultsCount = missing;
   $("persona-total").textContent = personas.length;
-  for (const selectId of ["agent-persona", "create-agent-persona"]) {
-    const el = $(selectId);
-    const prev = el.value;
-    el.replaceChildren(new Option("No persona · a fresh perspective", ""));
-    for (const s of personas)
-      el.append(new Option(`${s.name}${s.focus ? ` — ${s.focus}` : ""}`, s.id));
-    if (prev && personas.some((s) => s.id === prev)) el.value = prev;
-  }
+  if ($("welcome-persona-count"))
+    $("welcome-persona-count").textContent = personas.length;
+  for (const selectId of ["agent-persona", "create-agent-persona"])
+    renderPersonaOptions(selectId);
   const restoreBtn = $("restore-personas");
   if (restoreBtn) {
     restoreBtn.hidden = !missingDefaultsCount;
     restoreBtn.textContent = `Restore defaults (${missingDefaultsCount})`;
   }
 }
+
 async function loadPersonas() {
   const data = await api("/personas");
+  temperaments = data.temperaments || [];
   applyPersonasList(data.personas || [], data.missingDefaultsCount || 0);
+  renderLibraryTemperamentFilters();
 }
+
 function updateParticipantCapacity() {
   const pill = $("participant-capacity");
   if (!pill) return;
@@ -1187,65 +2506,86 @@ function updateParticipantCapacity() {
   const max = roomMaxAgents();
   pill.textContent = `${count} / ${max} agents`;
 }
-function previewPersona() {
+
+function updateParticipantRuntimePreview() {
+  const chip = $("preview-runtime");
+  if (!chip) return;
+  const engine = engines.find((e) => e.id === selectedEngine);
+  const choice = resolveModelChoice(
+    engine,
+    $("agent-model").value,
+    $("agent-effort").value,
+  );
+  chip.textContent =
+    engine && choice
+      ? `${engine.label} · ${displayModelSummary(choice.model.label, choice.effort)}`
+      : engine?.label || "Select platform";
+}
+
+function previewPersona(clearSearch = false) {
   const persona = selectedPersona();
+  if (clearSearch && !persona) $("agent-persona-search").value = "";
+  renderPersonaOptions("agent-persona");
+  renderTemperament("agent-temperament", persona);
   $("agent-name").disabled = !!persona;
-  $("name-note").textContent = persona ? "from this persona" : "optional";
+  $("name-note").textContent = persona ? "from persona" : "optional";
   if (persona) $("agent-name").value = persona.name;
   const name = persona?.name || $("agent-name").value || "A fresh perspective";
   $("preview-name").textContent = name;
-  $("preview-avatar").textContent =
-    persona?.name?.slice(0, 1) || $("agent-name").value.slice(0, 1) || "?";
+  const av = $("preview-avatar");
+  av.textContent =
+    persona?.name?.slice(0, 1).toUpperCase() ||
+    $("agent-name").value.slice(0, 1).toUpperCase() ||
+    "?";
+  av.className =
+    `preview-avatar ${persona?.name || $("agent-name").value ? agentTone(name) : ""}`.trim();
   $("preview-focus").textContent =
+    persona?.subtitle ||
     persona?.focus ||
     (persona ? "Your custom persona" : "A thoughtful, practical generalist.");
   $("preview-content").textContent = persona
     ? personaBody(persona)
-    : "A persona gives your teammate a name, a perspective, and a way of working. It can come from the library or your own Markdown file.";
+    : "A persona gives your teammate a name, perspective, and working style—from the built-in library or your own Markdown file.";
   $("clear-persona").hidden = !persona;
+  updateParticipantRuntimePreview();
 }
+
 function renderEfforts() {
   const engine = engines.find((e) => e.id === selectedEngine);
-  const model = engine?.models.find((m) => m.id === $("agent-model").value);
-  $("agent-effort").replaceChildren();
-  if (!model?.effortEmbedded)
-    $("agent-effort").append(new Option("Model default", ""));
-  for (const effort of model?.efforts || [])
-    $("agent-effort").append(
-      new Option(effort.charAt(0).toUpperCase() + effort.slice(1), effort),
-    );
-  if (!$("agent-effort").options.length)
-    $("agent-effort").append(new Option("Managed by this model", ""));
-  $("agent-effort").value = model?.defaultEffort || "";
-  $("agent-effort").disabled =
-    !model?.efforts.length || !!model?.effortEmbedded;
-  $("effort-note").textContent = model?.effortEmbedded
-    ? `${engine?.label || "This CLI"} includes the thinking level in the model. Choose another model variant to change it.`
-    : model?.efforts.length
-      ? "Available levels were looked up from your installed CLI."
-      : "This model manages thinking automatically or does not expose separate levels.";
+  const group = findModelGroup(engine, $("agent-model").value);
+  populateEffortSelect(
+    $("agent-effort"),
+    $("agent-effort-field"),
+    group,
+    group?.defaultEffort || "",
+  );
   const full = activeAgentCount() >= roomMaxAgents();
   const blocked =
     catalogLoading ||
     full ||
-    !model ||
+    !group ||
     !!engine?.error ||
     engine?.auth === "required";
   $("launch-participant").disabled = blocked;
   $("launch-another").disabled =
     blocked || activeAgentCount() + 1 >= roomMaxAgents();
   updateParticipantCapacity();
+  updateParticipantRuntimePreview();
 }
+
 function renderEngines() {
   $("engine-options").replaceChildren();
-  for (const e of engines) {
-    const button = node(
-      "button",
-      undefined,
+  for (const e of orderedEngines(engines)) {
+    const cls = [
       e.id === selectedEngine ? "selected" : "",
-    );
+      !e.installed ? "engine-unavailable" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const button = node("button", undefined, cls);
     button.type = "button";
     button.setAttribute("aria-pressed", String(e.id === selectedEngine));
+    const count = modelGroupsFor(e).length;
     button.append(
       node("strong", e.label),
       node(
@@ -1256,7 +2596,7 @@ function renderEngines() {
             ? "Sign-in needed"
             : e.error
               ? "Needs attention"
-              : `${e.models.length} model${e.models.length === 1 ? "" : "s"}`,
+              : `${count} model${count === 1 ? "" : "s"}`,
       ),
     );
     button.disabled = !e.installed;
@@ -1268,34 +2608,39 @@ function renderEngines() {
     $("engine-options").append(button);
   }
   const engine = engines.find((e) => e.id === selectedEngine);
-  $("engine-note").textContent =
-    engine?.error ||
-    (engine?.auth === "required"
-      ? `Sign in to ${engine.label} in a terminal, then click Refresh. The catalog is available, but this CLI is not signed in.`
-      : engine
-        ? `${engine.version || engine.label} · ${engine.source}${engine.auth === "unknown" ? " · access checked on launch" : " · signed in"}`
-        : "No supported engine is available.");
+  const note = engineStatusMessage(engine);
+  $("engine-note").textContent = note;
+  $("engine-note").hidden = !note;
+  const groups = modelGroupsFor(engine);
   $("agent-model").replaceChildren();
-  for (const m of engine?.models || [])
-    $("agent-model").append(
-      new Option(
-        `${m.label}${m.resolvedModel !== m.id ? ` · ${m.resolvedModel}` : ""}`,
-        m.id,
-      ),
-    );
-  const defaultModel = engine?.models.find((m) => m.isDefault);
-  if (defaultModel) $("agent-model").value = defaultModel.id;
+  for (const g of groups) $("agent-model").append(new Option(g.label, g.key));
+  const defaultGroup = groups.find((g) => g.isDefault);
+  if (defaultGroup) $("agent-model").value = defaultGroup.key;
   renderEfforts();
 }
-async function loadEngines(refresh = false) {
+
+let catalogRequest = null,
+  discoveryError = "";
+function loadEngines(refresh = false) {
+  if (catalogRequest) return catalogRequest;
+  catalogRequest = discoverEngines(refresh).finally(() => {
+    catalogRequest = null;
+  });
+  return catalogRequest;
+}
+async function discoverEngines(refresh = false) {
   catalogLoading = true;
+  discoveryError = "";
+  renderWelcomeEngines();
   $("engine-note").textContent = $("create-engine-note").textContent =
-    "Discovering installed engines and available models…";
+    "Discovering installed engines…";
+  $("engine-note").hidden = $("create-engine-note").hidden = false;
   $("launch-participant").disabled =
     $("launch-another").disabled =
     $("refresh-engines").disabled =
     $("create-add-agent").disabled =
     $("create-refresh-engines").disabled =
+    $("generate-team").disabled =
       true;
   try {
     engines = (await api("/engines", refresh ? {} : undefined)).engines;
@@ -1308,15 +2653,23 @@ async function loadEngines(refresh = false) {
     };
     selectedEngine = pickDefault(selectedEngine);
     createSelectedEngine = pickDefault(createSelectedEngine);
+  } catch (e) {
+    discoveryError =
+      "Could not refresh tool detection. Any previous results may be out of date.";
+    throw e;
   } finally {
     catalogLoading = false;
     $("refresh-engines").disabled = $("create-refresh-engines").disabled =
       false;
     renderEngines();
     renderCreateEngines();
+    renderRuntimeChoices("moderator");
+    renderWelcomeEngines();
   }
 }
+
 async function openParticipant(personaId = "") {
+  $("agent-temperament").value = "";
   if (activeAgentCount() >= roomMaxAgents()) {
     toast(
       `This conversation already has the maximum of ${roomMaxAgents()} agents.`,
@@ -1327,6 +2680,7 @@ async function openParticipant(personaId = "") {
   $("participant-form").reset();
   uploadedPersona = null;
   $("agent-persona").disabled = false;
+  renderPersonaOptions("agent-persona");
   $("agent-persona").value = personaId;
   participantError();
   previewPersona();
@@ -1337,6 +2691,7 @@ async function openParticipant(personaId = "") {
     participantError(e.message);
   }
 }
+
 $("add-participant").onclick = $("add-participant-side").onclick = safely(() =>
   openParticipant(),
 );
@@ -1351,20 +2706,23 @@ $("refresh-engines").onclick = async () => {
   }
 };
 $("agent-model").onchange = renderEfforts;
+$("agent-effort").onchange = updateParticipantRuntimePreview;
 $("agent-persona").onchange = () => {
+  $("agent-temperament").value = "";
   uploadedPersona = null;
   $("persona-file").value = "";
   $("agent-name").value = "";
-  previewPersona();
+  previewPersona(true);
 };
-$("agent-name").oninput = previewPersona;
+$("agent-name").oninput = () => previewPersona(false);
 $("clear-persona").onclick = () => {
+  $("agent-temperament").value = "";
   uploadedPersona = null;
   $("agent-persona").value = "";
   $("agent-persona").disabled = false;
   $("agent-name").value = "";
   $("persona-file").value = "";
-  previewPersona();
+  previewPersona(true);
 };
 $("persona-file").onchange = async () => {
   const file = $("persona-file").files[0];
@@ -1377,6 +2735,7 @@ $("persona-file").onchange = async () => {
       content: await file.text(),
     });
     uploadedPersona = persona;
+    $("agent-temperament").value = "";
     $("agent-persona").value = "";
     $("agent-persona").disabled = true;
     participantError();
@@ -1386,6 +2745,7 @@ $("persona-file").onchange = async () => {
     participantError(e.message);
   }
 };
+
 async function submitParticipant(keepOpen = false) {
   participantError();
   if (activeAgentCount() >= roomMaxAgents()) {
@@ -1394,16 +2754,28 @@ async function submitParticipant(keepOpen = false) {
     );
     return;
   }
+  const engine = engines.find((e) => e.id === selectedEngine);
+  const choice = resolveModelChoice(
+    engine,
+    $("agent-model").value,
+    $("agent-effort").value,
+  );
+  if (!engine || !choice) {
+    participantError("Choose an available platform and model.");
+    return;
+  }
   const button = keepOpen ? $("launch-another") : $("launch-participant");
   const idleLabel = button.textContent;
   $("launch-participant").disabled = $("launch-another").disabled = true;
-  button.textContent = "Adding teammate…";
+  button.textContent = "Adding…";
   try {
     const p = await api(`/rooms/${participantRoom}/participants`, {
-      engine: selectedEngine,
-      model: $("agent-model").value,
-      effort: $("agent-effort").value,
+      engine: engine.id,
+      model: choice.model.id,
+      effort: choice.effort,
       name: $("agent-name").value || undefined,
+      temperament: effectiveTemperament("agent-temperament", selectedPersona())
+        ?.id,
       ...(uploadedPersona
         ? { persona: uploadedPersona }
         : { personaId: $("agent-persona").value || undefined }),
@@ -1411,19 +2783,20 @@ async function submitParticipant(keepOpen = false) {
     if (roomId === participantRoom) await refresh(roomId, loadGeneration);
     const fullNow = activeAgentCount() >= roomMaxAgents();
     if (keepOpen && !fullNow) {
+      $("agent-temperament").value = "";
       uploadedPersona = null;
       $("agent-persona").value = "";
       $("agent-persona").disabled = false;
       $("agent-name").value = "";
       $("persona-file").value = "";
-      previewPersona();
+      previewPersona(true);
       toast(
         `${p.name} added (${activeAgentCount()} / ${roomMaxAgents()} agents). Pick another teammate.`,
       );
     } else {
       $("participant-dialog").close();
       toast(
-        `${p.name} is choosing an opening bid. Send a message when your team is ready.`,
+        `${p.name} is preparing and will bid next. Send a prompt whenever you're ready.`,
       );
     }
   } catch (e) {
@@ -1433,6 +2806,7 @@ async function submitParticipant(keepOpen = false) {
     renderEfforts();
   }
 }
+
 $("participant-form").onsubmit = async (ev) => {
   ev.preventDefault();
   await submitParticipant(false);
@@ -1440,20 +2814,26 @@ $("participant-form").onsubmit = async (ev) => {
 $("launch-another").onclick = () => {
   void submitParticipant(true);
 };
+
+// =========================================================
+// ROUND CONTINUATION CONTROLS
+// =========================================================
 function selectedRounds() {
   const n = Math.floor(Number($("round-count").value));
   if (!Number.isFinite(n) || n < 1) return 1;
   return Math.min(50, n);
 }
+
 function updateContinueLabel(isRunning = false) {
   const n = selectedRounds();
   const unit = n === 1 ? "round" : "rounds";
   $("continue-round").textContent = isRunning
-    ? `+ Add ${n} ${unit}`
-    : `Continue ${n} ${unit} ↻`;
+    ? `+ Add ${n}`
+    : `Continue ${n} ${unit}`;
   for (const btn of document.querySelectorAll(".round-preset"))
     btn.classList.toggle("selected", Number(btn.dataset.rounds) === n);
 }
+
 $("round-count").oninput = () => {
   updateContinueLabel($("round-bar").classList.contains("round-running"));
 };
@@ -1468,6 +2848,7 @@ for (const btn of document.querySelectorAll(".round-preset")) {
   };
 }
 updateContinueLabel(false);
+
 $("continue-round").onclick = safely(async () => {
   if (continuingRoom || !roomId || !state || state.room.archived) return;
   const id = roomId,
@@ -1490,24 +2871,66 @@ $("continue-round").onclick = safely(async () => {
     renderState();
   }
 });
+
+// =========================================================
+// PERSONA LIBRARY DIALOG
+// =========================================================
 function personaEditError(text = "") {
   $("persona-edit-error").textContent = text;
   $("persona-edit-error").hidden = !text;
 }
-function buildRawFromFields() {
-  const name = $("persona-edit-name").value.trim();
-  const focus = $("persona-edit-focus").value.trim();
-  const body = $("persona-edit-body").value.trim();
-  const yamlQuote = (v) =>
-    /[:#"'{}[\],&*!?|>%@`]|^\s|\s$/.test(v) ? JSON.stringify(v) : v;
+const yamlQuote = (v) =>
+  /[:#"'{}[\],&*!?|>%@`]|^\s|\s$/.test(v) ? JSON.stringify(v) : v;
+
+function formatFrontmatterPersona({
+  name,
+  subtitle,
+  focus,
+  temperament,
+  body,
+}) {
   const front = [
     "---",
     `name: ${yamlQuote(name)}`,
+    ...(subtitle ? [`subtitle: ${yamlQuote(subtitle)}`] : []),
+    `temperament: ${temperament || "analytical"}`,
     ...(focus ? [`focus: ${yamlQuote(focus)}`] : []),
     "---",
   ].join("\n");
   return `${front}\n\n# ${name}\n\n${body}\n`;
 }
+
+function buildRawFromFields() {
+  return formatFrontmatterPersona({
+    name: $("persona-edit-name").value.trim(),
+    subtitle: $("persona-edit-subtitle").value.trim(),
+    focus: $("persona-edit-focus").value.trim(),
+    temperament: $("persona-edit-temperament").value || "analytical",
+    body: $("persona-edit-body").value.trim(),
+  });
+}
+
+function renderLibraryTemperamentFilters() {
+  const box = $("library-temperament-filters");
+  if (!box) return;
+  box.replaceChildren();
+  const options = [{ id: "all", name: "All" }, ...temperaments];
+  for (const t of options) {
+    const btn = node(
+      "button",
+      t.name,
+      "filter-pill" + (libraryTemperamentFilter === t.id ? " active" : ""),
+    );
+    btn.type = "button";
+    btn.onclick = () => {
+      libraryTemperamentFilter = t.id;
+      renderLibraryTemperamentFilters();
+      renderLibrary();
+    };
+    box.append(btn);
+  }
+}
+
 function showLibraryBrowse() {
   editingPersonaId = null;
   confirmDeletePersonaId = null;
@@ -1516,6 +2939,7 @@ function showLibraryBrowse() {
   $("library-browse").hidden = false;
   renderLibrary();
 }
+
 function openPersonaEditor(persona = null) {
   editingPersonaId = persona ? persona.id : null;
   confirmDeletePersonaId = null;
@@ -1530,34 +2954,72 @@ function openPersonaEditor(persona = null) {
     : "Create a new persona";
   $("save-persona").textContent = persona ? "Save changes" : "Create persona";
   $("persona-edit-hint").textContent = persona
-    ? `Editing ${persona.id} in your local personas folder (templates stay unchanged).`
+    ? `Editing ${persona.id} in your local personas folder.`
     : "Saved as a new .md file in your local personas folder (ignored by git).";
   $("persona-edit-name").value = persona ? persona.name : "";
   $("persona-edit-focus").value = persona?.focus || "";
+  $("persona-edit-subtitle").value = persona?.subtitle || "";
+  renderEditorTemperament(persona?.temperament);
   $("persona-edit-body").value = persona ? personaBody(persona) : "";
   $("persona-edit-raw").value = persona ? persona.content : "";
   $("library-browse").hidden = true;
   $("library-editor").hidden = false;
   $("persona-edit-name").focus();
 }
+
 function renderLibrary() {
   const query = $("persona-search").value.toLowerCase();
   $("library-grid").replaceChildren();
-  const matches = personas.filter((s) =>
-    `${s.name} ${s.focus || ""} ${s.content}`.toLowerCase().includes(query),
-  );
+  const matches = personas.filter((s) => {
+    if (
+      libraryTemperamentFilter !== "all" &&
+      (s.temperament || "analytical") !== libraryTemperamentFilter
+    )
+      return false;
+    return `${s.name} ${s.subtitle || ""} ${s.focus || ""} ${s.content}`
+      .toLowerCase()
+      .includes(query);
+  });
+
+  if ($("persona-search-count")) {
+    $("persona-search-count").textContent =
+      matches.length === personas.length
+        ? `${personas.length} personas`
+        : `${matches.length} of ${personas.length}`;
+  }
+
   for (const s of matches) {
-    const card = node("article", undefined, "persona-card"),
-      top = node("div", undefined, "persona-card-top"),
-      name = node("div");
-    name.append(node("h3", s.name), node("small", s.id));
-    top.append(node("div", s.name[0], "avatar"), name);
-    const body = personaBody(s),
-      details = node("details");
-    details.append(node("summary", "Read the persona"), node("div", body));
+    const card = node("article", undefined, "persona-card");
+    const top = node("div", undefined, "persona-card-top");
+    const head = node("div", undefined, "persona-card-head");
+    head.append(
+      node("h3", s.name),
+      node("span", s.subtitle || s.id, "persona-subtitle"),
+    );
+    const av = node(
+      "div",
+      s.name[0].toUpperCase(),
+      `avatar ${agentTone(s.name)}`,
+    );
+    const temperament = temperaments.find((t) => t.id === s.temperament);
+    top.append(av, head);
+    if (temperament) {
+      const pill = node("span", temperament.name, "temp-pill");
+      pill.title = temperament.summary;
+      top.append(pill);
+    }
     card.append(top);
-    if (s.focus) card.append(node("h4", s.focus));
-    card.append(node("p", body.split(/\n\s*\n/)[0] || ""), details);
+
+    if (s.focus) card.append(node("p", s.focus, "persona-focus"));
+
+    const body = personaBody(s);
+    const firstPara = body.split(/\n\s*\n/)[0] || "";
+    if (firstPara) card.append(node("p", firstPara, "persona-excerpt"));
+
+    const details = node("details");
+    details.append(node("summary", "Preview instructions"), node("div", body));
+    card.append(details);
+
     const actions = node("div", undefined, "persona-card-actions");
     if (confirmDeletePersonaId === s.id) {
       const confirmBtn = node("button", "Confirm delete", "danger");
@@ -1585,55 +3047,63 @@ function renderLibrary() {
       };
       actions.append(confirmBtn, cancelBtn);
     } else {
-      const editBtn = node("button", "Edit");
+      const editBtn = node("button", "Edit", "ghost-btn");
       editBtn.type = "button";
       editBtn.onclick = () => openPersonaEditor(s);
-      const delBtn = node("button", "Delete", "danger");
+      const delBtn = node("button", "Delete", "ghost-btn danger");
       delBtn.type = "button";
       delBtn.onclick = () => {
         confirmDeletePersonaId = s.id;
         renderLibrary();
       };
       actions.append(editBtn, delBtn);
+      if (
+        roomId &&
+        !state?.room.archived &&
+        activeAgentCount() < roomMaxAgents()
+      ) {
+        const use = node("button", "+ Add to conversation", "persona-use");
+        use.type = "button";
+        use.onclick = safely(async () => {
+          $("library-dialog").close();
+          await openParticipant(s.id);
+        });
+        actions.append(use);
+      }
     }
     card.append(actions);
-    if (
-      roomId &&
-      !state?.room.archived &&
-      activeAgentCount() < roomMaxAgents()
-    ) {
-      const use = node("button", `Add ${s.name} to this room`, "persona-use");
-      use.type = "button";
-      use.onclick = safely(async () => {
-        $("library-dialog").close();
-        await openParticipant(s.id);
-      });
-      card.append(use);
-    }
     $("library-grid").append(card);
   }
+
   if (!$("library-grid").children.length)
     $("library-grid").append(
       node(
         "p",
         personas.length
-          ? "No personas match that search."
+          ? "No personas match that filter."
           : "Your persona library is empty. Create a new persona or restore defaults.",
         "aside-note",
       ),
     );
 }
-$("persona-library").onclick = safely(async () => {
+
+const openLibraryDialog = safely(async () => {
   $("persona-search").value = "";
+  libraryTemperamentFilter = "all";
   await loadPersonas();
   showLibraryBrowse();
   $("library-dialog").showModal();
+  $("persona-search").focus();
 });
+
+$("persona-library").onclick = openLibraryDialog;
+if ($("welcome-library")) $("welcome-library").onclick = openLibraryDialog;
 $("close-library").onclick = () => $("library-dialog").close();
 $("persona-search").oninput = renderLibrary;
 $("new-persona").onclick = () => openPersonaEditor(null);
 $("back-to-library").onclick = $("cancel-persona-edit").onclick =
   showLibraryBrowse;
+
 $("restore-personas").onclick = safely(async () => {
   const btn = $("restore-personas");
   btn.disabled = true;
@@ -1650,6 +3120,7 @@ $("restore-personas").onclick = safely(async () => {
     btn.disabled = false;
   }
 });
+
 $("persona-edit-raw-toggle").onchange = async () => {
   personaEditError();
   const rawMode = $("persona-edit-raw-toggle").checked;
@@ -1672,6 +3143,8 @@ $("persona-edit-raw-toggle").onchange = async () => {
         });
         $("persona-edit-name").value = parsed.name;
         $("persona-edit-focus").value = parsed.focus || "";
+        $("persona-edit-subtitle").value = parsed.subtitle || "";
+        renderEditorTemperament(parsed.temperament);
         $("persona-edit-body").value = personaBody(parsed);
       } catch (e) {
         $("persona-edit-raw-toggle").checked = true;
@@ -1683,6 +3156,7 @@ $("persona-edit-raw-toggle").onchange = async () => {
     $("persona-structured-fields").hidden = false;
   }
 };
+
 $("persona-import-file").onchange = async () => {
   const file = $("persona-import-file").files[0];
   if (!file) return;
@@ -1696,6 +3170,8 @@ $("persona-import-file").onchange = async () => {
     });
     $("persona-edit-name").value = parsed.name;
     $("persona-edit-focus").value = parsed.focus || "";
+    $("persona-edit-subtitle").value = parsed.subtitle || "";
+    renderEditorTemperament(parsed.temperament);
     $("persona-edit-body").value = personaBody(parsed);
     $("persona-edit-raw").value = parsed.content;
     personaEditError();
@@ -1705,6 +3181,7 @@ $("persona-import-file").onchange = async () => {
     $("persona-import-file").value = "";
   }
 };
+
 $("library-editor").onsubmit = async (ev) => {
   ev.preventDefault();
   personaEditError();
@@ -1719,6 +3196,8 @@ $("library-editor").onsubmit = async (ev) => {
       : {
           name: $("persona-edit-name").value,
           focus: $("persona-edit-focus").value,
+          subtitle: $("persona-edit-subtitle").value,
+          temperament: $("persona-edit-temperament").value,
           body: $("persona-edit-body").value,
         };
     const saved = editingPersonaId
@@ -1742,14 +3221,569 @@ $("library-editor").onsubmit = async (ev) => {
     btn.textContent = prevLabel;
   }
 };
+
+// =========================================================
+// DYNAMIC TEAM SETUP (MODERATOR) & LINEUP EDITOR
+// =========================================================
+let teamPlanning = false,
+  teamCancelling = false,
+  teamJobId = null,
+  teamPlanEpoch = 0,
+  teamProposal = null,
+  createStarting = false,
+  lineupEditIndex = null;
+
+function renderRuntimeChoices(prefix, selection = {}, level = "engine") {
+  const engineSelect = $(`${prefix}-engine`);
+  if (level === "engine") {
+    const previous = selection.engine || engineSelect.value;
+    const available = engines.filter(
+      (e) =>
+        e.installed && !e.error && e.auth !== "required" && e.models.length,
+    );
+    engineSelect.replaceChildren(
+      ...(available.length
+        ? available.map((e) => new Option(e.label, e.id))
+        : [new Option("No ready platforms", "")]),
+    );
+    if (available.some((e) => e.id === previous)) engineSelect.value = previous;
+    engineSelect.disabled =
+      !available.length ||
+      (prefix === "moderator" && (teamPlanning || teamCancelling));
+  }
+  const engine = engines.find((e) => e.id === engineSelect.value);
+  const groups = modelGroupsFor(engine);
+  const modelSelect = $(`${prefix}-model`);
+  if (level !== "effort") {
+    const previous = selection.model || modelSelect.value;
+    modelSelect.replaceChildren(
+      ...groups.map((g) => new Option(g.label, g.key)),
+    );
+    const matched = findModelGroup(engine, previous);
+    modelSelect.value =
+      matched?.key ||
+      groups.find((g) => g.isDefault)?.key ||
+      groups[0]?.key ||
+      "";
+    modelSelect.disabled =
+      !groups.length ||
+      (prefix === "moderator" && (teamPlanning || teamCancelling));
+  }
+  const group = findModelGroup(engine, modelSelect.value);
+  const effortSelect = $(`${prefix}-effort`);
+  const preferred =
+    selection.effort !== undefined
+      ? selection.effort
+      : (prefix === "moderator" &&
+          group?.efforts?.find((e) => e.toLowerCase() === "high")) ||
+        group?.defaultEffort ||
+        "";
+  populateEffortSelect(
+    effortSelect,
+    $(`${prefix}-effort-field`),
+    group,
+    preferred,
+    prefix === "moderator" && (teamPlanning || teamCancelling),
+  );
+  if (prefix === "moderator")
+    $("generate-team").disabled =
+      teamPlanning || teamCancelling || catalogLoading || !group;
+}
+
+for (const prefix of ["moderator", "lineup"]) {
+  $(`${prefix}-engine`).onchange = () =>
+    renderRuntimeChoices(prefix, {}, "model");
+  $(`${prefix}-model`).onchange = () =>
+    renderRuntimeChoices(prefix, {}, "effort");
+}
+
+function setTeamPlanning(value) {
+  teamPlanning = value;
+  $("cancel-team-plan").hidden = !value;
+  $("cancel-team-plan").disabled = teamCancelling;
+  renderRuntimeChoices("moderator", { effort: $("moderator-effort").value });
+  renderCreateLineup();
+}
+
+async function cancelTeamPlan() {
+  ++teamPlanEpoch;
+  const id = teamJobId;
+  teamJobId = null;
+  const wasPlanning = teamPlanning;
+  if (!id) {
+    setTeamPlanning(false);
+    if (wasPlanning)
+      $("team-plan-status").textContent =
+        "Setup cancelled. Your lineup is unchanged.";
+    return;
+  }
+  teamCancelling = true;
+  if (wasPlanning) $("team-plan-status").textContent = "Cancelling setup…";
+  setTeamPlanning(false);
+  try {
+    await api(`/team-plans/${id}`, undefined, true, "DELETE");
+  } finally {
+    teamCancelling = false;
+    setTeamPlanning(false);
+    if (wasPlanning)
+      $("team-plan-status").textContent =
+        "Setup cancelled. Your lineup is unchanged.";
+  }
+}
+
+$("cancel-team-plan").onclick = safely(cancelTeamPlan);
+$("create-team-mode").onchange = safely(async () => {
+  const mode = $("create-team-mode").value;
+  setCreateTeamMode(mode);
+  if (mode !== "dynamic") await cancelTeamPlan();
+  renderRuntimeChoices("moderator");
+  renderCreateLineup();
+});
+
+async function encodeCreateAttachments() {
+  return Promise.all(
+    createAttachments.map(async (file) => ({
+      name: file.name,
+      mime: file.type || "application/octet-stream",
+      content: await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const text = typeof reader.result === "string" ? reader.result : "";
+          const comma = text.indexOf(",");
+          resolve(comma >= 0 ? text.slice(comma + 1) : "");
+        };
+        reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+        reader.readAsDataURL(file);
+      }),
+    })),
+  );
+}
+
+$("generate-team").onclick = async () => {
+  if (teamPlanning || teamCancelling || createStarting) return;
+  if (!$("title").reportValidity() || !$("purpose").reportValidity()) return;
+  const modEngine = engines.find((e) => e.id === $("moderator-engine").value);
+  const modChoice = resolveModelChoice(
+    modEngine,
+    $("moderator-model").value,
+    $("moderator-effort").value,
+  );
+  if (!modEngine || !modChoice) return;
+  const epoch = ++teamPlanEpoch;
+  const brief = {
+    title: $("title").value,
+    purpose: $("purpose").value,
+    moderator: {
+      engine: modEngine.id,
+      model: modChoice.model.id,
+      effort: modChoice.effort,
+    },
+  };
+  teamProposal = null;
+  $("team-proposal").hidden = true;
+  setTeamPlanning(true);
+  $("team-plan-status").textContent =
+    "Moderator is designing your team… This may take a minute.";
+  let id;
+  try {
+    const attachments = await encodeCreateAttachments();
+    if (epoch !== teamPlanEpoch) return;
+    let job = await api("/team-plans", { ...brief, attachments });
+    id = job.id;
+    if (epoch !== teamPlanEpoch) {
+      await api(`/team-plans/${id}`, undefined, true, "DELETE");
+      return;
+    }
+    teamJobId = id;
+    while (job.status === "planning") {
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      if (epoch !== teamPlanEpoch) return;
+      job = await api(`/team-plans/${id}`);
+    }
+    if (epoch !== teamPlanEpoch) return;
+    if (job.status !== "ready") throw new Error(job.error || "Setup cancelled");
+    teamProposal = job.plan;
+    $("team-plan-summary").textContent = job.plan.summary;
+    $("team-plan-size").textContent = job.plan.teamSizeReason;
+    $("team-plan-agents").replaceChildren(
+      ...job.plan.agents.map((a) => {
+        const card = node("div", undefined, "team-proposal-agent");
+        const tempLabel =
+          temperaments.find((t) => t.id === a.temperament)?.name ||
+          a.temperament;
+        const sourceLabel =
+          a.source === "library" || a.personaId
+            ? "Library persona"
+            : "Custom persona";
+        card.append(
+          node(
+            "strong",
+            `${a.persona.name}${a.persona.subtitle ? ` · ${a.persona.subtitle}` : ""}`,
+          ),
+          node(
+            "p",
+            `${sourceLabel} · ${a.engineLabel} · ${displayModelSummary(a.modelLabel, a.effort)} · ${tempLabel}`,
+            "field-note",
+          ),
+        );
+        if (a.persona.focus)
+          card.append(node("p", a.persona.focus, "field-note"));
+        card.append(node("p", a.reason));
+        const details = node("details", undefined, "subtle-details");
+        details.append(
+          node("summary", "Persona instructions"),
+          node("p", personaBody(a.persona), "persona-draft-text"),
+        );
+        card.append(details);
+        return card;
+      }),
+    );
+    $("team-proposal").hidden = false;
+    $("team-plan-status").textContent =
+      "Proposal ready. Apply it to your lineup, then edit any agent before starting.";
+  } catch (e) {
+    if (epoch === teamPlanEpoch)
+      $("team-plan-status").textContent =
+        `Could not prepare a team: ${e.message}. Your lineup is unchanged.`;
+    if (id)
+      await api(`/team-plans/${id}`, undefined, true, "DELETE").catch(() => {});
+  } finally {
+    if (epoch === teamPlanEpoch) {
+      teamJobId = null;
+      setTeamPlanning(false);
+    }
+  }
+};
+
+function lineupItem(payload, reason = "") {
+  const persona =
+    payload.persona || personas.find((p) => p.id === payload.personaId);
+  const engine = engines.find((e) => e.id === payload.engine);
+  return {
+    payload,
+    effectiveName: payload.name || persona?.name || "",
+    displayName: payload.name || persona?.name || "",
+    engineLabel: engine?.label || payload.engine,
+    modelLabel:
+      engine?.models.find((m) => m.id === payload.model)?.label ||
+      payload.model,
+    effort: payload.effort,
+    personaLabel: persona?.subtitle
+      ? ""
+      : persona?.filename || persona?.id || "",
+    subtitle: persona?.subtitle,
+    temperamentLabel:
+      temperaments.find(
+        (t) => t.id === (payload.temperament || persona?.temperament),
+      )?.name || "Analytical",
+    reason,
+  };
+}
+
+$("use-team-plan").onclick = () => {
+  if (!teamProposal) return;
+  createLineup = teamProposal.agents.map((a) =>
+    lineupItem(
+      {
+        engine: a.engine,
+        model: a.model,
+        effort: a.effort,
+        name: a.persona.name,
+        persona: a.persona,
+        temperament: a.temperament,
+      },
+      a.reason,
+    ),
+  );
+  $("team-proposal").hidden = true;
+  $("team-plan-status").textContent =
+    "Team added to the starting lineup. Edit any agent or switch to Pick agents to adjust.";
+  renderCreateLineup();
+  renderCreateEfforts();
+};
+
+function lineupEditError(text = "") {
+  $("lineup-edit-error").textContent = text;
+  $("lineup-edit-error").hidden = !text;
+}
+
+function updateLineupTemperamentNote() {
+  const selected = temperaments.find(
+    (t) => t.id === $("lineup-temperament").value,
+  );
+  $("lineup-temperament-note").textContent = selected?.summary || "";
+}
+$("lineup-temperament").onchange = updateLineupTemperamentNote;
+
+function openLineupEditor(index) {
+  lineupEditIndex = index;
+  const { payload } = createLineup[index];
+  const persona =
+    payload.persona || personas.find((p) => p.id === payload.personaId);
+  $("lineup-name").value = payload.name || persona?.name || "";
+  $("lineup-subtitle").value = persona?.subtitle || "";
+  $("lineup-focus").value = persona?.focus || "";
+  $("lineup-instructions").value = persona ? personaBody(persona) : "";
+  $("lineup-temperament").replaceChildren(
+    ...temperaments.map((t) => new Option(t.name, t.id)),
+  );
+  $("lineup-temperament").value =
+    payload.temperament || persona?.temperament || "analytical";
+  updateLineupTemperamentNote();
+  renderRuntimeChoices("lineup", payload);
+  lineupEditError();
+  $("lineup-editor").showModal();
+}
+
+$("cancel-lineup-edit").onclick = $("close-lineup-edit").onclick = () =>
+  $("lineup-editor").close();
+
+$("lineup-edit-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const button =
+    ev.submitter ||
+    $("lineup-edit-form").querySelector('button[type="submit"]');
+  if (button) button.disabled = true;
+  lineupEditError();
+  try {
+    const existing = createLineup[lineupEditIndex];
+    const name = $("lineup-name").value.trim();
+    const subtitle = $("lineup-subtitle").value.trim();
+    const focus = $("lineup-focus").value.trim();
+    const instructions = $("lineup-instructions").value.trim();
+    const hasPersonaFields = !!(subtitle || focus || instructions);
+    if (hasPersonaFields && !name)
+      throw new Error("Enter a first name when persona fields are set.");
+    if (hasPersonaFields && !instructions)
+      throw new Error(
+        "Enter persona instructions, or clear subtitle and focus.",
+      );
+    if (name && !/^\p{L}[\p{L}\p{M}'-]*$/u.test(name))
+      throw new Error(
+        "First name must be one word using letters (optional apostrophe or hyphen).",
+      );
+    if (
+      name &&
+      createLineup.some(
+        (a, i) =>
+          i !== lineupEditIndex &&
+          a.effectiveName &&
+          a.effectiveName.normalize("NFKC").toLowerCase() ===
+            name.normalize("NFKC").toLowerCase(),
+      )
+    )
+      throw new Error("Choose a unique first name for this lineup.");
+    const engine = engines.find((e) => e.id === $("lineup-engine").value);
+    const choice = resolveModelChoice(
+      engine,
+      $("lineup-model").value,
+      $("lineup-effort").value,
+    );
+    if (!engine || !choice)
+      throw new Error("Choose an available platform and model.");
+    const temperament = $("lineup-temperament").value;
+    let persona;
+    if (hasPersonaFields) {
+      const content = formatFrontmatterPersona({
+        name,
+        subtitle,
+        focus,
+        temperament,
+        body: instructions,
+      });
+      persona = await api("/personas/parse", {
+        filename: "SESSION-PERSONA.md",
+        content,
+      });
+    }
+    createLineup[lineupEditIndex] = lineupItem(
+      {
+        name: name || undefined,
+        ...(persona ? { persona } : {}),
+        temperament,
+        engine: engine.id,
+        model: choice.model.id,
+        effort: choice.effort,
+      },
+      existing?.reason || "",
+    );
+    $("lineup-editor").close();
+    renderCreateLineup();
+  } catch (e) {
+    lineupEditError(e.message);
+  } finally {
+    if (button) button.disabled = false;
+  }
+};
+
+// =========================================================
+// KEYBOARD SHORTCUTS
+// =========================================================
+document.addEventListener("keydown", (ev) => {
+  if (ev.isComposing) return;
+  const openDialog = document.querySelector("dialog[open]");
+  if (openDialog) return;
+  const tag = document.activeElement?.tagName;
+  const editing =
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    document.activeElement?.isContentEditable;
+
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+    const key =
+      ev.code === "KeyN"
+        ? "n"
+        : ev.code === "KeyW"
+          ? "w"
+          : ev.key.toLowerCase();
+    if (key === "n") {
+      ev.preventDefault();
+      safely(() => createDialog())();
+      return;
+    }
+    if (ev.key === "\\") {
+      ev.preventDefault();
+      setRailCollapsed(!document.body.classList.contains("rail-collapsed"));
+      return;
+    }
+    if (key === "w") {
+      ev.preventDefault();
+      $("new-channel").click();
+      return;
+    }
+    if (key === "i" && roomId) {
+      ev.preventDefault();
+      setInspectorCollapsed(
+        !$("room-layout").classList.contains("inspector-collapsed"),
+      );
+      return;
+    }
+  }
+  if (!editing && ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    ev.preventDefault();
+    if (roomId && !$("message").disabled) $("message").focus();
+    else {
+      setRailCollapsed(false);
+      $("room-search").focus();
+    }
+  }
+});
+
+// =========================================================
+// BOOTSTRAP & POLLING
+// =========================================================
 setInterval(renderStick, 1000);
 setInterval(() => {
   lobby().catch(() => {});
   if (roomId && stream && stream.readyState !== EventSource.OPEN)
     refresh(roomId, loadGeneration).catch(() => {});
 }, 10000);
+
+const channelUI = createChannelUI({
+  api,
+  node,
+  toast,
+  safely,
+  renderMarkdown,
+  getEngines: async () => {
+    await loadEngines();
+    return engines;
+  },
+  onListChanged: lobby,
+});
 safely(async () => {
   token = (await api("/bootstrap")).token;
   await loadPersonas();
   await select();
+  // Quietly detect installed local CLIs for the welcome status bar.
+  loadEngines(false).catch(() => {});
 })();
+
+let restartingServer = false;
+async function refreshServerStatus() {
+  if (restartingServer) return;
+  const button = $("restart-server"),
+    note = $("server-status");
+  try {
+    const status = await api("/server-status");
+    if (restartingServer) return;
+    button.disabled = !status.restartAllowed;
+    note.textContent = status.restartAllowed
+      ? "Server is ready. Restart when you need to load an update."
+      : status.activeRooms || status.activeChannels
+        ? `Restart unavailable: ${status.activeRooms} active conversation${status.activeRooms === 1 ? "" : "s"}, ${status.activeChannels} active work channel${status.activeChannels === 1 ? "" : "s"}. Disconnect agents first.`
+        : "Restart unavailable while setup or another operation is in progress.";
+    button.title = note.textContent;
+  } catch {
+    if (restartingServer) return;
+    button.disabled = true;
+    note.textContent = "Server status unavailable. Restart is disabled.";
+  }
+}
+$("restart-server").onclick = async () => {
+  restartingServer = true;
+  $("restart-server").disabled = true;
+  $("server-status").textContent =
+    "Restarting server. This page will reconnect automatically?";
+  try {
+    const old = await api("/restart", {});
+    for (let attempt = 0; attempt < 30; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      try {
+        const response = await fetch("/api/health", {
+          signal: AbortSignal.timeout(1500),
+        });
+        const health = await response.json();
+        if (
+          response.ok &&
+          health.service === "council-of-bots" &&
+          health.instance !== old.instance
+        ) {
+          location.reload();
+          return;
+        }
+      } catch {}
+    }
+    throw new Error(
+      "Could not reconnect. Start Council of Bots from your launcher, then reload this page.",
+    );
+  } catch (error) {
+    restartingServer = false;
+    $("server-status").textContent = error.message;
+    toast(error.message);
+  }
+};
+$("workspace-settings").onclick = safely(async () => {
+  const settings = await api("/settings");
+  $("orchestrator-guidance").value = settings.orchestratorGuidance;
+  $("orchestrator-default").textContent = settings.defaultOrchestratorGuidance;
+  $("workspace-settings-error").hidden = true;
+  $("workspace-settings-dialog").showModal();
+});
+$("workspace-settings-cancel").onclick = () =>
+  $("workspace-settings-dialog").close();
+$("workspace-settings-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    await api(
+      "/settings",
+      { orchestratorGuidance: $("orchestrator-guidance").value },
+      true,
+      "PUT",
+    );
+    $("workspace-settings-dialog").close();
+    toast(
+      $("orchestrator-guidance").value.trim()
+        ? "Orchestrator guidance saved for new sessions"
+        : "Default orchestrator guidance restored",
+    );
+  } catch (error) {
+    $("workspace-settings-error").textContent = error.message;
+    $("workspace-settings-error").hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+};

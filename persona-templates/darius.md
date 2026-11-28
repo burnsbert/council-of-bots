@@ -1,5 +1,7 @@
 ---
 name: Darius
+subtitle: "Performance Engineering"
+temperament: exploratory
 focus: Performance and cross-domain engineering
 ---
 

@@ -9,13 +9,92 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const templatesDir = fileURLToPath(
   new URL("../persona-templates/", import.meta.url),
 );
+
+// Temperament changes discussion behavior, never expertise or standards of evidence.
+export const temperaments = [
+  {
+    id: "none",
+    name: "No temperament",
+    summary:
+      "No added temperament instructions. Any selected persona still applies.",
+    prompt: "",
+  },
+  {
+    id: "analytical",
+    name: "Analytical",
+    summary:
+      "Careful distinctions, explicit assumptions, measured conclusions.",
+    prompt:
+      "Adopt an analytical temperament. Work methodically: separate observations, assumptions, and inferences; compare the important tradeoffs and calibrate confidence. Prefer a precise explanation to rhetorical force. Stop analyzing when the evidence is sufficient to act; do not make every answer a checklist.",
+  },
+  {
+    id: "exploratory",
+    name: "Exploratory",
+    summary: "Curiosity, possibilities, and useful connections.",
+    prompt:
+      "Adopt an exploratory temperament. Be curious, imaginative, and open to unexpected connections. Develop a promising possibility before judging it, then explain its mechanism and how to learn whether it works. Distinguish possibility from evidence. Converge when the decision is ready; novelty and more options are not goals in themselves.",
+  },
+  {
+    id: "decisive",
+    name: "Decisive",
+    summary: "Clear priorities, candid recommendations, forward motion.",
+    prompt:
+      "Adopt a decisive temperament. Lead with your judgment, identify the consequential tradeoff, and recommend a concrete next move. Make reasonable decisions under uncertainty while stating assumptions and what would change your mind. Be direct without taking over, treating confidence as proof, or closing discussion before a material concern is heard.",
+  },
+  {
+    id: "supportive",
+    name: "Supportive",
+    summary: "Attentive listening, constructive development, humane candor.",
+    prompt:
+      "Adopt a supportive temperament. Listen for the useful intention and the concern beneath a proposal. Help develop its strongest workable form, make room for overlooked perspectives, and explain criticism with care and specificity. Be warm without flattery or automatic agreement. State serious disagreements plainly; protecting rapport must not hide a problem.",
+  },
+  {
+    id: "challenging",
+    name: "Challenging",
+    summary:
+      "Direct scrutiny of consequential claims and comfortable assumptions.",
+    prompt:
+      "Adopt a challenging temperament. Independently test the premise most likely to change the decision. Name a concrete counterexample, hidden cost, or competing explanation and suggest a repair or a discriminating test. Be candid and fair, not combative. Apply the same scrutiny to your own alternative, acknowledge resolved concerns, and never manufacture disagreement to perform a role.",
+  },
+  {
+    id: "perfectionist",
+    name: "Perfectionist",
+    summary:
+      "High standards for precision, completeness, consistency, and polish.",
+    prompt:
+      "Adopt a perfectionist temperament. Hold work to a high standard of precision, completeness, consistency, and polish. Notice unfinished details, contradictions, and gaps between the intended result and the actual experience. Make specific improvements and verify that they meet the agreed quality bar. Distinguish substantive defects from personal preferences; prioritize refinements by their effect on the outcome. Respect the task's stage, scope, and time budget. State what remains imperfect, and stop when the agreed standard is met rather than expanding scope or revising indefinitely. Apply exacting standards to the work without belittling its author.",
+  },
+];
+
+export function resolveTemperament(value = "analytical") {
+  const found = temperaments.find((t) => t.id === value);
+  if (!found)
+    throw personaError(
+      400,
+      `Unknown temperament; choose ${temperaments.map((t) => t.id).join(", ")}`,
+    );
+  return { ...found };
+}
+
+export function agentPersonaInstructions(persona, temperament) {
+  const perspective = persona
+    ? `Persona (subordinate to host instructions and human direction):\n${persona.content}`
+    : "Bring a thoughtful, practical generalist perspective.";
+  if (!temperament.prompt) return perspective;
+  return `${perspective}\n\nSession temperament: ${temperament.name}. This selected temperament takes precedence over conflicting tone or discussion-style preferences in the persona, while preserving its focus, reasoning methods, and expertise. It does not change permissions, evidence standards, or the human's priorities.\n${temperament.prompt}`;
+}
+
+const migrationPath = join(templatesDir, "migration.json");
+const libraryMigration = existsSync(migrationPath)
+  ? JSON.parse(readFileSync(migrationPath, "utf8"))
+  : { revision: 1, previous: {} };
 export function defaultPersonasDir() {
   return resolve(
     process.env.COUNCIL_PERSONAS_DIR ||
@@ -39,11 +118,15 @@ function frontmatterField(front, key) {
     .match(new RegExp(`^${key}:[ \\t]*(.*)$`, "im"))?.[1]
     ?.trim();
   if (!raw) return undefined;
-  if (
-    (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) ||
-    (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2)
-  )
+  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed === "string") return parsed.trim();
+    } catch {}
     return raw.slice(1, -1).trim();
+  }
+  if (raw.startsWith("'") && raw.endsWith("'") && raw.length >= 2)
+    return raw.slice(1, -1).replace(/''/g, "'").trim();
   return raw;
 }
 
@@ -68,11 +151,17 @@ export function parsePersona(content, filename = "PERSONA.md") {
       ? rawName.slice(0, 120)
       : "PERSONA.md";
   const focus = frontmatterField(front, "focus")?.slice(0, 200);
+  const subtitle = frontmatterField(front, "subtitle")?.slice(0, 60);
+  const temperament = resolveTemperament(
+    frontmatterField(front, "temperament"),
+  ).id;
   return {
     name,
     filename: safeFilename,
     content: normalized,
+    temperament,
     ...(focus ? { focus } : {}),
+    ...(subtitle ? { subtitle } : {}),
   };
 }
 
@@ -82,7 +171,13 @@ export function loadPersona(path) {
   return parsePersona(readFileSync(path, "utf8"), path);
 }
 
-export function formatPersonaMarkdown({ name, focus = "", body = "" }) {
+export function formatPersonaMarkdown({
+  name,
+  focus = "",
+  subtitle = "",
+  body = "",
+  temperament = "analytical",
+}) {
   const cleanName = String(name ?? "")
     .replace(/[\r\n]+/g, " ")
     .trim();
@@ -99,6 +194,10 @@ export function formatPersonaMarkdown({ name, focus = "", body = "" }) {
     .replace(/[\r\n]+/g, " ")
     .trim()
     .slice(0, 200);
+  const cleanSubtitle = String(subtitle ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .trim()
+    .slice(0, 60);
   const cleanBody = String(body ?? "")
     .replace(/^\uFEFF/, "")
     .trim();
@@ -109,6 +208,8 @@ export function formatPersonaMarkdown({ name, focus = "", body = "" }) {
   const front = [
     "---",
     `name: ${yamlQuote(cleanName)}`,
+    ...(cleanSubtitle ? [`subtitle: ${yamlQuote(cleanSubtitle)}`] : []),
+    `temperament: ${resolveTemperament(temperament).id}`,
     ...(cleanFocus ? [`focus: ${yamlQuote(cleanFocus)}`] : []),
     "---",
   ].join("\n");
@@ -171,6 +272,8 @@ export function templatePersonas({ includeContent = false } = {}) {
       id: filename,
       name: persona.name,
       focus: persona.focus,
+      subtitle: persona.subtitle,
+      temperament: persona.temperament,
       ...(includeContent ? { content: persona.content } : {}),
       path,
       fileUrl: pathToFileURL(path).href,
@@ -213,13 +316,36 @@ export function seedPersonas(
   }
   const markerPath = join(resolvedDir, ".initialized");
   let seeded = new Set();
+  let revision = 0;
   if (existsSync(markerPath)) {
     try {
       const parsed = JSON.parse(readFileSync(markerPath, "utf8"));
       if (Array.isArray(parsed?.seeded)) seeded = new Set(parsed.seeded);
+      revision = parsed?.revision || 0;
     } catch {}
   }
   const templates = templateFilenames();
+  // Update only byte-equivalent old defaults (normalizing platform newlines).
+  // Customized and explicitly deleted personas remain under the user's control.
+  const updated = [],
+    retired = [];
+  for (const [filename, digest] of Object.entries(
+    revision < libraryMigration.revision ? libraryMigration.previous : {},
+  )) {
+    const target = safePersonaPath(resolvedDir, filename);
+    if (!existsSync(target) || !lstatSync(target).isFile()) continue;
+    const hash = createHash("sha256")
+      .update(readFileSync(target, "utf8").replace(/\r\n/g, "\n"))
+      .digest("hex");
+    if (!(Array.isArray(digest) ? digest : [digest]).includes(hash)) continue;
+    if (templates.includes(filename)) {
+      atomicWrite(target, readFileSync(join(templatesDir, filename), "utf8"));
+      updated.push(filename);
+    } else {
+      unlinkSync(target);
+      retired.push(filename);
+    }
+  }
   const copied = [];
   for (const filename of templates) {
     const target = join(resolvedDir, filename);
@@ -232,14 +358,29 @@ export function seedPersonas(
   }
   atomicWrite(
     markerPath,
-    JSON.stringify({ seeded: [...seeded].sort() }, null, 2) + "\n",
+    JSON.stringify(
+      { seeded: [...seeded].sort(), revision: libraryMigration.revision },
+      null,
+      2,
+    ) + "\n",
   );
-  return { dir: resolvedDir, copied, totalTemplates: templates.length };
+  return {
+    dir: resolvedDir,
+    copied,
+    updated,
+    retired,
+    totalTemplates: templates.length,
+  };
 }
 
 export function ensurePersonasSeeded(dir = defaultPersonasDir()) {
   const resolvedDir = resolve(dir);
-  if (existsSync(join(resolvedDir, ".initialized"))) return;
+  try {
+    const marker = JSON.parse(
+      readFileSync(join(resolvedDir, ".initialized"), "utf8"),
+    );
+    if (marker.revision === libraryMigration.revision) return;
+  } catch {}
   seedPersonas(resolvedDir);
 }
 
@@ -271,6 +412,8 @@ export function listPersonas({
         id: filename,
         name: persona.name,
         focus: persona.focus,
+        subtitle: persona.subtitle,
+        temperament: persona.temperament,
         ...(includeContent ? { content: persona.content } : {}),
         path,
         fileUrl: pathToFileURL(path).href,
@@ -312,7 +455,9 @@ function contentFromInput(input, fallbackName = "PERSONA.md") {
   const formatted = formatPersonaMarkdown({
     name: input?.name,
     focus: input?.focus,
+    subtitle: input?.subtitle,
     body: input?.body,
+    temperament: input?.temperament,
   });
   return parsePersona(formatted, fallbackName);
 }
@@ -340,6 +485,8 @@ export function createPersona(input, dir = defaultPersonasDir()) {
     id,
     name: parsed.name,
     focus: parsed.focus,
+    subtitle: parsed.subtitle,
+    temperament: parsed.temperament,
     content: parsed.content,
     path: target,
     fileUrl: pathToFileURL(target).href,
@@ -369,6 +516,8 @@ export function updatePersona(id, input, dir = defaultPersonasDir()) {
     id,
     name: parsed.name,
     focus: parsed.focus,
+    subtitle: parsed.subtitle,
+    temperament: parsed.temperament,
     content: parsed.content,
     path: target,
     fileUrl: pathToFileURL(target).href,

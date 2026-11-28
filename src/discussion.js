@@ -1,5 +1,11 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { DEFAULT_ROUND_BUDGET, MAX_ROUND_BUDGET, fail } from "./store.js";
+import { summaryInstructions } from "./summary.js";
+import {
+  DEFAULT_ROUND_BUDGET,
+  MAX_ROUND_BUDGET,
+  fail,
+  string,
+} from "./store.js";
 
 // One speaking policy for every room member. Runtime rounds deliberately stop on
 // daemon restart; their bids, orders and passes remain in the durable event log.
@@ -9,10 +15,20 @@ export class Discussion {
     this.random = random;
     this.rooms = new Map();
     this.suspended = new Set();
+    this.preparations = new Map();
+    this.research = new Map();
     this.closed = false;
     this.onEvent = (e) => {
       if (this.closed) return;
       if (e.type === "member.joined" || e.type === "member.left") {
+        if (e.type === "member.joined")
+          this.beginPreparation(e.roomId, e.payload);
+        else {
+          this.cancelWork(e.payload.id, "Agent disconnected");
+          this.preparations.delete(e.payload.id);
+          this.research.delete(e.payload.id);
+          this.suspended.delete(e.payload.id);
+        }
         this.reconcile(e.roomId);
       } else if (e.type === "message") {
         if (e.payload.author.engine === "Human") {
@@ -21,6 +37,12 @@ export class Discussion {
             ? 1
             : this.store.room(e.roomId).roundBudget || DEFAULT_ROUND_BUDGET;
           this.queue(e.roomId, budget, true);
+        } else if (e.payload.kind === "summary") {
+          const r = this.get(e.roomId);
+          if (r.summary?.id === e.payload.summaryId) {
+            r.summary = { ...r.summary, status: "complete", messageId: e.id };
+            this.emit(e.roomId);
+          }
         } else this.complete(e.roomId, e.payload.author.id, true);
       } else if (
         e.type === "stick.released" &&
@@ -37,6 +59,17 @@ export class Discussion {
       }
     };
     store.on("event", this.onEvent);
+    this.onDeleted = ({ roomId, memberIds }) => {
+      this.rooms.delete(roomId);
+      for (const id of memberIds) {
+        clearTimeout(this.preparations.get(id)?.timer);
+        clearTimeout(this.research.get(id)?.timer);
+        this.preparations.delete(id);
+        this.research.delete(id);
+        this.suspended.delete(id);
+      }
+    };
+    store.on("room.deleted", this.onDeleted);
     store.discussion = this;
   }
   get(roomId) {
@@ -49,6 +82,7 @@ export class Discussion {
         remaining: 0,
         exhausted: false,
         stoppedEarly: null,
+        summary: null,
         paused: false,
         bidRoundId: randomUUID(),
         roundId: null,
@@ -87,15 +121,29 @@ export class Discussion {
       remaining: r.remaining,
       exhausted: r.exhausted,
       stoppedEarly: r.stoppedEarly,
+      summary: r.summary
+        ? { ...r.summary, instructions: summaryInstructions }
+        : null,
       paused: r.paused,
       phase: r.phase,
+      preparation: members
+        .map((m) => this.preparations.get(m.id))
+        .filter(Boolean)
+        .map(({ timer, ...p }) => p),
+      researching: members
+        .map((m) => this.research.get(m.id))
+        .filter((w) => w?.status === "running")
+        .map(({ timer, ...w }) => w),
       bidRoundId: r.bidRoundId,
       roundId: r.roundId,
       bids: r.bids
         .filter((b) => activeNames.has(b.memberId))
         .map((b) => ({ ...b, name: activeNames.get(b.memberId) })),
       pendingBids: members.filter(
-        (m) => !r.bids.some((b) => b.memberId === m.id),
+        (m) =>
+          !this.needsPreparation(m) &&
+          this.research.get(m.id)?.status !== "running" &&
+          !r.bids.some((b) => b.memberId === m.id),
       ),
       order: r.order.map((b, i) => ({
         ...b,
@@ -119,6 +167,8 @@ export class Discussion {
       !this.closed &&
       !r.paused &&
       !this.suspended.has(m.id) &&
+      !this.needsPreparation(m) &&
+      this.research.get(m.id)?.status !== "running" &&
       !r.bids.some((b) => b.memberId === m.id) &&
       (r.phase !== "speaking" || !r.order.some((b) => b.memberId === m.id))
     );
@@ -138,6 +188,8 @@ export class Discussion {
     }
     if (roundId !== r.bidRoundId)
       fail(409, "Stale bidding round", this.snapshot(m.roomId));
+    // An external agent's first bid also acknowledges that its round-zero study is done.
+    if (!r.paused && !this.suspended.has(m.id)) this.prepared(m);
     if (!this.needsBid(m))
       fail(409, "Bidding is not open for you", this.snapshot(m.roomId));
     const arrival = ++r.arrivals,
@@ -174,6 +226,8 @@ export class Discussion {
       }
       if (fromHuman) r.spoke = true;
     } else {
+      if (r.summary?.status === "pending")
+        this.store.releaseClaims(r.summary.memberId, "summary superseded");
       Object.assign(r, {
         active: true,
         completed: 0,
@@ -181,6 +235,7 @@ export class Discussion {
         remaining: count,
         exhausted: false,
         stoppedEarly: null,
+        summary: null,
       });
     }
     this.advance(roomId);
@@ -203,6 +258,7 @@ export class Discussion {
         order: [],
         index: 0,
         exhausted: false,
+        summary: null,
         bids: [],
         arrivals: 0,
         bidRoundId: randomUUID(),
@@ -228,6 +284,37 @@ export class Discussion {
         r.exhausted = true;
       }
       r.phase = "bidding";
+    }
+    if (members.some((m) => this.needsPreparation(m))) {
+      r.phase = "preparing";
+      return;
+    }
+    if (members.some((m) => this.research.get(m.id)?.status === "running")) {
+      r.phase = "researching";
+      return;
+    }
+    if (
+      !r.active &&
+      r.exhausted &&
+      (!r.summary ||
+        (r.summary.status === "pending" && !ids.has(r.summary.memberId)))
+    ) {
+      const managed = new Set(
+        this.store
+          .all("SELECT id FROM participants WHERE roomId=?", roomId)
+          .map((p) => p.id),
+      );
+      const member = members.find((m) => managed.has(m.id)) || members[0];
+      r.summary = {
+        id: randomUUID(),
+        memberId: member.id,
+        name: member.name,
+        status: "pending",
+      };
+      this.store.event(roomId, "summary.requested", {
+        ...r.summary,
+        instructions: summaryInstructions,
+      });
     }
     const ready = members.every((m) => r.bids.some((b) => b.memberId === m.id));
     if (!ready) {
@@ -264,6 +351,16 @@ export class Discussion {
   requireTurn(m, roundId) {
     const r = this.get(m.roomId);
     if (
+      !this.closed &&
+      !r.paused &&
+      !this.suspended.has(m.id) &&
+      !r.active &&
+      r.summary?.status === "pending" &&
+      r.summary.memberId === m.id &&
+      (roundId === undefined || roundId === r.summary.id)
+    )
+      return;
+    if (
       this.closed ||
       r.paused ||
       this.suspended.has(m.id) ||
@@ -273,6 +370,21 @@ export class Discussion {
       (roundId !== undefined && roundId !== r.roundId)
     )
       fail(409, "Wait for your bid-ranked turn", this.snapshot(m.roomId));
+  }
+  failSummary(roomId, summaryId, error) {
+    const r = this.get(roomId);
+    if (r.summary?.id !== summaryId || r.summary.status !== "pending") return;
+    r.summary = {
+      ...r.summary,
+      status: "failed",
+      error: String(error).slice(0, 500),
+    };
+    this.store.releaseClaims(r.summary.memberId, "summary failed");
+    this.store.event(roomId, "summary.failed", {
+      name: r.summary.name,
+      error: r.summary.error,
+    });
+    this.emit(roomId);
   }
   complete(roomId, memberId, spoke) {
     const r = this.get(roomId);
@@ -285,10 +397,13 @@ export class Discussion {
   }
   pass(m, roundId) {
     this.store.requireActiveMember(m);
-    if (typeof roundId !== "string") fail(400, "roundId is required");
+    if (typeof roundId !== "string" || !roundId)
+      fail(400, "roundId is required");
     const r = this.get(m.roomId),
       key = `${roundId}:${m.id}`;
     if (r.passed.has(key)) return { ok: true, roundId };
+    if (!r.active && r.summary?.status === "pending")
+      fail(409, "The assigned agent must write the wrap-up summary, not pass");
     this.requireTurn(m, roundId);
     const stick = this.store.get(
       "SELECT token FROM sticks WHERE roomId=? AND memberId=?",
@@ -319,6 +434,9 @@ export class Discussion {
   suspend(m, value) {
     if (value) this.suspended.add(m.id);
     else this.suspended.delete(m.id);
+    if (value) this.cancelWork(m.id, "Agent paused");
+    else if (this.preparations.get(m.id)?.status === "Agent paused")
+      this.beginPreparation(m.roomId, m);
     this.reconcile(m.roomId);
   }
   pause(roomId) {
@@ -329,6 +447,7 @@ export class Discussion {
       remaining: 0,
       exhausted: false,
       stoppedEarly: null,
+      summary: null,
       spoke: false,
       phase: "bidding",
       roundId: null,
@@ -338,13 +457,22 @@ export class Discussion {
       arrivals: 0,
       bidRoundId: randomUUID(),
     });
-    for (const m of this.members(roomId))
+    for (const m of this.members(roomId)) {
+      this.cancelWork(m.id, "Room paused");
       this.store.releaseClaims(m.id, "room paused");
+    }
     this.emit(roomId);
   }
   resume(roomId) {
     const r = this.get(roomId);
     r.paused = false;
+    for (const m of this.members(roomId))
+      if (
+        ["Room paused", "Agent paused"].includes(
+          this.preparations.get(m.id)?.status,
+        )
+      )
+        this.beginPreparation(roomId, m);
     if (!r.active && this.members(roomId).length) this.queue(roomId);
     else {
       this.advance(roomId);
@@ -353,6 +481,159 @@ export class Discussion {
   }
   close() {
     this.closed = true;
+    for (const work of [
+      ...this.preparations.values(),
+      ...this.research.values(),
+    ])
+      clearTimeout(work.timer);
     this.store.off("event", this.onEvent);
+    this.store.off("room.deleted", this.onDeleted);
+  }
+  beginPreparation(roomId, member) {
+    if (this.get(roomId).paused) {
+      this.preparations.set(member.id, {
+        memberId: member.id,
+        name: member.name,
+        roomId,
+        status: "Room paused",
+        deadline: null,
+      });
+      return;
+    }
+    const p = {
+      memberId: member.id,
+      name: member.name,
+      roomId,
+      status: "pending",
+      deadline:
+        this.store.now() + this.store.room(roomId).maxPrepMinutes * 60000,
+    };
+    this.preparations.set(member.id, p);
+    p.timer = setTimeout(
+      () => this.prepared(member, "timed out"),
+      Math.max(0, p.deadline - this.store.now()),
+    );
+    p.timer.unref?.();
+    this.store.event(roomId, "prep.started", {
+      memberId: member.id,
+      name: member.name,
+      deadline: p.deadline,
+    });
+  }
+  needsPreparation(m) {
+    return this.preparations.get(m.id)?.status === "pending";
+  }
+  prepared(m, reason = "ready") {
+    const p = this.preparations.get(m.id);
+    if (!p || p.status !== "pending") return { ok: true };
+    clearTimeout(p.timer);
+    p.status = reason;
+    this.store.event(p.roomId, "prep.finished", {
+      memberId: m.id,
+      name: p.name,
+      reason,
+    });
+    this.advance(p.roomId);
+    this.emit(p.roomId);
+    return { ok: true };
+  }
+  startResearch(m, { roundId, topic }) {
+    this.store.requireActiveMember(m);
+    if (typeof roundId !== "string" || !roundId)
+      fail(400, "roundId is required");
+    topic = string(topic, "research topic", 160);
+    const old = this.research.get(m.id);
+    if (old && old.roundId === roundId) {
+      if (old.topic !== topic) fail(409, "Research topic is already selected");
+      const { timer, ...result } = old;
+      return result;
+    }
+    if (!this.get(m.roomId).active)
+      fail(409, "Research requires an active discussion round");
+    this.requireTurn(m, roundId);
+    const w = {
+      id: randomUUID(),
+      memberId: m.id,
+      name: m.name,
+      roomId: m.roomId,
+      roundId,
+      topic,
+      status: "running",
+      deadline:
+        this.store.now() + this.store.room(m.roomId).maxPrepMinutes * 60000,
+    };
+    this.research.set(m.id, w);
+    w.timer = setTimeout(
+      () => this.cancelWork(m.id, "Research time limit reached", true),
+      Math.max(0, w.deadline - this.store.now()),
+    );
+    w.timer.unref?.();
+    const stick = this.store.get(
+      "SELECT token FROM sticks WHERE roomId=? AND memberId=?",
+      m.roomId,
+      m.id,
+    );
+    if (stick) this.store.release(m, stick.token, "researching");
+    this.store.event(m.roomId, "research.started", {
+      memberId: m.id,
+      name: m.name,
+      topic,
+      researchId: w.id,
+    });
+    this.complete(m.roomId, m.id, true);
+    const { timer, ...result } = w;
+    return result;
+  }
+  finishResearch(m, { researchId, content }) {
+    this.store.requireActiveMember(m);
+    const w = this.research.get(m.id);
+    if (!w || w.id !== researchId) fail(409, "Unknown or stale research task");
+    if (w.status === "complete") return w.attachment;
+    if (
+      w.status !== "running" ||
+      this.store.now() >= w.deadline ||
+      this.get(m.roomId).paused ||
+      this.suspended.has(m.id)
+    )
+      fail(409, "Research task is no longer active");
+    content = string(content, "research document", 1000000);
+    return this.publishResearch(w, content, "complete");
+  }
+  publishResearch(w, content, status) {
+    clearTimeout(w.timer);
+    w.attachment = this.store.addAttachment(
+      w.roomId,
+      {
+        name: `${w.name}-research.md`,
+        bytes: Buffer.from(
+          `# ${w.topic}\n\nResearch by ${w.name}\n\n${content}\n`,
+        ),
+        mime: "text/markdown",
+      },
+      w.memberId,
+      "research",
+    );
+    w.status = status;
+    this.store.event(w.roomId, "research.finished", {
+      ...w.attachment,
+      memberId: w.memberId,
+      name: w.name,
+      topic: w.topic,
+      status,
+    });
+    this.advance(w.roomId);
+    this.emit(w.roomId);
+    return w.attachment;
+  }
+  cancelWork(memberId, reason, timeout = false) {
+    const w = this.research.get(memberId);
+    if (w?.status === "running")
+      this.publishResearch(
+        w,
+        `${reason}. No completed research results were submitted.`,
+        timeout ? "timed out" : "cancelled",
+      );
+    const p = this.preparations.get(memberId);
+    if (p?.status === "pending") this.prepared({ id: memberId }, reason);
   }
 }

@@ -1,5 +1,7 @@
 ---
 name: Theo
+subtitle: "Market Adoption"
+temperament: exploratory
 focus: Market positioning and customer adoption
 ---
 

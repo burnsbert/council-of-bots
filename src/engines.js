@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, delimiter, dirname, isAbsolute } from "node:path";
-import { JsonProcess, capture } from "./process.js";
+import { JsonProcess, capture, stripAnsi } from "./process.js";
 
 export const engineNames = {
   codex: "Codex",
@@ -18,7 +18,19 @@ export const engineNames = {
   grok: "Grok Build",
   opencode: "OpenCode",
   opencode2: "OpenCode v2",
+  copilot: "GitHub Copilot CLI",
+  vibe: "Mistral Vibe",
 };
+const acpCommands = {
+  cursor: ["acp"],
+  grok: ["--no-auto-update", "agent", "stdio"],
+  opencode: ["acp"],
+  opencode2: ["acp"],
+  copilot: ["--acp", "--stdio"],
+  vibe: [], // vibe-acp is a separate executable, not a vibe subcommand.
+};
+export const isAcpEngine = (engine) => Object.hasOwn(acpCommands, engine);
+export const acpLaunchArgs = (engine) => [...acpCommands[engine]];
 const entries = (path) => {
   try {
     return readdirSync(path);
@@ -53,6 +65,10 @@ const mtime = (path) => {
 };
 const shellScriptRe = /\.(cmd|bat|ps1|sh|bash|zsh)$/i;
 function nativePackage(root, engine) {
+  if (engine === "copilot") {
+    const loader = join(root, "@github", "copilot", "npm-loader.js");
+    if (isFile(loader)) return loader;
+  }
   if (engine === "codex") {
     const base = join(root, "@openai", "codex", "node_modules", "@openai");
     for (const pkg of entries(base).filter((s) => s.startsWith("codex-"))) {
@@ -188,7 +204,9 @@ export function findEngine(engine) {
       ? ["agy", "antigravity"]
       : engine === "cursor"
         ? ["cursor-agent", "agent"]
-        : [engine];
+        : engine === "vibe"
+          ? ["vibe-acp"]
+          : [engine];
   for (const folder of (process.env.PATH || "").split(delimiter)) {
     if (!folder) continue;
     // Cursor CLI on Windows installs versioned index.js + node.exe under cursor-agent/versions,
@@ -257,7 +275,7 @@ export function findEngine(engine) {
                 join(homedir(), ".opencode", "bin", exe(engine)),
                 join(homedir(), ".local", "bin", exe(engine)),
               ]
-            : [join(homedir(), ".local", "bin", exe(engine))];
+            : names.map((name) => join(homedir(), ".local", "bin", exe(name)));
   for (const path of native)
     if (isRunnable(path)) return wrap(path, "Local installation");
   const roots = [
@@ -355,8 +373,8 @@ export function findAcpConfigOption(configOptions, kind) {
     );
   return list.find(
     (o) =>
-      o?.category === "thought_level" ||
-      /thought|effort|reason/i.test(o?.id || o?.configId || ""),
+      ["thought_level", "thinking", "reasoning_effort"].includes(o?.category) ||
+      /thought|think|effort|reason/i.test(o?.id || o?.configId || ""),
   );
 }
 function embeddedEffort(id) {
@@ -543,12 +561,7 @@ export class EngineCatalog {
         base.models = parseAntigravityModels(
           await capture(executable.command, [...executable.args, "models"]),
         );
-      } else if (
-        id === "cursor" ||
-        id === "grok" ||
-        id === "opencode" ||
-        id === "opencode2"
-      ) {
+      } else if (isAcpEngine(id)) {
         base.version = (
           await capture(
             executable.command,
@@ -586,12 +599,7 @@ export class EngineCatalog {
         }
         p = new JsonProcess(
           executable.command,
-          [
-            ...executable.args,
-            ...(id === "grok"
-              ? ["--no-auto-update", "agent", "stdio"]
-              : ["acp"]),
-          ],
+          [...executable.args, ...acpLaunchArgs(id)],
           { jsonrpc: true },
         );
         try {
@@ -671,6 +679,9 @@ export class EngineCatalog {
             )
           )
             base.auth = "required";
+          // These hosts have no compatible CLI model-list fallback. Never
+          // accidentally launch an interactive prompt during discovery.
+          if (id === "copilot" || id === "vibe") throw acpErr;
           // Fall back to CLI model listing when ACP session/new is unavailable or signed out.
           const fallbackArgs =
             id === "cursor"
@@ -765,7 +776,23 @@ export class EngineCatalog {
           "This CLI returned no model catalog. Update or sign in, then refresh.";
       return base;
     } catch (e) {
-      return { ...base, error: e.message.slice(0, 1200) };
+      const msg = stripAnsi(e.message || "")
+        .replace(/\r?\n+/g, " ")
+        .trim();
+      const sqliteDetail = msg.match(/no such (?:column|table):[^.\n]*/i)?.[0];
+      if (id === "opencode" && sqliteDetail) {
+        let hasV2 = false;
+        try {
+          hasV2 = !!findEngine("opencode2");
+        } catch {}
+        return {
+          ...base,
+          error: hasV2
+            ? `OpenCode v1 cannot read its local database because it was upgraded for OpenCode v2 (${sqliteDetail.trim()}). Use OpenCode v2 instead.`
+            : `OpenCode v1 local database error (${sqliteDetail.trim()}). Update OpenCode or use OpenCode v2.`,
+        };
+      }
+      return { ...base, error: msg.slice(0, 1200) };
     } finally {
       await p?.stop();
     }

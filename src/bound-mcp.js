@@ -12,7 +12,7 @@ const binding = JSON.parse(readFileSync(bindingPath, "utf8"));
 const server = new McpServer({ name: "council-session", version: "0.2.0" });
 async function api(action, body) {
   const response = await fetch(
-    `${binding.url}/api/rooms/${binding.roomId}/${action}`,
+    `${binding.url}/api/rooms/${binding.roomId}${action ? `/${action}` : ""}`,
     {
       method: body === undefined ? "GET" : "POST",
       headers: {
@@ -74,8 +74,15 @@ const tool = (name, description, inputSchema, action, map = (a) => a) =>
     }
   });
 tool(
+  "room",
+  "Read room state including all session attachments. Study attachments during preparation and read new research documents before responding.",
+  {},
+  "",
+  () => undefined,
+);
+tool(
   "history",
-  "Read paginated room history after a cursor. Repeat with the returned cursor while hasMore is true. The host submits your final reply only in your bid-ranked turn.",
+  "Read paginated room history after a cursor. Repeat with the returned cursor while hasMore is true. The host submits your final reply in your assigned discussion turn or wrap-up summary task.",
   { after: z.number().int().nonnegative().default(0) },
   (a) => `history?after=${a.after}`,
   () => undefined,

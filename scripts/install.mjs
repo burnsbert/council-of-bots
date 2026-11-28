@@ -4,6 +4,9 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { seedPersonas } from "../src/persona.js";
+import { home } from "../src/config.js";
+import { saveSettings } from "../src/settings.js";
+import { chooseInstallPort, portArgument } from "./install-port.mjs";
 import {
   confirmReinstall,
   isInstalled,
@@ -54,6 +57,7 @@ function runNpm(npmArgs, capture = false) {
 }
 
 checkNodeVersion();
+portArgument(process.argv.slice(2));
 const globalPrefix = skipLink ? "" : runNpm(["prefix", "--global"], true);
 const prefix = isAbsolute(globalPrefix) ? globalPrefix : "";
 if (isInstalled(root, prefix)) {
@@ -63,6 +67,9 @@ if (isInstalled(root, prefix)) {
   }
 }
 console.log(`Installing Council of Bots from ${root}`);
+const selectedPort = await chooseInstallPort(home, {
+  args: process.argv.slice(2),
+});
 
 if (!skipInstall) {
   const installCmd = existsSync(join(root, "package-lock.json"))
@@ -75,13 +82,26 @@ if (!skipInstall) {
   console.log("\n1/3 Skipping dependency install (--no-install).");
 }
 
-console.log("\n2/3 Seeding local personas directory from persona-templates/...");
+console.log(
+  "\n2/3 Seeding local personas directory from persona-templates/...",
+);
 const seeded = seedPersonas();
 if (seeded.copied.length) {
   console.log(
     `Copied ${seeded.copied.length} default persona${seeded.copied.length === 1 ? "" : "s"} into ${seeded.dir}`,
   );
-} else {
+}
+if (seeded.updated.length) {
+  console.log(
+    `Updated ${seeded.updated.length} unchanged default persona${seeded.updated.length === 1 ? "" : "s"} in ${seeded.dir}`,
+  );
+}
+if (seeded.retired.length) {
+  console.log(
+    `Retired ${seeded.retired.length} unchanged removed default persona${seeded.retired.length === 1 ? "" : "s"} in ${seeded.dir}`,
+  );
+}
+if (!seeded.copied.length && !seeded.updated.length && !seeded.retired.length) {
   console.log(
     `Local personas directory is already initialized at ${seeded.dir} (existing edits preserved).`,
   );
@@ -115,7 +135,14 @@ if (!skipLink) {
   console.log("\n3/3 Skipping global link (--no-link).");
 }
 
+saveSettings(home, { port: selectedPort });
+console.log(
+  `\nLocal server port saved: ${selectedPort}. Environment variables COUNCIL_PORT / CONVERSO_PORT override this setting.`,
+);
 console.log("\nInstallation complete!");
+console.log(
+  "If the server is already running, restart it to use the saved port.",
+);
 console.log(
   linked
     ? "Launch the server and open the UI anytime with:\n\n  council\n\n(or: council-of-bots)"

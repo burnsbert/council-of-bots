@@ -2,6 +2,9 @@ import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 
 // Own the process group/tree. Never invoke a command shell for user input.
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+export const stripAnsi = (text) => String(text ?? "").replace(ANSI_RE, "");
+
 function waitRace(promise, ms) {
   let timer;
   return Promise.race([
@@ -31,10 +34,13 @@ export class JsonProcess extends EventEmitter {
     this.exit = new Promise((resolve) => {
       this.child.once("close", (code) => {
         this.closed = true;
+        const detail = stripAnsi(this.stderr.slice(-2000)).trim();
         this.failure(
           this.lastError ||
             new Error(
-              `Agent process exited (${code}). ${this.stderr.slice(-2000)}`,
+              detail
+                ? `Agent process exited (${code}). ${detail}`
+                : `Agent process exited (${code}).`,
             ),
         );
         resolve(code);
@@ -236,7 +242,9 @@ export async function capture(
     if (p.spawnError && !acceptFailure) throw p.spawnError;
     if (code !== 0 && !acceptFailure)
       throw new Error(
-        p.stderr.trim() || p.lastError?.message || `Command exited (${code})`,
+        stripAnsi(p.stderr).trim() ||
+          p.lastError?.message ||
+          `Command exited (${code})`,
       );
     return output.trim();
   } finally {

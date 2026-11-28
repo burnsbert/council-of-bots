@@ -1,0 +1,463 @@
+/* Two deliberate hub types: a discussion table and an ongoing project channel. */
+.rail-primary {
+  display: grid;
+  gap: 6px;
+}
+#new-channel {
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+}
+#room-list {
+  flex: 1;
+  max-height: 35vh;
+}
+#channel-list {
+  flex: 1;
+  min-height: 55px;
+  overflow-y: auto;
+  padding: 2px 8px 10px;
+}
+.channel-hash {
+  color: var(--accent);
+  font-size: 17px;
+  line-height: 1.2;
+}
+.hub-choices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px;
+  margin: 10px 0 32px;
+}
+.hub-choice {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 28px;
+  background: var(--rail);
+}
+.hub-symbol {
+  color: var(--accent);
+  margin-bottom: 20px;
+}
+.hub-symbol svg {
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+.hub-choice h2 {
+  font-size: 24px;
+  letter-spacing: -0.025em;
+  margin: 0 0 6px;
+}
+.hub-choice p {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.65;
+  margin: 0 0 16px;
+}
+.hub-choice .hub-purpose {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 20px;
+}
+.hub-choice ul {
+  padding-left: 18px;
+  margin: 0 0 28px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.hub-choice li + li {
+  margin-top: 9px;
+}
+.hub-choice li::marker {
+  color: var(--accent);
+}
+.hub-choice .cta-lg {
+  margin-top: auto;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: normal;
+  text-align: left;
+}
+.workspace-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding-top: 22px;
+  margin-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.workspace-controls strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+.workspace-controls p {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 5px 0 0;
+  line-height: 1.5;
+}
+.workspace-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+#orchestrator-default {
+  white-space: pre-wrap;
+}
+@media (max-width: 680px) {
+  .hub-choice {
+    padding: 22px;
+  }
+  .workspace-controls {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+#collaboration {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+#collaboration[hidden] {
+  display: none;
+}
+.channel-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 20px 24px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+.channel-header > div:first-child {
+  min-width: 0;
+}
+.channel-header .eyebrow {
+  font-size: 10px;
+  color: var(--accent);
+  margin-bottom: 5px;
+}
+.channel-header h1 {
+  font-size: 23px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+#channel-brief {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0 0;
+  max-height: 90px;
+  overflow-y: auto;
+}
+.channel-header-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.channel-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  min-height: 0;
+  flex: 1;
+}
+.channel-feed {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.channel-feed-note {
+  color: var(--muted);
+  font-size: 11px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--line);
+}
+#channel-error {
+  color: var(--danger);
+  padding: 12px 24px;
+}
+#channel-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px;
+}
+.channel-message {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.channel-message:first-child {
+  padding-top: 0;
+}
+.channel-message.is-dm {
+  border-left: 2px solid var(--accent);
+  padding-left: 14px;
+  margin-top: 12px;
+}
+.channel-message-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 12px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.channel-message-meta span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.is-dm .channel-message-meta span {
+  color: var(--accent);
+}
+.channel-message-meta time {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 10px;
+}
+.channel-message .markdown-body {
+  font-size: 13px;
+}
+.channel-message pre {
+  max-width: 100%;
+  overflow: auto;
+}
+.channel-system-event {
+  color: var(--faint);
+  font-size: 11px;
+  padding: 7px 0;
+  line-height: 1.5;
+}
+#channel-composer {
+  border-top: 1px solid var(--line);
+  padding: 14px 24px 18px;
+}
+.channel-recipient {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.channel-recipient label {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.channel-recipient select {
+  width: auto;
+  max-width: 220px;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+#channel-dm-note {
+  font-size: 10px;
+  color: var(--muted);
+}
+#channel-message {
+  resize: vertical;
+  min-height: 70px;
+  max-height: 240px;
+}
+.channel-send-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.channel-send-row small {
+  color: var(--faint);
+  font-size: 10px;
+}
+.channel-team {
+  border-left: 1px solid var(--line);
+  padding: 20px;
+  overflow-y: auto;
+  min-height: 0;
+  background: var(--rail);
+}
+.channel-team-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.channel-team h2 {
+  font-size: 13px;
+  margin: 0;
+}
+#channel-agent-count {
+  font-size: 12px;
+  color: var(--muted);
+}
+#channel-project-path {
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  color: var(--faint);
+}
+#channel-orchestrator {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  margin: 12px 0;
+}
+#channel-launch {
+  font-size: 11px;
+  margin-bottom: 15px;
+}
+.channel-agent {
+  padding: 16px 0;
+  border-top: 1px solid var(--line);
+}
+.channel-agent.is-left {
+  opacity: 0.55;
+}
+.channel-agent-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+}
+.channel-role {
+  font-size: 9px;
+  color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.channel-agent small {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.channel-work {
+  font-size: 12px;
+  line-height: 1.55;
+  margin: 12px 0 4px;
+  overflow-wrap: anywhere;
+}
+.channel-agent-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.channel-agent-actions button {
+  font-size: 10px;
+  padding: 4px 6px;
+  background: transparent;
+}
+.channel-dialog {
+  width: min(560px, calc(100vw - 28px));
+  padding: 26px;
+}
+.channel-dialog h2 {
+  font-size: 21px;
+  margin: 0 0 12px;
+}
+.channel-dialog label {
+  display: block;
+  font-size: 12px;
+  margin: 18px 0 7px;
+}
+.channel-dialog label small {
+  color: var(--muted);
+}
+.channel-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 24px;
+}
+.channel-help {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.channel-dialog [role="alert"] {
+  color: var(--danger);
+  font-size: 12px;
+}
+#channel-copy-url {
+  margin-top: 8px;
+  font-size: 11px;
+}
+#channel-invite-instructions {
+  max-height: 300px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  font-size: 11px;
+}
+@media (max-width: 1100px) {
+  .channel-header {
+    flex-direction: column;
+  }
+  .channel-header-actions {
+    justify-content: flex-start;
+  }
+  .channel-layout {
+    grid-template-columns: minmax(0, 1fr) 260px;
+  }
+}
+@media (max-width: 760px) {
+  .channel-layout {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .channel-feed {
+    flex: 1 0 420px;
+  }
+  #channel-messages {
+    max-height: 50vh;
+  }
+  .channel-team {
+    overflow: visible;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .hub-choices {
+    grid-template-columns: 1fr;
+  }
+  .channel-header {
+    padding: 14px;
+  }
+  #channel-messages,
+  #channel-composer {
+    padding: 14px;
+  }
+}
+@media (max-width: 680px) {
+  .rail-primary {
+    grid-template-columns: 1fr 1fr;
+  }
+  #new-room-kbd,
+  #new-channel-kbd {
+    display: none;
+  }
+  #room-list,
+  #channel-list {
+    max-height: 90px;
+    flex: 1 1 60px;
+  }
+  .rail {
+    max-height: 46dvh;
+    flex-shrink: 0;
+  }
+}

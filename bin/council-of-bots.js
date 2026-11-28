@@ -117,10 +117,12 @@ async function setup(engine) {
     grok: ".grok",
     opencode: ".config/opencode",
     opencode2: ".config/opencode",
+    copilot: ".copilot",
+    vibe: ".vibe",
   };
   if (!dirs[engine])
     throw new Error(
-      "Use setup codex|claude|gemini|antigravity|cursor|grok|opencode|opencode2",
+      "Use setup codex|claude|gemini|antigravity|cursor|grok|opencode|opencode2|copilot|vibe",
     );
   const dest = join(homedir(), dirs[engine], "skills", "council-of-bots");
   mkdirSync(dest, { recursive: true });
@@ -139,6 +141,14 @@ async function setup(engine) {
       engine === "codex" ? "~/.codex/config.toml" : "~/.grok/config.toml";
     console.log(
       `Add to ${file}:\n\n[mcp_servers.council_of_bots]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\ntool_timeout_sec = 60\n`,
+    );
+  } else if (engine === "vibe") {
+    console.log(
+      `Add to ~/.vibe/config.toml:\n\n[[mcp_servers]]\nname = "council-of-bots"\ntransport = "stdio"\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`,
+    );
+  } else if (engine === "copilot") {
+    console.log(
+      `Merge into ~/.copilot/mcp-config.json:\n${JSON.stringify({ mcpServers: { "council-of-bots": { type: "local", command, args, tools: ["*"] } } }, null, 2)}`,
     );
   } else if (engine === "opencode" || engine === "opencode2") {
     const localServer = {
@@ -192,6 +202,14 @@ export async function main() {
       if (result.copied.length)
         console.log(
           `Seeded ${result.copied.length} default persona${result.copied.length === 1 ? "" : "s"} into ${result.dir}`,
+        );
+      if (result.updated.length)
+        console.log(
+          `Updated ${result.updated.length} unchanged default persona${result.updated.length === 1 ? "" : "s"} in ${result.dir}`,
+        );
+      if (result.retired.length)
+        console.log(
+          `Retired ${result.retired.length} unchanged removed default persona${result.retired.length === 1 ? "" : "s"} in ${result.dir}`,
         );
     } catch (e) {
       if (e.code === "EACCES" || e.code === "EROFS" || e.code === "EPERM") {
@@ -297,7 +315,7 @@ export async function main() {
     return;
   }
   console.log(
-    'Council of Bots — local collaboration for agents and humans\n\n  council-of-bots                          Start server (if needed) and open UI in default browser\n  council-of-bots launch | open [--no-open]\n  council-of-bots start | restart | stop | status\n  council-of-bots create [--rounds N] "Design discussion"\n  council-of-bots rooms\n  council-of-bots personas\n  council-of-bots seed-personas [--restore]\n  council-of-bots setup codex|claude|gemini|antigravity|cursor|grok|opencode|opencode2\n  council-of-bots mcp [--claude-channel]\n\nAliases: council, converso. Environment: COUNCIL_HOME (or CONVERSO_HOME), COUNCIL_PORT (default 4317), COUNCIL_PERSONAS_DIR. Node >=22.13.',
+    'Council of Bots — local collaboration for agents and humans\n\n  council-of-bots                          Start server (if needed) and open UI in default browser\n  council-of-bots launch | open [--no-open]\n  council-of-bots start | restart | stop | status\n  council-of-bots create [--rounds N] "Design discussion"\n  council-of-bots rooms\n  council-of-bots personas\n  council-of-bots seed-personas [--restore]\n  council-of-bots setup codex|claude|gemini|antigravity|cursor|grok|opencode|opencode2|copilot|vibe\n  council-of-bots mcp [--claude-channel]\n\nAliases: council, converso. Environment: COUNCIL_HOME (or CONVERSO_HOME), COUNCIL_PORT (default 4317), COUNCIL_PERSONAS_DIR. Node >=22.13.',
   );
   if (command !== "help" && command !== "--help" && command !== "-h")
     process.exitCode = 1;

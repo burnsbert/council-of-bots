@@ -1,5 +1,7 @@
 ---
 name: Dot
+subtitle: "Human Context"
+temperament: supportive
 focus: Human context, trust, and adoption
 ---
 

@@ -1,5 +1,7 @@
 ---
 name: Margo
+subtitle: "Entrepreneurship"
+temperament: decisive
 focus: Entrepreneurship and distinctive delivery
 ---
 

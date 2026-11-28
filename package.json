@@ -16,7 +16,7 @@
     "launch": "node bin/council-of-bots.js launch",
     "start": "node bin/council-of-bots.js start",
     "test": "node --test --test-concurrency=1",
-    "check": "node --check src/config.js && node --check src/persona.js && node --check src/store.js && node --check src/server.js && node --check src/mcp.js && node --check src/discussion.js && node --check src/participants.js && node --check src/engines.js && node --check src/adapters.js && node --check src/process.js && node --check src/bound-mcp.js && node --check bin/council-of-bots.js && node --check bin/converso.js && node --check scripts/install.mjs && node --check web/app.js && node --check web/theme.js"
+    "check": "node --check src/config.js && node --check src/persona.js && node --check src/store.js && node --check src/server.js && node --check src/mcp.js && node --check src/discussion.js && node --check src/summary.js && node --check src/participants.js && node --check src/team-planner.js && node --check src/engines.js && node --check src/adapters.js && node --check src/process.js && node --check src/bound-mcp.js && node --check bin/council-of-bots.js && node --check bin/converso.js && node --check scripts/install.mjs && node --check web/app.js && node --check web/round-progress.js && node --check web/theme.js && node --check src/channels.js && node --check src/channel-http.js && node --check src/channel-sessions.js && node --check src/channel-bound-mcp.js && node --check src/settings.js && node --check src/orchestrator.js && node --check src/restart.js && node --check scripts/install-port.mjs && node --check web/channels.js"
   },
   "files": [
     "bin",
@@ -28,6 +28,10 @@
     "personas/.gitignore",
     "install.sh",
     "install.ps1",
+    "start.sh",
+    "start.ps1",
+    "restart-server.sh",
+    "restart-server.ps1",
     "PLAN.md",
     "tech-design-converso.md",
     "tech-design-converso.html",
@@ -35,7 +39,8 @@
     "MANAGED-SESSIONS.md",
     "COUNCIL-INSPIRATION.md",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "PERSONAS.md"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

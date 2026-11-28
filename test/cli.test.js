@@ -91,11 +91,13 @@ test("CLI starts once under contention, creates rooms, restarts, preserves histo
   assert.match(launched2.stdout, /already running/i);
   await run("stop");
 });
-test("packaged persona templates have 24 distinct unified personas including Harmony and seed cleanly", (t) => {
+test("packaged persona templates have 28 distinct unified personas including Harmony and seed cleanly", (t) => {
   const templates = templatePersonas();
-  assert.equal(templates.length, 24);
-  assert.equal(new Set(templates.map((s) => s.name)).size, 24);
-  assert.ok(templates.some((s) => s.name === "Harmony" && s.id === "harmony.md"));
+  assert.equal(templates.length, 28);
+  assert.equal(new Set(templates.map((s) => s.name)).size, 28);
+  assert.ok(
+    templates.some((s) => s.name === "Harmony" && s.id === "harmony.md"),
+  );
   assert.ok(!templates.some((s) => s.name === "Brax"));
   assert.ok(templates.every((s) => !("collection" in s)));
   for (const s of templates) {
@@ -104,30 +106,27 @@ test("packaged persona templates have 24 distinct unified personas including Har
     assert.equal(parsed.name, s.name);
     assert.ok(parsed.content.length > 700);
   }
-  // Seeding into a fresh personas directory copies all 24 defaults, preserves edits,
+  // Seeding into a fresh personas directory copies all 28 defaults, preserves edits,
   // respects deletions across re-seeding, and restores missing defaults on request.
   const dir = mkdtempSync(join(tmpdir(), "council-personas-seed-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const first = seedPersonas(dir);
-  assert.equal(first.copied.length, 24);
-  assert.equal(examplePersonas({ dir }).length, 24);
-  const lucyPath = join(dir, "lucy.md");
-  const templateLucyBefore = readFileSync(
-    join(templatesDir, "lucy.md"),
-    "utf8",
-  );
-  rmSync(join(dir, "blake.md"));
+  assert.equal(first.copied.length, 28);
+  assert.equal(examplePersonas({ dir }).length, 28);
+  const yuiPath = join(dir, "yui.md");
+  const templateYuiBefore = readFileSync(join(templatesDir, "yui.md"), "utf8");
+  rmSync(join(dir, "archie.md"));
   const second = seedPersonas(dir);
   assert.equal(second.copied.length, 0);
-  assert.ok(!existsSync(join(dir, "blake.md")));
+  assert.ok(!existsSync(join(dir, "archie.md")));
   const restored = seedPersonas(dir, { restoreMissing: true });
-  assert.deepEqual(restored.copied, ["blake.md"]);
-  assert.ok(existsSync(join(dir, "blake.md")));
+  assert.deepEqual(restored.copied, ["archie.md"]);
+  assert.ok(existsSync(join(dir, "archie.md")));
   assert.equal(
-    readFileSync(join(templatesDir, "lucy.md"), "utf8"),
-    templateLucyBefore,
+    readFileSync(join(templatesDir, "yui.md"), "utf8"),
+    templateYuiBefore,
   );
-  assert.ok(existsSync(lucyPath));
+  assert.ok(existsSync(yuiPath));
 });
 test("CLI rejects invalid COUNCIL_PORT/CONVERSO_PORT, seeds isolated personas via installer, and lists personas", async (t) => {
   await assert.rejects(
@@ -139,22 +138,34 @@ test("CLI rejects invalid COUNCIL_PORT/CONVERSO_PORT, seeds isolated personas vi
   );
   const personasDir = mkdtempSync(join(tmpdir(), "council-cli-personas-"));
   t.after(() => rmSync(personasDir, { recursive: true, force: true }));
+  const testEnv = {
+    ...process.env,
+    COUNCIL_HOME: join(personasDir, "data"),
+    COUNCIL_PERSONAS_DIR: personasDir,
+  };
   const installed = await exec(
     process.execPath,
     [installer, "--yes", "--no-install", "--no-link"],
     {
-      env: { ...process.env, COUNCIL_PERSONAS_DIR: personasDir },
+      env: testEnv,
       timeout: 10000,
     },
   );
-  assert.match(installed.stdout, /Copied 24 default personas/);
+  assert.match(installed.stdout, /Copied 28 default personas/);
+  assert.ok(
+    Number.isInteger(
+      JSON.parse(
+        readFileSync(join(testEnv.COUNCIL_HOME, "settings.json"), "utf8"),
+      ).port,
+    ),
+  );
   const listed = await exec(process.execPath, [cli, "personas"], {
-    env: { ...process.env, COUNCIL_PERSONAS_DIR: personasDir },
+    env: testEnv,
     timeout: 10000,
   });
-  assert.match(listed.stdout, /Lucy —/);
+  assert.match(listed.stdout, /Yui —/);
   assert.match(listed.stdout, /Harmony —/);
-  const legacyEnv = { ...process.env, COUNCIL_SOULS_DIR: personasDir };
+  const legacyEnv = { ...testEnv, COUNCIL_SOULS_DIR: personasDir };
   delete legacyEnv.COUNCIL_PERSONAS_DIR;
   const legacyListed = await exec(process.execPath, [cli, "souls"], {
     env: legacyEnv,

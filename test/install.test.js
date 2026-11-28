@@ -150,7 +150,13 @@ test(
 
 test("installer exits before changes on repeat runs and preserves personas on explicit reruns", async (t) => {
   const root = temporary(t);
-  for (const path of ["scripts", "src/persona.js", "persona-templates"]) {
+  for (const path of [
+    "scripts",
+    "src/persona.js",
+    "src/config.js",
+    "src/settings.js",
+    "persona-templates",
+  ]) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     cpSync(join(source, path), join(root, path), { recursive: true });
   }
@@ -161,7 +167,11 @@ test("installer exits before changes on repeat runs and preserves personas on ex
       process.execPath,
       [join(root, "scripts/install.mjs"), "--no-install", "--no-link", ...args],
       {
-        env: { ...process.env, COUNCIL_PERSONAS_DIR: personas },
+        env: {
+          ...process.env,
+          COUNCIL_HOME: join(root, "data"),
+          COUNCIL_PERSONAS_DIR: personas,
+        },
         timeout: 10000,
       },
     );
@@ -188,7 +198,13 @@ test(
   async (t) => {
     const root = temporary(t);
     const prefix = temporary(t);
-    for (const path of ["scripts", "src/persona.js", "persona-templates"]) {
+    for (const path of [
+      "scripts",
+      "src/persona.js",
+      "src/config.js",
+      "src/settings.js",
+      "persona-templates",
+    ]) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       cpSync(join(source, path), join(root, path), { recursive: true });
     }
@@ -247,6 +263,7 @@ test(
             npm_config_fund: "false",
             npm_config_update_notifier: "false",
             COUNCIL_PERSONAS_DIR: join(root, "personas"),
+            COUNCIL_HOME: join(root, "data"),
           },
           timeout: 25000,
         },
@@ -268,5 +285,125 @@ test(
       ),
     ]);
     assert.equal(cli.stdout.trim(), "fixture CLI");
+  },
+);
+
+test("macOS and Linux shell scripts use LF endings, bash 3.2-safe argument forwarding, and work end-to-end", async (t) => {
+  for (const name of ["install.sh", "start.sh", "restart-server.sh"]) {
+    const scriptPath = join(source, name);
+    const script = readFileSync(scriptPath, "utf8");
+    assert.ok(
+      script.startsWith("#!/usr/bin/env bash\n"),
+      `${name} needs bash shebang`,
+    );
+    assert.ok(!script.includes("\r\n"), `${name} must use LF line endings`);
+    assert.ok(
+      !script.includes('"$@"') || script.includes('${1+"$@"}'),
+      `${name} must avoid bare "$@" under set -u for macOS bash 3.2`,
+    );
+  }
+  if (process.platform === "win32") return;
+
+  for (const name of ["install.sh", "start.sh", "restart-server.sh"])
+    await exec("bash", ["-n", join(source, name)], { timeout: 10000 });
+  const root = temporary(t);
+  for (const name of ["install.sh", "start.sh", "restart-server.sh"])
+    cpSync(join(source, name), join(root, name));
+  put(
+    join(root, "package.json"),
+    JSON.stringify({
+      name: "fixture-start",
+      type: "module",
+      dependencies: { "dep-a": "^1.0.0" },
+    }),
+  );
+  const log = join(root, "events.log");
+  put(
+    join(root, "scripts", "install.mjs"),
+    `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+appendFileSync(${JSON.stringify(log)}, "install:" + process.argv.slice(2).join(",") + "\\n");
+mkdirSync(join(${JSON.stringify(root)}, "node_modules", "dep-a"), { recursive: true });
+writeFileSync(join(${JSON.stringify(root)}, "node_modules", ".package-lock.json"), "{}");
+writeFileSync(join(${JSON.stringify(root)}, "node_modules", "dep-a", "package.json"), "{}");
+`,
+  );
+  put(
+    join(root, "bin", "council-of-bots.js"),
+    `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log)}, "cli:" + process.argv.slice(2).join(",") + "\\n");
+`,
+  );
+  // Zero-arg install.sh works under set -u.
+  await exec("bash", [join(root, "install.sh")], { timeout: 15000 });
+  // Already installed -> start.sh skips install and launches.
+  await exec("bash", [join(root, "start.sh"), "--no-open"], { timeout: 15000 });
+  // Missing dependency -> start.sh runs install before launching.
+  rmSync(join(root, "node_modules", "dep-a"), { recursive: true, force: true });
+  await exec("bash", [join(root, "start.sh"), "--no-open"], { timeout: 15000 });
+  // Zero-arg restart-server.sh invokes restart.
+  await exec("bash", [join(root, "restart-server.sh")], { timeout: 15000 });
+  assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
+    "install:",
+    "cli:launch,--no-open",
+    "install:--yes",
+    "cli:launch,--no-open",
+    "cli:restart",
+  ]);
+});
+
+test(
+  "Windows PowerShell scripts install, launch, and restart cleanly",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const root = temporary(t);
+    for (const name of ["install.ps1", "start.ps1", "restart-server.ps1"])
+      cpSync(join(source, name), join(root, name));
+    put(
+      join(root, "package.json"),
+      JSON.stringify({
+        name: "fixture-start-ps",
+        type: "module",
+        dependencies: { "@scope/dep-a": "^1.0.0" },
+      }),
+    );
+    const log = join(root, "events.log");
+    put(
+      join(root, "scripts", "install.mjs"),
+      `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+appendFileSync(${JSON.stringify(log)}, "install:" + process.argv.slice(2).join(",") + "\\n");
+mkdirSync(join(${JSON.stringify(root)}, "node_modules", "@scope", "dep-a"), { recursive: true });
+writeFileSync(join(${JSON.stringify(root)}, "node_modules", ".package-lock.json"), "{}");
+writeFileSync(join(${JSON.stringify(root)}, "node_modules", "@scope", "dep-a", "package.json"), "{}");
+`,
+    );
+    put(
+      join(root, "bin", "council-of-bots.js"),
+      `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log)}, "cli:" + process.argv.slice(2).join(",") + "\\n");
+`,
+    );
+    const runPs = (script, ...args) =>
+      exec(
+        "powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, ...args],
+        { timeout: 15000 },
+      );
+    await runPs(join(root, "install.ps1"));
+    await runPs(join(root, "start.ps1"), "--no-open");
+    rmSync(join(root, "node_modules", "@scope", "dep-a"), {
+      recursive: true,
+      force: true,
+    });
+    await runPs(join(root, "start.ps1"), "--no-open");
+    await runPs(join(root, "restart-server.ps1"));
+    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
+      "install:",
+      "cli:launch,--no-open",
+      "install:--yes",
+      "cli:launch,--no-open",
+      "cli:restart",
+    ]);
   },
 );

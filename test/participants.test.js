@@ -67,9 +67,15 @@ async function fixture(t, factory) {
         };
         const contribution = s.turn;
         s.turn = (text) =>
-          text.startsWith("BID REQUEST")
-            ? Promise.resolve("5")
-            : contribution.call(s, text);
+          text.startsWith("ROUND ZERO")
+            ? Promise.resolve("Prepared")
+            : text.startsWith("BID REQUEST")
+              ? Promise.resolve("5")
+              : text.startsWith("WRAP-UP SUMMARY")
+                ? Promise.resolve(
+                    "Discussion summary: the agents reviewed the tradeoffs; remaining questions are open.",
+                  )
+                : contribution.call(s, text);
         sessions.push(s);
         return s;
       },
@@ -222,12 +228,47 @@ require("node:readline").createInterface({input: process.stdin}).on("line", (lin
   }
 });
 
+test("managed session receives the selected temperament with persona instructions", async (t) => {
+  const configs = [];
+  const { add, app, roomId } = await fixture(t, (config) => {
+    configs.push(config);
+    return {
+      start: async () => {},
+      turn: async () => "[quiet]",
+      stop: async () => {},
+    };
+  });
+  const a = await add("Ignored", {
+    personaId: "hugo.md",
+    temperament: "analytical",
+  });
+  const b = await add("Ignored", { personaId: "verity.md" });
+  assert.equal(a.temperament.id, "analytical");
+  assert.equal(b.temperament.id, "challenging");
+  await eventually(() => configs.length === 2);
+  assert.match(configs[0].personaInstructions, /# Hugo/);
+  assert.match(
+    configs[0].personaInstructions,
+    /Adopt an analytical temperament/,
+  );
+  assert.match(configs[1].instructions, /Adopt a challenging temperament/);
+  assert.equal(
+    app.store.snapshot(roomId).members.find((m) => m.id === a.id).temperament
+      .id,
+    "analytical",
+  );
+  await assert.rejects(
+    add("Invalid", { temperament: "reckless" }),
+    /Unknown temperament/,
+  );
+});
+
 test("same engine launches independent personas and bounded rounds see previous teammates", async (t) => {
   const { app, roomId, sessions, add } = await fixture(t);
-  const a = await add("Ignored", { personaId: "blake.md" }),
-    b = await add("Ignored", { soulId: "susan.md" });
-  assert.equal(b.name, "Susan");
-  assert.equal(a.name, "Blake");
+  const a = await add("Ignored", { personaId: "archie.md" }),
+    b = await add("Ignored", { soulId: "ward.md" });
+  assert.equal(b.name, "Ward");
+  assert.equal(a.name, "Archie");
   assert.notEqual(a.id, b.id);
   await eventually(() =>
     app.participants.list(roomId).every((p) => p.status === "idle"),
@@ -238,10 +279,15 @@ test("same engine launches independent personas and bounded rounds see previous 
       .list(roomId)
       .every((p) => p.turns === 1 && p.status === "idle"),
   );
-  assert.match(sessions[1].prompts[0], /Blake reply/);
+  assert.match(sessions[1].prompts[0], /Archie reply/);
   assert.equal(
     app.store.history(roomId).events.filter((e) => e.type === "message").length,
-    3,
+    4,
+  );
+  assert.equal(
+    app.store.history(roomId).events.filter((e) => e.payload.kind === "summary")
+      .length,
+    1,
   );
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(
@@ -327,7 +373,11 @@ test("bound MCP can publish as its existing member without joining or exposing c
   t.after(() => client.close());
   await client.connect(transport);
   const names = (await client.listTools()).tools.map((t) => t.name);
+  assert.ok(names.includes("room"));
   assert.ok(!names.includes("join") && !names.includes("speak"));
+  const roomResult = await client.callTool({ name: "room", arguments: {} });
+  assert.ok(!roomResult.isError);
+  assert.equal(JSON.parse(roomResult.content[0].text).room.id, roomId);
   const cursor = app.store.snapshot(roomId).cursor;
   const historyResult = await client.callTool({
     name: "history",
@@ -402,6 +452,8 @@ test("native adapters parse fragmented streams and retain independent conversati
     "grok",
     "opencode",
     "opencode2",
+    "copilot",
+    "vibe",
   ]) {
     const s = new AgentSession({
       engine,
@@ -552,7 +604,7 @@ test("archive stops managed sessions and restart retains metadata without launch
 
 test("archive rejects active external members without stopping managed teammates", async (t) => {
   const { app, roomId, sessions, add } = await fixture(t);
-  const p = await add("Blake");
+  const p = await add("Archie");
   await eventually(() => p.status === "idle");
   const external = app.store.join(roomId, {
     name: "Charlie",
@@ -876,7 +928,7 @@ test("room-level pause, resume, and shutdown suspend and end the chat cleanly", 
       finishTurn?.("late reply");
     },
   }));
-  const a = await add("Blake");
+  const a = await add("Archie");
   const b = await add("Nina");
   await eventually(() =>
     app.participants.list(roomId).every((p) => p.status === "idle"),
@@ -1365,5 +1417,62 @@ test("bid prompts omit speaking instructions, parse common bid formats, and retr
     !bidPrompts[0].includes("The human requested another discussion round"),
   );
   assert.equal(app.participants.roundState(roomId).bids[0].value, 8);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
+});
+
+test("process errors strip ANSI codes and OpenCode v1 schema mismatch gives a clear error", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "council-opencode-err-"));
+  const origOpencode = process.env.COUNCIL_OPENCODE_PATH;
+  const origOpencode2 = process.env.COUNCIL_OPENCODE2_PATH;
+  t.after(() => {
+    if (origOpencode === undefined) delete process.env.COUNCIL_OPENCODE_PATH;
+    else process.env.COUNCIL_OPENCODE_PATH = origOpencode;
+    if (origOpencode2 === undefined) delete process.env.COUNCIL_OPENCODE2_PATH;
+    else process.env.COUNCIL_OPENCODE2_PATH = origOpencode2;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const failingCli = join(root, "opencode-v1.cjs");
+  writeFileSync(
+    failingCli,
+    `if (process.argv.includes("--version")) { console.log("1.19.0"); process.exit(0); }
+process.stderr.write("\\x1b[91m\\x1b[1mError: \\x1b[0mUnexpected error\\n\\nno such column: project_id\\n");
+process.exit(1);`,
+  );
+  const v2Stub = join(root, "opencode2.cjs");
+  writeFileSync(v2Stub, "process.exit(0);\n");
+  process.env.COUNCIL_OPENCODE_PATH = failingCli;
+  process.env.COUNCIL_OPENCODE2_PATH = v2Stub;
+  const info = await new EngineCatalog().discover("opencode");
+  assert.equal(info.installed, true);
+  assert.ok(!/\x1b\[/.test(info.error));
+  assert.match(info.error, /OpenCode v2/);
+  assert.match(info.error, /no such column: project_id/);
+});
+
+test("managed room agents can omit temperament instructions even when their persona has a default", async (t) => {
+  let config;
+  const { add, app, roomId } = await fixture(t, (c) => {
+    config = c;
+    return {
+      start: async () => {},
+      stop: async () => {},
+      turn: async () => "[quiet]",
+    };
+  });
+  const member = await add("Quinn", {
+    temperament: "none",
+    persona: {
+      filename: "quinn.md",
+      content:
+        "---\nname: Quinn\ntemperament: perfectionist\n---\nReview architecture.",
+    },
+  });
+  assert.equal(member.temperament.id, "none");
+  assert.match(config.personaInstructions, /Review architecture/);
+  assert.doesNotMatch(
+    config.instructions,
+    /Session temperament:|Adopt .* temperament|takes precedence over conflicting tone/,
+  );
+  assert.equal(existsSync(join(config.workspace, "TEMPERAMENT.md")), false);
+  assert.equal(app.store.snapshot(roomId).members[0].temperament.id, "none");
 });

@@ -8,11 +8,16 @@ import {
   renameSync,
   unlinkSync,
   rmdirSync,
+  rmSync,
 } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve, relative, isAbsolute } from "node:path";
 import { EventEmitter } from "node:events";
 import { fileUrl } from "./config.js";
-import { parsePersona } from "./persona.js";
+import {
+  parsePersona,
+  resolveTemperament,
+  agentPersonaInstructions,
+} from "./persona.js";
 
 export const DEFAULT_ROUND_BUDGET = 5;
 export const MAX_ROUND_BUDGET = 50;
@@ -99,7 +104,7 @@ export class Store extends EventEmitter {
         "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
       );
       const version = this.db.prepare("PRAGMA user_version").get().user_version;
-      if (version > 4)
+      if (version > 6)
         throw new Error("Database is newer than this Council of Bots version");
       if (version === 1) {
         this.db.exec(`
@@ -117,7 +122,7 @@ export class Store extends EventEmitter {
       // Keep the legacy souls table name so existing databases remain compatible.
       this.db.exec(`
         BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,title TEXT NOT NULL,purpose TEXT NOT NULL,createdAt INTEGER NOT NULL,archived INTEGER NOT NULL DEFAULT 0,roundBudget INTEGER NOT NULL DEFAULT ${DEFAULT_ROUND_BUDGET});
+        CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,title TEXT NOT NULL,purpose TEXT NOT NULL,createdAt INTEGER NOT NULL,archived INTEGER NOT NULL DEFAULT 0,roundBudget INTEGER NOT NULL DEFAULT ${DEFAULT_ROUND_BUDGET},maxPrepMinutes INTEGER NOT NULL DEFAULT 3);
         CREATE TABLE IF NOT EXISTS members(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES rooms(id),name TEXT NOT NULL COLLATE NOCASE,engine TEXT NOT NULL,model TEXT NOT NULL,secret TEXT NOT NULL UNIQUE,joinedAt INTEGER NOT NULL,lastSeen INTEGER NOT NULL,leftAt INTEGER);
         CREATE INDEX IF NOT EXISTS members_room ON members(roomId);
         CREATE UNIQUE INDEX IF NOT EXISTS members_active_name ON members(roomId,name) WHERE leftAt IS NULL;
@@ -126,21 +131,30 @@ export class Store extends EventEmitter {
         CREATE TABLE IF NOT EXISTS sticks(roomId TEXT PRIMARY KEY REFERENCES rooms(id),memberId TEXT NOT NULL REFERENCES members(id),token TEXT NOT NULL,expiresAt INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS leases(roomId TEXT NOT NULL REFERENCES rooms(id),path TEXT NOT NULL,memberId TEXT NOT NULL REFERENCES members(id),token TEXT NOT NULL,expiresAt INTEGER NOT NULL,PRIMARY KEY(roomId,path));
         CREATE TABLE IF NOT EXISTS artifacts(roomId TEXT NOT NULL REFERENCES rooms(id),path TEXT NOT NULL,content BLOB,version INTEGER NOT NULL,mime TEXT NOT NULL,updatedBy TEXT NOT NULL,updatedAt INTEGER NOT NULL,PRIMARY KEY(roomId,path));
+        CREATE TABLE IF NOT EXISTS attachments(roomId TEXT NOT NULL REFERENCES rooms(id),path TEXT NOT NULL,name TEXT NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(roomId,path));
         CREATE TABLE IF NOT EXISTS requests(memberId TEXT NOT NULL,key TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(memberId,key));
         CREATE TABLE IF NOT EXISTS souls(memberId TEXT PRIMARY KEY REFERENCES members(id),filename TEXT NOT NULL,content TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS member_temperaments(memberId TEXT PRIMARY KEY REFERENCES members(id),data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS participants(id TEXT PRIMARY KEY REFERENCES members(id),roomId TEXT NOT NULL REFERENCES rooms(id),data TEXT NOT NULL);
         COMMIT;
       `);
       const roomCols = this.all("PRAGMA table_info(rooms)").map((c) => c.name);
-      if (!roomCols.includes("roundBudget")) {
+      const migrations = [];
+      if (!roomCols.includes("roundBudget"))
+        migrations.push(
+          `ALTER TABLE rooms ADD COLUMN roundBudget INTEGER NOT NULL DEFAULT ${DEFAULT_ROUND_BUDGET};`,
+        );
+      if (!roomCols.includes("maxPrepMinutes"))
+        migrations.push(
+          "ALTER TABLE rooms ADD COLUMN maxPrepMinutes INTEGER NOT NULL DEFAULT 3;",
+        );
+      if (migrations.length || version < 6) {
         this.db.exec(`
           BEGIN IMMEDIATE;
-          ALTER TABLE rooms ADD COLUMN roundBudget INTEGER NOT NULL DEFAULT ${DEFAULT_ROUND_BUDGET};
-          PRAGMA user_version=4;
+          ${migrations.join("\n")}
+          PRAGMA user_version=6;
           COMMIT;
         `);
-      } else if (version < 4) {
-        this.db.exec("PRAGMA user_version=4;");
       }
       this.tx(() => {
         for (const m of this.all("SELECT * FROM members WHERE leftAt IS NULL"))
@@ -236,17 +250,111 @@ export class Store extends EventEmitter {
     this.room(id);
     return join(this.root, "rooms", id);
   }
-  list() {
+  list(query = "") {
+    if (typeof query !== "string" || query.length > 200)
+      fail(400, "Search must be at most 200 characters");
+    query = query.trim();
     return this.all(
-      `SELECT r.*, (SELECT COUNT(*) FROM members m WHERE m.roomId=r.id AND m.leftAt IS NULL) AS activeCount, COALESCE((SELECT MAX(createdAt) FROM events e WHERE e.roomId=r.id),r.createdAt) AS activityAt FROM rooms r ORDER BY activityAt DESC`,
+      `SELECT r.*, (SELECT COUNT(*) FROM members m WHERE m.roomId=r.id AND m.leftAt IS NULL) AS activeCount, COALESCE((SELECT MAX(createdAt) FROM events e WHERE e.roomId=r.id),r.createdAt) AS activityAt FROM rooms r
+       WHERE ? = '' OR instr(lower(r.title), lower(?)) > 0 OR instr(lower(r.purpose), lower(?)) > 0
+       OR EXISTS (SELECT 1 FROM events e WHERE e.roomId=r.id AND e.type='message' AND instr(lower(json_extract(e.payload,'$.text')), lower(?)) > 0)
+       ORDER BY activityAt DESC, r.id`,
+      query,
+      query,
+      query,
+      query,
     );
+  }
+  deleteRoom(roomId) {
+    this.sweep();
+    this.room(roomId);
+    if (
+      this.get(
+        "SELECT id FROM members WHERE roomId=? AND leftAt IS NULL",
+        roomId,
+      )
+    )
+      fail(
+        409,
+        "Shut down this conversation and wait for connected agents to leave before deleting it",
+      );
+    const memberIds = this.all(
+      "SELECT id FROM members WHERE roomId=?",
+      roomId,
+    ).map((m) => m.id);
+    const base = resolve(this.root, "rooms"),
+      source = resolve(base, roomId);
+    const rel = relative(base, source);
+    if (
+      !rel ||
+      rel.startsWith("..") ||
+      isAbsolute(rel) ||
+      dirname(source) !== base
+    )
+      fail(400, "Invalid conversation directory");
+    for (const path of [resolve(this.root), base, source])
+      if (existsSync(path) && lstatSync(path).isSymbolicLink())
+        fail(400, "Conversation directories must not be symlinks");
+    // Move only the validated managed directory. Restore it if SQL rolls back.
+    const staged = resolve(base, `.deleted-${randomUUID()}`);
+    const moved = existsSync(source);
+    if (moved) renameSync(source, staged);
+    try {
+      this.tx(() => {
+        for (const table of ["requests", "souls", "member_temperaments"])
+          this.run(
+            `DELETE FROM ${table} WHERE memberId IN (SELECT id FROM members WHERE roomId=?)`,
+            roomId,
+          );
+        for (const table of [
+          "sticks",
+          "leases",
+          "participants",
+          "attachments",
+          "artifacts",
+          "events",
+          "members",
+        ])
+          this.run(`DELETE FROM ${table} WHERE roomId=?`, roomId);
+        this.run("DELETE FROM rooms WHERE id=?", roomId);
+      });
+    } catch (e) {
+      if (moved) renameSync(staged, source);
+      throw e;
+    }
+    let cleanupPending = false;
+    if (moved) {
+      try {
+        rmSync(staged, { recursive: true, force: true });
+      } catch {
+        cleanupPending = true;
+      }
+    }
+    this.emit("room.deleted", { roomId, memberIds });
+    return { ok: true, cleanupPending };
   }
   create(input) {
     const id = randomUUID();
+    const maxPrepMinutes = input.maxPrepMinutes ?? 3;
+    if (
+      !Number.isInteger(maxPrepMinutes) ||
+      maxPrepMinutes < 1 ||
+      maxPrepMinutes > 30
+    )
+      fail(400, "maxPrepMinutes must be an integer between 1 and 30");
+    const attachments = input.attachments ?? [];
+    if (!Array.isArray(attachments) || attachments.length > 20)
+      fail(400, "Attach up to 20 files");
+    const files = attachments.map((a) => this.attachmentInput(a));
+    if (files.reduce((sum, a) => sum + a.bytes.length, 0) > 10 * 1024 * 1024)
+      fail(413, "Attachments exceed 10 MiB total");
     const title = string(input.title, "title", 120);
-    const purpose = input.purpose
-      ? string(input.purpose, "purpose", 2000)
-      : "Share ideas, ask for help, and collaborate.";
+    const purpose =
+      input.purpose === undefined ||
+      input.purpose === null ||
+      (typeof input.purpose === "string" && !input.purpose.trim())
+        ? "Share ideas, ask for help, and collaborate."
+        : string(input.purpose, "purpose", 2000);
     const roundBudget =
       input.roundBudget === undefined
         ? DEFAULT_ROUND_BUDGET
@@ -262,15 +370,17 @@ export class Store extends EventEmitter {
       );
     return this.tx(() => {
       this.run(
-        "INSERT INTO rooms(id,title,purpose,createdAt,archived,roundBudget) VALUES(?,?,?,?,0,?)",
+        "INSERT INTO rooms(id,title,purpose,createdAt,archived,roundBudget,maxPrepMinutes) VALUES(?,?,?,?,0,?,?)",
         id,
         title,
         purpose,
         this.now(),
         roundBudget,
+        maxPrepMinutes,
       );
       mkdirSync(join(this.roomDir(id), "artifacts"), { recursive: true });
       this.event(id, "room.created", { title, purpose, roundBudget });
+      for (const file of files) this.addAttachment(id, file);
       return this.snapshot(id);
     });
   }
@@ -278,10 +388,15 @@ export class Store extends EventEmitter {
     const { secret: _, ...publicFields } = m;
     const persona =
       this.get("SELECT filename FROM souls WHERE memberId=?", m.id) || null;
+    const style = this.get(
+      "SELECT data FROM member_temperaments WHERE memberId=?",
+      m.id,
+    );
     return {
       ...publicFields,
       persona,
       soul: persona, // Compatibility for existing API clients.
+      temperament: style ? JSON.parse(style.data) : null,
     };
   }
   join(roomId, input) {
@@ -297,6 +412,11 @@ export class Store extends EventEmitter {
         fail(400, e.message);
       }
     }
+    const temperament = resolveTemperament(
+      input.temperament === "" || input.temperament == null
+        ? persona?.temperament
+        : input.temperament,
+    );
     let requestedName = persona?.name || input.name;
     if (requestedName) {
       requestedName = string(requestedName, "name", 40);
@@ -357,6 +477,16 @@ export class Store extends EventEmitter {
       );
       const workspace = join(this.roomDir(roomId), "sessions", id);
       mkdirSync(workspace, { recursive: true });
+      this.run(
+        "INSERT INTO member_temperaments VALUES(?,?)",
+        id,
+        JSON.stringify(temperament),
+      );
+      if (temperament.prompt)
+        writeFileSync(
+          join(workspace, "TEMPERAMENT.md"),
+          `# ${temperament.name}\n\n${temperament.prompt}\n`,
+        );
       if (persona) {
         this.run(
           "INSERT INTO souls VALUES(?,?,?)",
@@ -376,6 +506,8 @@ export class Store extends EventEmitter {
         workspace,
         workspaceUrl: fileUrl(workspace),
         cursor: event.id,
+        temperament,
+        agentInstructions: agentPersonaInstructions(persona, temperament),
         ...(persona
           ? {
               persona: {
@@ -549,9 +681,13 @@ export class Store extends EventEmitter {
       if (previous) return JSON.parse(previous.result);
       this.discussion?.requireTurn(m);
       this.checkStick(m, input.token);
+      const summary = this.discussion?.get(m.roomId).summary;
       const result = this.event(m.roomId, "message", {
         author: { id: m.id, name: m.name, engine: m.engine, model: m.model },
         text,
+        ...(summary?.status === "pending" && summary.memberId === m.id
+          ? { kind: "summary", summaryId: summary.id }
+          : {}),
       });
       this.run("DELETE FROM sticks WHERE roomId=?", m.roomId);
       this.event(m.roomId, "stick.released", {
@@ -607,6 +743,13 @@ export class Store extends EventEmitter {
       maxAgents: this.maxAgents,
       folder,
       folderUrl: fileUrl(folder),
+      attachments: this.all(
+        "SELECT a.*,f.version,f.mime,length(f.content) AS size FROM attachments a JOIN artifacts f USING(roomId,path) WHERE a.roomId=? AND f.content IS NOT NULL ORDER BY f.updatedAt",
+        roomId,
+      ).map((a) => ({
+        ...a,
+        fileUrl: fileUrl(this.safeTarget(roomId, a.path)),
+      })),
       members: this.all(
         "SELECT * FROM members WHERE roomId=? ORDER BY joinedAt",
         roomId,
@@ -691,6 +834,71 @@ export class Store extends EventEmitter {
       });
       return lease;
     });
+  }
+  attachmentInput(input) {
+    if (!input || typeof input !== "object") fail(400, "Invalid attachment");
+    const name = string(input.name, "attachment name", 240);
+    if (typeof input.content !== "string")
+      fail(400, "Attachment content must be base64");
+    if (input.content.length > Math.ceil((10 * 1024 * 1024) / 3) * 4)
+      fail(413, "Attachment exceeds 10 MiB");
+    const bytes = Buffer.from(input.content, "base64");
+    if (bytes.toString("base64") !== input.content)
+      fail(400, "Attachment content must be base64");
+    if (bytes.length > 10 * 1024 * 1024) fail(413, "Attachment exceeds 10 MiB");
+    return {
+      name,
+      bytes,
+      mime: string(input.mime || "application/octet-stream", "mime", 120),
+    };
+  }
+  addAttachment(
+    roomId,
+    { name, bytes, mime },
+    memberId = "human",
+    kind = "upload",
+  ) {
+    this.room(roomId);
+    const filename =
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, "_")
+        .slice(-120)
+        .replace(/\.+$/, "") || "file";
+    const path = `attachments/${randomUUID()}-${filename}`;
+    this.safeTarget(roomId, path);
+    const result = this.tx(() => {
+      this.run(
+        "INSERT INTO artifacts VALUES(?,?,?,?,?,?,?)",
+        roomId,
+        path,
+        bytes,
+        1,
+        mime,
+        memberId,
+        this.now(),
+      );
+      this.run(
+        "INSERT INTO attachments VALUES(?,?,?,?)",
+        roomId,
+        path,
+        name,
+        kind,
+      );
+      this.event(roomId, "attachment.added", { path, name, kind, memberId });
+      return {
+        path,
+        name,
+        kind,
+        fileUrl: fileUrl(this.safeTarget(roomId, path)),
+      };
+    });
+    try {
+      this.materialize(this.readArtifact(roomId, path));
+    } catch (e) {
+      result.materializationWarning = e.message;
+    }
+    return result;
   }
   checkLease(m, path, token) {
     const l = this.get(

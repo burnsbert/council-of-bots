@@ -52,7 +52,7 @@ This is a single-human trusted-local collaboration system, not a multi-user secu
 
 ## Verification and delivery
 
-Use node:test integration tests against ephemeral directories/ports and actual HTTP server processes. Verify concurrent claims produce one winner, wrong/stale tokens fail, human bypass, stick expiry, artifact fencing/versioning/deletion, invalid paths, restart persistence and lock cleanup, heartbeat departure, cursor replay and waiting, auth/origin guards, and real SDK stdio client behavior including EOF cleanup. Exercise the browser with Playwright connected to Chrome: create room, human send, live agent updates, artifacts and responsive layout. Add macOS/Windows CI. Locally verify installed host configuration syntax without paid model calls. Native macOS execution and real Claude execution cannot be claimed until actually run.
+Use node:test integration tests against ephemeral directories/ports and actual HTTP server processes. Verify concurrent claims produce one winner, wrong/stale tokens fail, human bypass, stick expiry, artifact fencing/versioning/deletion, invalid paths, restart persistence and lock cleanup, heartbeat departure, cursor replay and waiting, auth/origin guards, and real SDK stdio client behavior including EOF cleanup. Exercise the browser: create room, human send, live agent updates, artifacts and responsive layout. Run cross-platform CI and verify host configuration syntax using deterministic fixtures. Report live provider checks separately from automated protocol coverage.
 
 ## Research sources
 

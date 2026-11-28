@@ -3,6 +3,7 @@ import { resolve, join } from "node:path";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { readSettings } from "./settings.js";
 
 const defaultHome = join(homedir(), ".council-of-bots");
 const legacyHome = join(homedir(), ".converso");
@@ -15,7 +16,9 @@ export const home = resolve(
 );
 const rawPort = (process.env.COUNCIL_PORT ?? process.env.CONVERSO_PORT)?.trim();
 export const port =
-  rawPort === undefined || rawPort === "" ? 4317 : Number(rawPort);
+  rawPort === undefined || rawPort === ""
+    ? (readSettings(home).port ?? 4317)
+    : Number(rawPort);
 if (!Number.isInteger(port) || port < 0 || port > 65535)
   throw new Error(
     "COUNCIL_PORT / CONVERSO_PORT must be an integer between 0 and 65535",

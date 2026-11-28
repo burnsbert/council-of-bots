@@ -1,5 +1,7 @@
 ---
 name: Frank
+subtitle: "Practical Engineering"
+temperament: decisive
 focus: Practical engineering and implementation
 ---
 

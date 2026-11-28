@@ -6,6 +6,13 @@ import { fileURLToPath } from "node:url";
 import { Store, fail, secret } from "./store.js";
 import { home, port as defaultPort, ensureHome, openTarget } from "./config.js";
 import { Participants } from "./participants.js";
+import { TeamPlanner } from "./team-planner.js";
+import { Channels } from "./channels.js";
+import { ChannelSessions } from "./channel-sessions.js";
+import { channelHttp } from "./channel-http.js";
+import { readSettings, saveSettings } from "./settings.js";
+import { defaultOrchestratorGuidance } from "./orchestrator.js";
+import { restartProcess } from "./restart.js";
 import {
   createPersona,
   defaultPersonasDir,
@@ -15,6 +22,7 @@ import {
   parsePersona,
   seedPersonas,
   updatePersona,
+  temperaments,
 } from "./persona.js";
 
 const web = fileURLToPath(new URL("../web/", import.meta.url));
@@ -22,6 +30,7 @@ const types = {
   ".js": "text/javascript",
   ".css": "text/css",
   ".html": "text/html",
+  ".png": "image/png",
 };
 const escapeHtml = (value) =>
   String(value).replace(
@@ -37,12 +46,38 @@ export async function startServer({
   storeOptions = {},
   open = openTarget,
   participantOptions = {},
+  restart = restartProcess,
   soulsDir,
   personasDir = soulsDir ||
     participantOptions.personasDir ||
     participantOptions.soulsDir ||
     defaultPersonasDir(),
 } = {}) {
+  // Serve one coherent UI revision for the lifetime of this daemon. Reading
+  // changing source files per request can mix new HTML with an older API/router.
+  const assets = new Map(
+    [
+      "/",
+      "/app.js",
+      "/round-progress.js",
+      "/theme.js",
+      "/style.css",
+      "/design.css",
+      "/channels.js",
+      "/channels.css",
+      "/assets/brand/council-of-bots-square.png",
+      "/assets/brand/council-of-bots-titlebar.png",
+    ].map((path) => {
+      const name = path === "/" ? "index.html" : path.slice(1);
+      return [
+        path,
+        {
+          content: readFileSync(join(web, name)),
+          type: types["." + name.split(".").at(-1)],
+        },
+      ];
+    }),
+  );
   ensureHome(root);
   // An OS-backed SQLite lock has no stale PID or stale-directory takeover race.
   // Keep it on a separate database so ordinary state transactions can commit.
@@ -78,14 +113,65 @@ export async function startServer({
   const control = secret(),
     browserToken = secret(),
     instance = secret();
-  let stopping = false;
+  let stopping = false,
+    restartPending = false,
+    mutations = 0;
   const participants = new Participants(store, {
     ...participantOptions,
     personasDir,
   });
+  const teamPlanner = new TeamPlanner({
+    root,
+    catalog: participants.catalog,
+    sessionFactory: participants.sessionFactory,
+    personasDir,
+  });
+  let channels;
+  try {
+    channels = new Channels(root);
+  } catch (error) {
+    await teamPlanner.close();
+    await participants.close();
+    store.close();
+    authority.close();
+    throw error;
+  }
+  const channelSessions = new ChannelSessions(channels, {
+    root,
+    catalog: participants.catalog,
+    sessionFactory: participants.sessionFactory,
+  });
   const streams = new Set();
   const waiters = new Set();
   let origin;
+  const serverStatus = (ownMutation = 0) => {
+    store.sweep();
+    const activeRooms = store.get(
+      "SELECT COUNT(DISTINCT roomId) AS n FROM members WHERE leftAt IS NULL",
+    ).n;
+    const activeChannels = channels.get(
+      "SELECT COUNT(DISTINCT channelId) AS n FROM agents WHERE leftAt IS NULL",
+    ).n;
+    const busy = !!(
+      participants.live.size ||
+      channelSessions.live.size ||
+      channelSessions.starting.size ||
+      teamPlanner.active ||
+      mutations > ownMutation
+    );
+    return {
+      instance,
+      activeRooms,
+      activeChannels,
+      busy,
+      restartAllowed:
+        !stopping &&
+        !restartPending &&
+        !activeRooms &&
+        !activeChannels &&
+        !busy,
+    };
+  };
   const json = (res, status, data) => {
     if (!res.destroyed && !res.writableEnded) {
       res.writeHead(status, { "Content-Type": "application/json" });
@@ -93,6 +179,7 @@ export async function startServer({
     }
   };
   const server = http.createServer(async (req, res) => {
+    let mutation = false;
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "no-store");
     res.setHeader(
@@ -116,10 +203,15 @@ export async function startServer({
         !["same-origin", "none"].includes(fetchSite)
       )
         fail(403, "Cross-site API requests are not allowed");
-      if (stopping && path !== "/api/health") fail(503, "Server is stopping");
+      if ((stopping || restartPending) && path !== "/api/health")
+        fail(503, "Server is restarting or stopping");
       const token = req.headers.authorization?.replace(/^Bearer /, "");
       const isControl = token === control,
         isBrowser = token === browserToken;
+      if (["POST", "PUT", "DELETE"].includes(req.method)) {
+        mutation = true;
+        mutations++;
+      }
       let body = {};
       if (req.method === "POST" || req.method === "PUT") {
         if (
@@ -152,6 +244,54 @@ export async function startServer({
         });
       if (req.method === "GET" && path === "/api/bootstrap")
         return json(res, 200, { token: browserToken });
+      if (path === "/api/server-status" && req.method === "GET") {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        return json(res, 200, serverStatus());
+      }
+      if (path === "/api/settings" && ["GET", "PUT"].includes(req.method)) {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        if (req.method === "PUT") {
+          if (
+            typeof body.orchestratorGuidance !== "string" ||
+            body.orchestratorGuidance.length > 16000
+          )
+            fail(
+              400,
+              "Orchestrator guidance must be text up to 16000 characters",
+            );
+          saveSettings(root, {
+            orchestratorGuidance: body.orchestratorGuidance.trim(),
+          });
+        }
+        return json(res, 200, {
+          orchestratorGuidance: readSettings(root).orchestratorGuidance || "",
+          defaultOrchestratorGuidance,
+        });
+      }
+      if (path === "/api/restart" && req.method === "POST") {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        const status = serverStatus(1);
+        if (!status.restartAllowed)
+          fail(
+            409,
+            "Restart unavailable while rooms, work channels, or setup tasks are active",
+          );
+        restartPending = true;
+        json(res, 202, { ok: true, instance });
+        setTimeout(async () => {
+          try {
+            await close();
+            await restart({
+              root,
+              port: Number(new URL(origin).port),
+              personasDir,
+            });
+          } catch (error) {
+            console.error("Server restart failed:", error);
+          }
+        }, 100);
+        return;
+      }
       if (req.method === "GET" && path === "/api/personas")
         return json(res, 200, {
           [legacyPersonasRoute ? "souls" : "personas"]: listPersonas({
@@ -159,6 +299,7 @@ export async function startServer({
             includeContent: true,
           }),
           missingDefaultsCount: missingDefaultPersonas(personasDir).length,
+          temperaments,
         });
       if (req.method === "POST" && path === "/api/personas") {
         if (!isBrowser && !isControl) fail(401, "Authentication required");
@@ -206,16 +347,56 @@ export async function startServer({
           engines: participants.catalog.public(engines),
         });
       }
+      if (req.method === "POST" && path === "/api/team-plans") {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        const attachments = body.attachments ?? [];
+        if (!Array.isArray(attachments) || attachments.length > 20)
+          fail(400, "Attach up to 20 files");
+        const files = attachments.map((a) => store.attachmentInput(a));
+        if (files.reduce((n, f) => n + f.bytes.length, 0) > 10 * 1024 * 1024)
+          fail(413, "Attachments exceed 10 MiB total");
+        return json(res, 202, teamPlanner.create(body, files));
+      }
+      const planMatch = path.match(/^\/api\/team-plans\/([a-f0-9-]{36})$/);
+      if (planMatch && ["GET", "DELETE"].includes(req.method)) {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        return json(
+          res,
+          200,
+          req.method === "DELETE"
+            ? await teamPlanner.cancel(planMatch[1])
+            : teamPlanner.get(planMatch[1]),
+        );
+      }
       if (req.method === "POST" && path === "/api/shutdown") {
         if (!isControl) fail(401, "Control token required");
         json(res, 200, { ok: true });
         setTimeout(() => close(), 30);
         return;
       }
+      if (
+        await channelHttp({
+          req,
+          res,
+          url,
+          body,
+          isHuman: isControl || isBrowser,
+          token,
+          channels,
+          sessions: channelSessions,
+          origin,
+          json,
+          waiters,
+        })
+      )
+        return;
       if (path === "/api/rooms") {
         if (req.method === "GET") {
           store.sweep();
-          return json(res, 200, { rooms: store.list() });
+          return json(res, 200, {
+            rooms: store.list(url.searchParams.get("q") || ""),
+            total: store.get("SELECT COUNT(*) AS count FROM rooms").count,
+          });
         }
         if (req.method === "POST") {
           if (!isControl && !isBrowser) fail(401, "Authentication required");
@@ -226,6 +407,12 @@ export async function startServer({
       if (match) {
         const [, id, action] = match;
         store.room(id);
+        if (req.method === "DELETE" && !action) {
+          if (!isControl && !isBrowser) fail(401, "Human session required");
+          if ([...participants.live.values()].some((p) => p.data.roomId === id))
+            fail(409, "Shut down the conversation before deleting it");
+          return json(res, 200, store.deleteRoom(id));
+        }
         if (req.method === "GET") {
           if (!action)
             return json(res, 200, {
@@ -320,8 +507,18 @@ export async function startServer({
               closed = true;
               clearInterval(keepAlive);
               store.off("event", send);
+              store.off("room.deleted", onDeleted);
               streams.delete(res);
             };
+            const onDeleted = (e) => {
+              if (e.roomId !== id) return;
+              writeChunk(
+                `event: room-deleted\ndata: ${JSON.stringify({ roomId: id })}\n\n`,
+              );
+              cleanup();
+              res.end();
+            };
+            store.on("room.deleted", onDeleted);
             res.once("close", cleanup);
             res.once("error", cleanup);
             let batch;
@@ -539,6 +736,17 @@ export async function startServer({
             fail(409, "Managed session is paused or stopped");
           let result;
           switch (action) {
+            case "prepare":
+              if (participants.roundState(id).paused)
+                fail(409, "Resume this room first");
+              result = participants.discussion.prepared(m);
+              break;
+            case "research/start":
+              result = participants.discussion.startResearch(m, body);
+              break;
+            case "research/finish":
+              result = participants.discussion.finishResearch(m, body);
+              break;
             case "bid":
               result = participants.discussion.bid(m, body);
               break;
@@ -593,14 +801,10 @@ export async function startServer({
           return json(res, 200, result);
         }
       }
-      if (
-        req.method === "GET" &&
-        ["/", "/app.js", "/theme.js", "/style.css"].includes(path)
-      ) {
-        const name = path === "/" ? "index.html" : path.slice(1);
-        const ext = "." + name.split(".").at(-1);
-        res.writeHead(200, { "Content-Type": types[ext] });
-        res.end(readFileSync(join(web, name)));
+      if (req.method === "GET" && assets.has(path)) {
+        const asset = assets.get(path);
+        res.writeHead(200, { "Content-Type": asset.type });
+        res.end(asset.content);
         return;
       }
       fail(404, "Not found");
@@ -612,6 +816,8 @@ export async function startServer({
         });
       else res.destroy();
       if (!e.status) console.error(e);
+    } finally {
+      if (mutation) mutations--;
     }
   });
   try {
@@ -623,12 +829,16 @@ export async function startServer({
       });
     });
   } catch (e) {
+    await channelSessions.close();
+    channels.close();
+    await teamPlanner.close();
     await participants.close();
     store.close();
     authority.close();
     throw e;
   }
   participants.url = origin;
+  channelSessions.url = origin;
   const runtimePath = join(root, "server.json");
   writeFileSync(
     runtimePath,
@@ -656,6 +866,9 @@ export async function startServer({
     clearInterval(sweep);
     try {
       for (const abortWait of [...waiters]) abortWait();
+      await channelSessions.close();
+      channels.close();
+      await teamPlanner.close();
       await participants.close();
       for (const m of store.all("SELECT id FROM members WHERE leftAt IS NULL"))
         store.leave(m.id, "server stopped");
@@ -684,6 +897,8 @@ export async function startServer({
     server,
     store,
     participants,
+    channels,
+    channelSessions,
     url: origin,
     control,
     browserToken,

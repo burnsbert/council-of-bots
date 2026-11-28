@@ -64,7 +64,9 @@ lines.on("line", (line) => {
     engine === "cursor" ||
     engine === "grok" ||
     engine === "opencode" ||
-    engine === "opencode2"
+    engine === "opencode2" ||
+    engine === "copilot" ||
+    engine === "vibe"
   ) {
     if (m.method === "initialize")
       send({

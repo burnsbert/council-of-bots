@@ -41,6 +41,7 @@ async function fixture(t, options = {}) {
           "SELECT * FROM members WHERE roomId=? AND leftAt IS NULL",
           roomId,
         )) {
+          rounds.prepared(row);
           if (rounds.needsBid(row))
             rounds.bid(row, { roundId: state.bidRoundId, value: 5 });
         }
@@ -71,6 +72,41 @@ async function fixture(t, options = {}) {
   };
   return { root, app, call, room, connect, tick: (ms) => (now += ms) };
 }
+test("brand assets and design stylesheet are served without exposing other local files", async (t) => {
+  const { app } = await fixture(t);
+  for (const path of [
+    "/assets/brand/council-of-bots-square.png",
+    "/assets/brand/council-of-bots-titlebar.png",
+  ]) {
+    const response = await fetch(app.url + path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "image/png");
+    assert.deepEqual(
+      [...new Uint8Array(await response.arrayBuffer()).slice(0, 8)],
+      [137, 80, 78, 71, 13, 10, 26, 10],
+    );
+  }
+  const css = await fetch(app.url + "/design.css");
+  assert.equal(css.status, 200);
+  assert.equal(css.headers.get("content-type"), "text/css");
+  assert.match(await css.text(), /welcome-opening/);
+  for (const [path, type, content] of [
+    ["/channels.css", "text/css", "channel-layout"],
+    ["/channels.js", "text/javascript", "createChannelUI"],
+  ]) {
+    const response = await fetch(app.url + path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), type);
+    assert.ok((await response.text()).includes(content));
+  }
+  for (const path of [
+    "/assets/brand/missing.png",
+    "/assets/brand/README.md",
+    "/src/config.js",
+  ])
+    assert.equal((await fetch(app.url + path)).status, 404);
+});
+
 test("same-platform sessions have independent identities and only one concurrent speaker", async (t) => {
   const { call, room, connect } = await fixture(t);
   const alice = await connect("Alice"),
@@ -380,7 +416,10 @@ test("restart preserves messages, persona and artifacts, invalidates sessions, a
   });
   assert.equal(a.member.name, "Lucy");
   assert.match(a.persona.content, /pragmatic/);
-  assert.match(readFileSync(join(a.workspace, "PERSONA.md"), "utf8"), /pragmatic/);
+  assert.match(
+    readFileSync(join(a.workspace, "PERSONA.md"), "utf8"),
+    /pragmatic/,
+  );
   await call(`/rooms/${room}/human`, { text: "Remember this" });
   const lease = (
     await call(`/rooms/${room}/artifact/claim`, { path: "note.md" }, a.token)
@@ -805,10 +844,7 @@ test("stick release, lease renew/release, archived human block, wait validation,
 
 test("persona library API supports browsing, creating, editing, deleting, and restoring without altering repo templates", async (t) => {
   const { app, root } = await fixture(t);
-  const lucyTemplateBefore = readFileSync(
-    join(templatesDir, "lucy.md"),
-    "utf8",
-  );
+  const yuiTemplateBefore = readFileSync(join(templatesDir, "yui.md"), "utf8");
   const req = async (path, method = "GET", body, token = app.browserToken) => {
     const res = await fetch(app.url + "/api" + path, {
       method,
@@ -821,51 +857,56 @@ test("persona library API supports browsing, creating, editing, deleting, and re
     return { status: res.status, data: await res.json() };
   };
 
-  // Initial list seeds 24 defaults into the isolated personasDir.
+  // Initial list seeds 28 defaults into the isolated personasDir.
   const initial = await req("/personas");
   assert.equal(initial.status, 200);
-  assert.equal(initial.data.personas.length, 24);
+  assert.equal(initial.data.personas.length, 28);
   assert.equal(initial.data.missingDefaultsCount, 0);
 
   // Unauthenticated mutation is rejected.
   assert.equal(
-    (await req("/personas", "POST", { name: "Ada", body: "Architect" }, ""))
+    (await req("/personas", "POST", { name: "Quinn", body: "Architect" }, ""))
       .status,
     401,
   );
 
   // Create a new persona.
   const created = await req("/personas", "POST", {
-    name: "Ada",
+    name: "Quinn",
+    subtitle: "Systems Thinking",
     focus: "Systems & clarity",
-    body: "You are Ada, focused on crisp decomposition and verifiable designs.",
+    body: "You are Quinn, focused on crisp decomposition and verifiable designs.",
   });
   assert.equal(created.status, 201);
-  assert.equal(created.data.id, "ada.md");
-  assert.equal(created.data.name, "Ada");
+  assert.equal(created.data.id, "quinn.md");
+  assert.equal(created.data.name, "Quinn");
   assert.equal(created.data.focus, "Systems & clarity");
+  assert.equal(created.data.subtitle, "Systems Thinking");
   assert.equal(
-    readFileSync(join(root, "personas", "ada.md"), "utf8"),
+    readFileSync(join(root, "personas", "quinn.md"), "utf8"),
     created.data.content,
   );
 
   // Duplicate name is rejected with 409.
   assert.equal(
-    (await req("/personas", "POST", { name: "ada", body: "Duplicate" })).status,
+    (await req("/personas", "POST", { name: "quinn", body: "Duplicate" }))
+      .status,
     409,
   );
 
   // Edit a default persona in place without modifying persona-templates/.
-  const edited = await req("/personas/lucy.md", "PUT", {
-    name: "Lucy",
+  const edited = await req("/personas/yui.md", "PUT", {
+    name: "Yui",
+    subtitle: "Interaction Craft",
     focus: "Custom UX focus",
-    body: "Updated Lucy instructions.",
+    body: "Updated Yui instructions.",
   });
   assert.equal(edited.status, 200);
   assert.equal(edited.data.focus, "Custom UX focus");
+  assert.equal(edited.data.subtitle, "Interaction Craft");
   assert.equal(
-    readFileSync(join(templatesDir, "lucy.md"), "utf8"),
-    lucyTemplateBefore,
+    readFileSync(join(templatesDir, "yui.md"), "utf8"),
+    yuiTemplateBefore,
   );
 
   // Invalid / traversal / reserved persona IDs are rejected.
@@ -874,23 +915,23 @@ test("persona library API supports browsing, creating, editing, deleting, and re
   assert.equal((await req("/personas/missing.md", "DELETE")).status, 404);
 
   // Delete a custom persona and a default persona.
-  assert.equal((await req("/personas/ada.md", "DELETE")).status, 200);
-  assert.equal((await req("/personas/blake.md", "DELETE")).status, 200);
+  assert.equal((await req("/personas/quinn.md", "DELETE")).status, 200);
+  assert.equal((await req("/personas/archie.md", "DELETE")).status, 200);
   const afterDelete = await req("/personas");
-  assert.equal(afterDelete.data.personas.length, 23);
+  assert.equal(afterDelete.data.personas.length, 27);
   assert.equal(afterDelete.data.missingDefaultsCount, 1);
 
-  // Restore missing defaults brings back blake.md without overwriting edited lucy.md.
+  // Restore missing defaults brings back archie.md without overwriting edited yui.md.
   const restored = await req("/personas/restore", "POST", {});
   assert.equal(restored.status, 200);
-  assert.deepEqual(restored.data.restored, ["blake.md"]);
+  assert.deepEqual(restored.data.restored, ["archie.md"]);
   assert.equal(restored.data.missingDefaultsCount, 0);
   assert.equal(
-    restored.data.personas.find((s) => s.id === "lucy.md").focus,
+    restored.data.personas.find((s) => s.id === "yui.md").focus,
     "Custom UX focus",
   );
   assert.equal(
-    readFileSync(join(templatesDir, "lucy.md"), "utf8"),
-    lucyTemplateBefore,
+    readFileSync(join(templatesDir, "yui.md"), "utf8"),
+    yuiTemplateBefore,
   );
 });

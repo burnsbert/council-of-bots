@@ -4,617 +4,1773 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
-    <title>Council of Bots — your thinking room</title>
+    <title>Council of Bots</title>
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%238b7cf8'/%3E%3Ctext x='10' y='30' fill='white' font-size='32'%3EC%3C/text%3E%3C/svg%3E"
+      type="image/png"
+      href="/assets/brand/council-of-bots-square.png"
     />
     <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/design.css" />
+    <link rel="stylesheet" href="/channels.css" />
     <script src="/theme.js"></script>
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <aside class="rail">
-      <a href="#" class="brand" aria-label="Council of Bots home"
-        ><span class="brand-icon">c·</span>Council of Bots<span class="beta"
-          >LOCAL</span
-        ></a
-      >
-      <div class="workspace-label">
-        <span class="workspace-icon">W</span>
-        <div>Personal workspace<small>A place to think together</small></div>
-      </div>
-      <button id="new-room" class="primary new-button">
-        ＋ New conversation
-      </button>
-      <div class="rail-label">CONVERSATIONS <span id="room-total">0</span></div>
-      <nav id="room-list" aria-label="Conversations"></nav>
-      <div class="rail-bottom">
-        <button id="persona-library" class="rail-action">
-          <span>◇</span> Persona library
-          <span class="count" id="persona-total"></span></button
-        ><button id="theme" class="rail-action">
-          <span>◐</span><span id="theme-label">Dark appearance</span>
+    <aside class="rail" id="rail" aria-label="Workspace navigation">
+      <div class="rail-header">
+        <a href="#" class="brand" aria-label="Council of Bots home">
+          <span class="brand-mark">
+            <img
+              src="/assets/brand/council-of-bots-square.png"
+              alt=""
+              width="28"
+              height="28"
+            />
+          </span>
+          <span class="brand-text">
+            <strong>Council of Bots</strong>
+            <small
+              title="Running locally on your computer. Your conversations stay private."
+              ><span class="status-dot" aria-hidden="true"></span>Local
+              workspace</small
+            >
+          </span>
+        </a>
+        <button
+          type="button"
+          id="collapse-rail"
+          class="icon-btn rail-collapse-btn"
+          title="Collapse sidebar (Alt+\)"
+          aria-label="Collapse sidebar"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="2" y="2.5" width="12" height="11" rx="2" />
+            <path d="M6 2.5v11" />
+          </svg>
         </button>
-        <footer>
-          <span class="status-dot"></span>
-          <div>
-            Running on your computer<small>Your rooms stay here.</small>
+      </div>
+
+      <div class="rail-primary">
+        <button
+          id="new-room"
+          class="new-button"
+          type="button"
+          aria-keyshortcuts="Alt+N"
+        >
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="M8 3.25v9.5M3.25 8h9.5" />
+          </svg>
+          <span>New conversation</span>
+          <kbd id="new-room-kbd" class="btn-kbd" title="Shortcut: Alt+N"
+            >Alt+N</kbd
+          >
+        </button>
+        <button
+          id="new-channel"
+          class="new-button"
+          type="button"
+          aria-keyshortcuts="Alt+W"
+        >
+          <span aria-hidden="true">+</span><span>New work channel</span>
+          <kbd id="new-channel-kbd" class="btn-kbd" title="Shortcut: Alt+W"
+            >Alt+W</kbd
+          >
+        </button>
+      </div>
+
+      <div class="rail-search-wrap" id="room-filter-wrap">
+        <svg
+          class="input-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="7" cy="7" r="4.5" />
+          <path d="m10.5 10.5 3 3" />
+        </svg>
+        <input
+          id="room-search"
+          type="search"
+          placeholder="Search conversations &amp; channels…"
+          aria-label="Search conversations, channels and messages"
+          aria-controls="room-list channel-list"
+          maxlength="200"
+          title="Search titles, descriptions, and messages (Ctrl or Command + K)"
+          autocomplete="off"
+        />
+      </div>
+
+      <div class="rail-label">
+        <span>CONVERSATIONS</span>
+        <span class="pill-count" id="room-total">0</span>
+      </div>
+      <p id="room-search-status" class="sr-only" role="status"></p>
+      <nav id="room-list" aria-label="Conversations"></nav>
+      <div class="rail-label">
+        <span>WORK CHANNELS</span
+        ><span class="pill-count" id="channel-total">0</span>
+      </div>
+      <nav id="channel-list" aria-label="Work channels"></nav>
+
+      <div class="rail-bottom">
+        <button id="persona-library" class="rail-action" type="button">
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="6" cy="5.5" r="2.25" />
+            <path d="M2.25 12.75a3.75 3.75 0 0 1 7.5 0" />
+            <circle cx="11.25" cy="6.25" r="1.75" />
+            <path d="M10.75 12.75h3a2.75 2.75 0 0 0-2.5-2.7" />
+          </svg>
+          <span>Persona library</span>
+          <span class="count" id="persona-total"></span>
+        </button>
+
+        <div class="appearance-row">
+          <div class="theme-segmented" role="group" aria-label="Appearance">
+            <button
+              type="button"
+              class="theme-opt"
+              data-theme-value="dark"
+              title="Dark appearance"
+              aria-label="Dark appearance"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12.5 9.8A4.8 4.8 0 0 1 6.2 3.5a5 5 0 1 0 6.3 6.3Z" />
+              </svg>
+              <span>Dark</span>
+            </button>
+            <button
+              type="button"
+              class="theme-opt"
+              data-theme-value="light"
+              title="Light appearance"
+              aria-label="Light appearance"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="2.75" />
+                <path
+                  d="M8 2v1.3M8 12.7V14M2 8h1.3M12.7 8H14M3.75 3.75l.9.9M11.35 11.35l.9.9M12.25 3.75l-.9.9M4.65 11.35l-.9.9"
+                />
+              </svg>
+              <span>Light</span>
+            </button>
+            <button
+              type="button"
+              class="theme-opt"
+              data-theme-value="system"
+              title="Match system appearance"
+              aria-label="System appearance"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2" y="3" width="12" height="8" rx="1.5" />
+                <path d="M5.5 13.5h5M8 11v2.5" />
+              </svg>
+              <span>Auto</span>
+            </button>
           </div>
-        </footer>
+          <button id="theme" class="sr-only" type="button" tabindex="-1">
+            <span id="theme-label">Dark appearance</span>
+          </button>
+        </div>
       </div>
     </aside>
+
     <main id="main">
       <section id="welcome">
-        <header class="welcome-top">
-          <span>WORKSPACE / OVERVIEW</span
-          ><span class="local-badge"><i></i> Local workspace</span>
-        </header>
-        <div class="welcome-content">
-          <div class="hero-mark" aria-hidden="true">
-            <span>c</span><i></i><i></i><i></i>
-          </div>
-          <div class="eyebrow">DIFFERENT MINDS. SHARED MOMENTUM.</div>
-          <h1>Make room for<br /><em>better thinking.</em></h1>
-          <p>
-            Bring your best AI teammates to one table.<br />Explore an idea,
-            challenge a plan, and build something together.
-          </p>
-          <button id="welcome-create" class="primary">
-            Start a conversation <span>↗</span>
+        <div class="welcome-bar">
+          <button
+            type="button"
+            class="icon-btn expand-rail-btn"
+            data-expand-rail
+            title="Show sidebar (Alt+\)"
+            aria-label="Show sidebar"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <rect x="2" y="2.5" width="12" height="11" rx="2" />
+              <path d="M6 2.5v11" />
+            </svg>
           </button>
-          <div class="engine-strip">
-            <span><b class="codex-symbol">⌘</b> Codex</span
-            ><span><b class="claude-symbol">✳</b> Claude Code</span
-            ><span><b class="agy-symbol">△</b> Antigravity</span
-            ><span><b class="cursor-symbol">◫</b> Cursor CLI</span
-            ><span><b class="grok-symbol">✦</b> Grok Build</span
-            ><span><b class="opencode-symbol">◈</b> OpenCode v1 &amp; v2</span>
+          <span class="local-badge">
+            <i></i> Private &amp; local · runs on your installed CLIs
+          </span>
+        </div>
+
+        <div class="welcome-content">
+          <header class="welcome-opening welcome-copy">
+            <div class="eyebrow">YOUR LOCAL AGENT WORKSPACE</div>
+            <h1>What would you like to do?</h1>
+            <p class="welcome-intro">
+              Bring your AI tools together, from the first idea to the finished
+              project.
+            </p>
+          </header>
+          <div class="hub-choices" aria-label="Choose a workspace">
+            <section class="hub-choice" aria-labelledby="conversation-choice">
+              <div class="hub-symbol" aria-hidden="true">
+                <svg
+                  viewBox="0 0 32 32"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                >
+                  <path d="M5 6h22v16H15l-7 5v-5H5z" />
+                  <path d="M10 12h12M10 16h8" />
+                </svg>
+              </div>
+              <h2 id="conversation-choice">Conversations</h2>
+              <p class="hub-purpose">Brainstorm or plan</p>
+              <p>
+                Gather a council of agents to explore an idea, weigh the
+                options, and work toward a plan.
+              </p>
+              <ul>
+                <li>A new team with distinct personas and temperaments</li>
+                <li>
+                  Shared files, research, and structured discussion rounds
+                </li>
+                <li>A place to think through what comes next</li>
+              </ul>
+              <button id="welcome-create" class="primary cta-lg" type="button">
+                Create conversation <span aria-hidden="true">&rarr;</span>
+              </button>
+            </section>
+            <section class="hub-choice" aria-labelledby="work-choice">
+              <div class="hub-symbol" aria-hidden="true">
+                <svg
+                  viewBox="0 0 32 32"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                >
+                  <rect x="4" y="5" width="8" height="8" rx="1" />
+                  <rect x="20" y="19" width="8" height="8" rx="1" />
+                  <path d="M12 9h12v10M8 13v10h12" />
+                </svg>
+              </div>
+              <h2 id="work-choice">Work channel</h2>
+              <p class="hub-purpose">Coordinate work on a project</p>
+              <p>
+                Connect agent sessions already working on your project so
+                everyone knows who is doing what.
+              </p>
+              <ul>
+                <li>
+                  Existing agents, with no assigned persona or temperament
+                </li>
+                <li>
+                  Current responsibilities, broadcasts, and direct messages
+                </li>
+                <li>
+                  An optional orchestrator to help you coordinate the work
+                </li>
+              </ul>
+              <button data-new-channel class="primary cta-lg" type="button">
+                Create work channel <span aria-hidden="true">&rarr;</span>
+              </button>
+            </section>
           </div>
-          <div class="welcome-cards">
-            <article>
-              <div class="card-icon">◎</div>
-              <h3>Build your own team</h3>
-              <p>
-                Choose each model, thinking level, and perspective. Add multiple
-                sessions of any engine.
+
+          <section class="platforms" aria-labelledby="platforms-heading">
+            <div class="platforms-head">
+              <h2 id="platforms-heading">
+                Available on this computer
+                <span id="installed-tool-count"></span>
+              </h2>
+              <button
+                type="button"
+                id="refresh-tool-status"
+                class="tool-refresh"
+              >
+                Refresh
+              </button>
+            </div>
+            <div id="installed-tools" aria-live="polite">
+              <p class="aside-note">Checking installed tools…</p>
+            </div>
+            <div class="tools-footer">
+              <p id="tool-discovery-note">
+                Uses each CLI's local installation and account.
               </p>
-            </article>
-            <article>
-              <div class="card-icon">◇</div>
-              <h3>A little more personality</h3>
-              <p>
-                Give a teammate a persona. Bring your own, or explore a library
-                of technical and business minds.
-              </p>
-            </article>
-            <article>
-              <div class="card-icon">▤</div>
-              <h3>Keep the good work</h3>
-              <p>
-                A shared conversation, enduring context, and artifacts your
-                whole team can build on.
-              </p>
-            </article>
-          </div>
-          <p class="welcome-footnote">
-            One conversation. Many perspectives. You set the direction.
-          </p>
+              <details id="tool-directory">
+                <summary>
+                  All supported tools <span aria-hidden="true">ⓘ</span>
+                </summary>
+                <div class="tool-directory-panel">
+                  <p>Supported tools and their status on this computer</p>
+                  <ul id="supported-tools">
+                    <li>Codex</li>
+                    <li>Claude Code</li>
+                    <li>Antigravity</li>
+                    <li>Cursor CLI</li>
+                    <li>Grok Build</li>
+                    <li>OpenCode</li>
+                    <li>OpenCode v2</li>
+                    <li>GitHub Copilot CLI</li>
+                    <li>Mistral Vibe</li>
+                  </ul>
+                  <p class="aside-note">
+                    Gemini and other MCP clients can join externally; they are
+                    not detected or launched here.
+                  </p>
+                </div>
+              </details>
+            </div>
+          </section>
+          <footer class="workspace-controls">
+            <div>
+              <strong>Workspace settings</strong>
+              <p id="server-status" role="status">Checking server status?</p>
+            </div>
+            <div class="workspace-actions">
+              <button type="button" id="workspace-settings">Settings</button
+              ><button
+                type="button"
+                id="restart-server"
+                aria-describedby="server-status"
+                disabled
+              >
+                Restart server
+              </button>
+            </div>
+          </footer>
         </div>
       </section>
+
+      <section id="collaboration" hidden aria-label="Work channel"></section>
       <section id="room" hidden>
         <header class="room-header">
-          <div class="room-heading">
-            <div class="eyebrow">WORKSPACE <span>/</span> CONVERSATION</div>
-            <h1 id="room-title"></h1>
-            <p id="room-purpose"></p>
+          <div class="room-heading-group">
+            <button
+              type="button"
+              class="icon-btn expand-rail-btn"
+              data-expand-rail
+              title="Show sidebar (Alt+\)"
+              aria-label="Show sidebar"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                <path d="M6 2.5v11" />
+              </svg>
+            </button>
+            <div class="room-heading">
+              <div class="room-title-row">
+                <h1 id="room-title"></h1>
+                <span id="connection" class="status-pill">Connecting…</span>
+              </div>
+              <button
+                type="button"
+                id="purpose-toggle"
+                class="purpose-line"
+                title="Click to show full brief"
+              >
+                <span id="room-purpose"></span>
+              </button>
+            </div>
           </div>
+
           <div class="header-actions">
-            <button id="folder" title="Open this room's local folder">
-              ↗ <span>Open folder</span></button
-            ><button
+            <button
+              id="folder"
+              class="ghost-btn"
+              type="button"
+              title="Open this conversation's local folder"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5H6l1.5 1.75h5A1.5 1.5 0 0 1 14 6.25v5.25A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5V4.5Z"
+                />
+              </svg>
+              <span>Folder</span>
+            </button>
+            <button
               id="pause-room"
+              class="ghost-btn"
+              type="button"
               title="Pause all teammates and suspend the chat"
               disabled
             >
-              ⏸ Pause</button
-            ><button
+              Pause
+            </button>
+            <button
               id="shutdown-room"
-              class="danger"
+              class="ghost-btn danger"
+              type="button"
               title="Stop all teammates and end this chat"
             >
-              Shut down</button
-            ><button id="add-participant" class="primary">
-              ＋ Add teammate
+              Shut down
+            </button>
+            <button id="add-participant" class="primary" type="button">
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path d="M8 3.25v9.5M3.25 8h9.5" />
+              </svg>
+              <span>Add teammate</span>
+            </button>
+            <button
+              type="button"
+              id="toggle-inspector"
+              class="icon-btn inspector-toggle-btn active"
+              title="Toggle inspector panel (Alt+I)"
+              aria-label="Toggle inspector panel"
+              aria-pressed="true"
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                <path d="M10 2.5v11" />
+              </svg>
+              <span id="inspector-badge" class="toggle-badge">0/6</span>
             </button>
           </div>
         </header>
-        <div class="room-layout">
+
+        <div id="room-purpose-banner" class="purpose-banner" hidden>
+          <div class="purpose-banner-inner">
+            <span class="eyebrow">CONVERSATION BRIEF</span>
+            <p id="room-purpose-full"></p>
+          </div>
+        </div>
+
+        <div class="room-layout" id="room-layout">
           <div class="discussion">
-            <div class="conversation-bar">
-              <span id="connection">Connecting…</span><span id="stick"></span>
-            </div>
+            <section
+              id="round-overview"
+              class="round-overview"
+              aria-label="Conversation progress"
+              data-tone="waiting"
+            >
+              <div
+                class="round-overview-heading"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                <h2 id="round-headline">Not started</h2>
+                <span id="round-phase" class="round-phase">Ready</span>
+              </div>
+              <div class="round-overview-detail">
+                <span id="round-activity"
+                  >Add teammates or send a prompt to begin.</span
+                >
+                <span id="round-completed"></span>
+              </div>
+              <progress
+                id="round-progress"
+                max="5"
+                value="0"
+                aria-label="Completed discussion rounds"
+              ></progress>
+            </section>
             <div
               id="messages"
               role="log"
               aria-label="Conversation messages"
               aria-live="polite"
             ></div>
-            <button id="latest" hidden>New messages ↓</button>
-            <div id="round-bar" class="round-bar">
-              <div class="round-info">
-                <span class="round-indicator" aria-hidden="true"></span>
-                <span id="round-status"
-                  >Each round follows the agents' bids.</span
-                >
-              </div>
-              <div class="round-controls">
-                <div
-                  class="round-presets"
-                  role="group"
-                  aria-label="Round presets"
-                >
-                  <button type="button" class="round-preset" data-rounds="1">
-                    1</button
-                  ><button type="button" class="round-preset" data-rounds="5">
-                    5</button
-                  ><button type="button" class="round-preset" data-rounds="10">
-                    10</button
-                  ><button type="button" class="round-preset" data-rounds="20">
-                    20
+
+            <button id="latest" type="button" hidden>
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M8 3.5v9M4.5 9 8 12.5 11.5 9" />
+              </svg>
+              <span>New messages</span>
+            </button>
+
+            <div class="dock">
+              <div id="round-bar" class="round-bar">
+                <div class="round-info">
+                  <span class="round-indicator" aria-hidden="true"></span>
+                  <div class="round-text-stack">
+                    <span id="round-status"
+                      >Each round follows the agents' bids.</span
+                    >
+                    <span id="stick" class="stick-chip"></span>
+                  </div>
+                </div>
+                <div class="round-controls">
+                  <div
+                    class="round-presets"
+                    role="group"
+                    aria-label="Round presets"
+                  >
+                    <button type="button" class="round-preset" data-rounds="1">
+                      1
+                    </button>
+                    <button type="button" class="round-preset" data-rounds="5">
+                      5
+                    </button>
+                    <button type="button" class="round-preset" data-rounds="10">
+                      10
+                    </button>
+                    <button type="button" class="round-preset" data-rounds="20">
+                      20
+                    </button>
+                  </div>
+                  <label class="rounds-input" for="round-count">
+                    <input
+                      id="round-count"
+                      type="number"
+                      min="1"
+                      max="50"
+                      value="5"
+                      aria-label="Number of rounds to run"
+                    />
+                    <span>rd</span>
+                  </label>
+                  <button
+                    id="continue-round"
+                    type="button"
+                    class="continue-button"
+                  >
+                    Continue 5 rounds
                   </button>
                 </div>
-                <label class="rounds-input" for="round-count"
-                  ><input
-                    id="round-count"
-                    type="number"
-                    min="1"
-                    max="50"
-                    value="5"
-                    aria-label="Number of rounds to run"
-                  /><span>rounds</span></label
-                >
-                <button
-                  id="continue-round"
-                  type="button"
-                  class="continue-button"
-                >
-                  Continue 5 rounds ↻
-                </button>
+              </div>
+
+              <form id="composer">
+                <label for="message" class="sr-only">Your message</label>
+                <textarea
+                  id="message"
+                  placeholder="Give your team something to think about…"
+                  rows="1"
+                  maxlength="65536"
+                  required
+                ></textarea>
+                <div class="composer-bar">
+                  <small class="composer-hint">
+                    <span class="shortcut-hint"
+                      ><kbd>Enter</kbd> send · <kbd>Shift</kbd>+<kbd>Enter</kbd>
+                      newline</span
+                    >
+                  </small>
+                  <button class="primary send-btn" type="submit">
+                    <span>Send</span>
+                    <svg
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7" />
+                    </svg>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <aside class="room-side" id="room-side" aria-label="Conversation inspector">
+            <div
+              class="inspector-tabs"
+              role="tablist"
+              aria-label="Inspector sections"
+            >
+              <button
+                type="button"
+                class="inspector-tab active"
+                role="tab"
+                aria-selected="true"
+                data-tab="council"
+                id="tab-council"
+              >
+                <span>Council</span>
+                <span class="tab-badge" id="member-count">0/6</span>
+              </button>
+              <button
+                type="button"
+                class="inspector-tab"
+                role="tab"
+                aria-selected="false"
+                data-tab="files"
+                id="tab-files"
+              >
+                <span>Files</span>
+                <span class="tab-badge" id="artifact-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="inspector-tab"
+                role="tab"
+                aria-selected="false"
+                data-tab="connect"
+                id="tab-connect"
+              >
+                <span>Connect</span>
+              </button>
+            </div>
+
+            <div class="inspector-scroll">
+              <div
+                class="inspector-panel active"
+                data-panel="council"
+                role="tabpanel"
+                aria-labelledby="tab-council"
+              >
+                <section class="side-section">
+                  <div class="side-section-head">
+                    <h2>At the table</h2>
+                    <button
+                      id="add-participant-side"
+                      class="text-button"
+                      type="button"
+                    >
+                      + Add
+                    </button>
+                  </div>
+                  <div id="members"></div>
+                </section>
+
+                <section class="side-section">
+                  <div class="side-section-head">
+                    <h2>Turn order &amp; bids</h2>
+                    <details class="info-disclosure">
+                      <summary
+                        title="How bid scores work"
+                        aria-label="How bid scores work"
+                      >
+                        ?
+                      </summary>
+                      <p>
+                        <strong
+                          >Score = eagerness (1–10) + arrival bonus (+10 down to
+                          0).</strong
+                        >
+                        Highest score goes first; ties break randomly.
+                      </p>
+                    </details>
+                  </div>
+                  <div id="round-details" aria-live="polite"></div>
+                </section>
+              </div>
+
+              <div
+                class="inspector-panel"
+                data-panel="files"
+                role="tabpanel"
+                aria-labelledby="tab-files"
+                hidden
+              >
+                <section class="side-section">
+                  <div class="side-section-head">
+                    <h2>Shared artifacts</h2>
+                    <button
+                      id="open-folder-side"
+                      class="text-button"
+                      type="button"
+                    >
+                      Open folder ↗
+                    </button>
+                  </div>
+                  <div id="artifacts"></div>
+                </section>
+              </div>
+
+              <div
+                class="inspector-panel"
+                data-panel="connect"
+                role="tabpanel"
+                aria-labelledby="tab-connect"
+                hidden
+              >
+                <section class="side-section connect-card">
+                  <div class="eyebrow">EXTERNAL MCP SESSION</div>
+                  <p>
+                    Already running Claude Code, Codex, Gemini CLI, or Cursor in
+                    a terminal? Paste this prompt to invite it into this conversation:
+                  </p>
+                  <pre id="invite"></pre>
+                  <button
+                    id="copy-invite"
+                    class="secondary full-btn"
+                    type="button"
+                  >
+                    <svg
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.5"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="5" y="5" width="8" height="8" rx="1.5" />
+                      <path d="M3 10.5V4a1 1 0 0 1 1-1h6.5" />
+                    </svg>
+                    <span>Copy invitation</span>
+                  </button>
+                </section>
               </div>
             </div>
-            <form id="composer">
-              <label for="message">YOUR MESSAGE</label
-              ><textarea
-                id="message"
-                placeholder="Give your team something to think about…"
-                rows="3"
-                maxlength="65536"
-                required
-              ></textarea>
-              <div>
-                <small
-                  >You lead the conversation.<span class="shortcut-hint">
-                    <kbd>Enter</kbd> to send · <kbd>Shift</kbd> +
-                    <kbd>Enter</kbd> for new line.</span
-                  ></small
-                ><button class="primary" type="submit">Send message ↑</button>
-              </div>
-            </form>
-          </div>
-          <aside class="room-side">
-            <section>
-              <h2>At the table <span id="member-count"></span></h2>
-              <div id="members"></div>
-              <button id="add-participant-side" class="dashed-button">
-                ＋ Add a teammate
-              </button>
-            </section>
-            <section>
-              <h2>Bids and speaking order</h2>
-              <div id="round-details" aria-live="polite"></div>
-            </section>
-            <section>
-              <h2>Shared artifacts <span id="artifact-count"></span></h2>
-              <div id="artifacts"></div>
-            </section>
-            <section class="connect-card">
-              <div class="eyebrow">BRING AN EXISTING SESSION</div>
-              <p>Already working with an agent? Invite it into this room.</p>
-              <pre id="invite"></pre>
-              <button id="copy-invite">Copy invitation <span>↗</span></button>
-            </section>
           </aside>
         </div>
       </section>
     </main>
+
+    <!-- NEW CONVERSATION DIALOG -->
     <dialog
       id="create-dialog"
       class="create-dialog"
       aria-labelledby="create-title"
     >
-      <form id="create-form">
+      <form id="create-form" class="dialog-shell">
         <div class="dialog-header">
           <div>
-            <div class="eyebrow">A NEW CONVERSATION</div>
-            <h2 id="create-title">What are we thinking about?</h2>
+            <h2 id="create-title">New conversation</h2>
             <p class="dialog-intro">
-              Set the topic, choose a round budget, and assemble up to 6 agents
-              before you begin.
+              Set the brief and assemble up to 6 agents before starting.
             </p>
           </div>
           <button
             type="button"
             id="close-create"
-            class="icon-button"
+            class="icon-btn"
             aria-label="Close new conversation"
           >
-            ×
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="m4 4 8 8M12 4l-8 8" />
+            </svg>
           </button>
         </div>
-        <div class="create-columns">
-          <div class="create-details">
-            <label for="title">Conversation name</label
-            ><input
-              id="title"
-              placeholder="A second opinion on the launch plan"
-              maxlength="120"
-              required
-            /><label for="purpose">Purpose <span>optional</span></label
-            ><textarea
-              id="purpose"
-              placeholder="What would a useful outcome look like?"
-              rows="3"
-              maxlength="2000"
-            ></textarea>
-            <div class="budget-field">
-              <div class="field-heading">
-                <label for="create-rounds" class="field-label"
-                  >Round budget <span>default 5 · range 1–50</span></label
-                >
+
+        <div class="dialog-body">
+          <div class="create-columns">
+            <div class="create-details">
+              <div class="field-group">
+                <label for="title">Topic</label>
+                <input
+                  id="title"
+                  placeholder="e.g. Second opinion on our Q3 launch plan"
+                  maxlength="120"
+                  required
+                />
               </div>
-              <div class="budget-controls">
-                <div
-                  class="round-presets"
-                  role="group"
-                  aria-label="Round budget presets"
-                >
-                  <button type="button" class="budget-preset" data-rounds="1">
-                    1</button
-                  ><button type="button" class="budget-preset" data-rounds="3">
-                    3</button
-                  ><button
-                    type="button"
-                    class="budget-preset selected"
-                    data-rounds="5"
+
+              <div class="field-group">
+                <label for="purpose">Brief / goal <span>optional</span></label>
+                <textarea
+                  id="purpose"
+                  placeholder="Context, constraints, or what a useful outcome looks like…"
+                  rows="5"
+                  maxlength="2000"
+                ></textarea>
+              </div>
+
+              <div class="field-row-compact">
+                <div class="budget-field">
+                  <label for="create-rounds"
+                    >Round budget <span>1–50</span></label
                   >
-                    5</button
-                  ><button type="button" class="budget-preset" data-rounds="10">
-                    10</button
-                  ><button type="button" class="budget-preset" data-rounds="20">
-                    20
-                  </button>
+                  <div class="budget-controls">
+                    <div
+                      class="round-presets"
+                      role="group"
+                      aria-label="Round budget presets"
+                    >
+                      <button
+                        type="button"
+                        class="budget-preset"
+                        data-rounds="1"
+                      >
+                        1
+                      </button>
+                      <button
+                        type="button"
+                        class="budget-preset"
+                        data-rounds="3"
+                      >
+                        3
+                      </button>
+                      <button
+                        type="button"
+                        class="budget-preset selected"
+                        data-rounds="5"
+                      >
+                        5
+                      </button>
+                      <button
+                        type="button"
+                        class="budget-preset"
+                        data-rounds="10"
+                      >
+                        10
+                      </button>
+                      <button
+                        type="button"
+                        class="budget-preset"
+                        data-rounds="20"
+                      >
+                        20
+                      </button>
+                    </div>
+                    <label class="rounds-input" for="create-rounds">
+                      <input
+                        id="create-rounds"
+                        type="number"
+                        min="1"
+                        max="50"
+                        value="5"
+                        aria-label="Conversation round budget"
+                      />
+                      <span>rd</span>
+                    </label>
+                  </div>
                 </div>
-                <label class="rounds-input" for="create-rounds"
-                  ><input
-                    id="create-rounds"
+
+                <div class="prep-field">
+                  <label for="create-prep">Max prep <span>min</span></label>
+                  <input
+                    id="create-prep"
                     type="number"
                     min="1"
-                    max="50"
-                    value="5"
-                    aria-label="Conversation round budget"
-                  /><span>rounds</span></label
-                >
+                    max="30"
+                    step="1"
+                    value="3"
+                    required
+                  />
+                </div>
               </div>
-              <p class="field-note">
-                Runs up to this many rounds when you prompt the room. Still
-                settles early if all agents pass.
-              </p>
-            </div>
-            <div class="lineup-panel">
-              <div class="field-heading">
-                <span class="field-label">Starting lineup</span
-                ><span id="create-lineup-count" class="capacity-pill"
-                  >0 / 6 agents</span
+
+              <div class="field-group">
+                <label for="create-attachments"
+                  >Attachments
+                  <span>optional · up to 20 files, 10 MiB</span></label
                 >
+                <label
+                  class="dropzone"
+                  id="attachment-dropzone"
+                  for="create-attachments"
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 10.5V3.5M5 6.5 8 3.5l3 3" />
+                    <path d="M2.5 11v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V11" />
+                  </svg>
+                  <span>Drop files here or <strong>browse</strong></span>
+                </label>
+                <input
+                  id="create-attachments"
+                  class="hidden-file"
+                  type="file"
+                  multiple
+                  aria-describedby="attachment-help"
+                />
+                <span id="attachment-help" class="sr-only"
+                  >Up to 20 files, 10 MiB total.</span
+                >
+                <div id="create-attachment-list" aria-live="polite"></div>
               </div>
-              <div id="create-lineup"></div>
+
+              <div class="lineup-panel">
+                <div class="field-heading">
+                  <span class="field-label">Starting lineup</span>
+                  <span id="create-lineup-count" class="capacity-pill"
+                    >0 / 6 agents</span
+                  >
+                </div>
+                <div id="create-lineup"></div>
+              </div>
             </div>
-          </div>
-          <div class="create-builder">
-            <div class="field-heading">
-              <span id="create-platform-label" class="field-label"
-                >Add agents before starting</span
-              ><button
-                type="button"
-                id="create-refresh-engines"
-                class="text-button"
-              >
-                Refresh ↻
-              </button>
+
+            <div class="create-builder">
+              <div class="builder-mode-bar">
+                <div
+                  class="mode-segmented"
+                  role="group"
+                  aria-label="Team setup mode"
+                >
+                  <button
+                    type="button"
+                    class="mode-opt active"
+                    data-mode="manual"
+                  >
+                    Pick agents
+                  </button>
+                  <button type="button" class="mode-opt" data-mode="dynamic">
+                    Moderator-designed
+                  </button>
+                </div>
+                <select
+                  id="create-team-mode"
+                  class="sr-only"
+                  aria-label="Team setup"
+                  tabindex="-1"
+                >
+                  <option value="manual">Choose agents yourself</option>
+                  <option value="dynamic">
+                    Dynamic personas · moderator-designed team
+                  </option>
+                </select>
+              </div>
+
+              <section id="dynamic-team-panel" hidden>
+                <p class="field-note">
+                  A setup moderator proposes 3–5 tailored personas &amp; models
+                  from your brief for you to review before starting. It does not
+                  join the conversation.
+                </p>
+                <div class="field-group">
+                  <label for="moderator-engine">Moderator platform</label>
+                  <select id="moderator-engine"></select>
+                </div>
+                <div class="field-row-2">
+                  <div class="field-group">
+                    <label for="moderator-model">Model</label>
+                    <select id="moderator-model"></select>
+                  </div>
+                  <div class="field-group" id="moderator-effort-field">
+                    <label for="moderator-effort">Thinking</label>
+                    <select id="moderator-effort"></select>
+                  </div>
+                </div>
+                <div class="inline-actions">
+                  <button
+                    type="button"
+                    id="generate-team"
+                    class="primary full-btn"
+                  >
+                    Propose a team
+                  </button>
+                  <button
+                    type="button"
+                    id="cancel-team-plan"
+                    class="secondary"
+                    hidden
+                  >
+                    Cancel
+                  </button>
+                </div>
+                <p
+                  id="team-plan-status"
+                  class="field-note"
+                  role="status"
+                  aria-live="polite"
+                ></p>
+                <div id="team-proposal" hidden>
+                  <p id="team-plan-summary" class="proposal-summary"></p>
+                  <p id="team-plan-size" class="field-note"></p>
+                  <div id="team-plan-agents"></div>
+                  <button
+                    type="button"
+                    id="use-team-plan"
+                    class="primary full-btn"
+                  >
+                    Use proposed team
+                  </button>
+                  <p class="field-note">
+                    Replaces the starting lineup; you can edit any agent before
+                    starting.
+                  </p>
+                </div>
+              </section>
+
+              <div id="manual-builder-fields">
+                <div class="field-heading">
+                  <span id="create-platform-label" class="field-label"
+                    >Platform</span
+                  >
+                  <button
+                    type="button"
+                    id="create-refresh-engines"
+                    class="text-button"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                <div
+                  id="create-engine-options"
+                  class="engine-grid"
+                  role="group"
+                  aria-labelledby="create-platform-label"
+                ></div>
+                <p
+                  id="create-engine-note"
+                  class="field-note"
+                  role="status"
+                  hidden
+                >
+                  Discovering installed engines…
+                </p>
+
+                <div class="field-row-2">
+                  <div class="field-group">
+                    <label for="create-agent-model">Model</label>
+                    <select id="create-agent-model"></select>
+                  </div>
+                  <div class="field-group" id="create-effort-field">
+                    <label for="create-agent-effort">Thinking</label>
+                    <select id="create-agent-effort"></select>
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <div class="field-heading">
+                    <label for="create-agent-persona" class="field-label"
+                      >Persona <span>optional</span></label
+                    >
+                    <div class="inline-meta-actions">
+                      <label
+                        for="create-persona-file"
+                        class="text-button file-inline-btn"
+                        >Import .md</label
+                      >
+                      <input
+                        type="file"
+                        id="create-persona-file"
+                        class="hidden-file"
+                        accept=".md,text/markdown,text/plain"
+                      />
+                      <button
+                        type="button"
+                        id="create-clear-persona"
+                        class="text-button"
+                        hidden
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  <div class="combo-stack">
+                    <input
+                      id="create-agent-persona-search"
+                      type="search"
+                      aria-label="Search starting lineup personas"
+                      aria-controls="create-agent-persona"
+                      placeholder="Filter personas by name or focus…"
+                      autocomplete="off"
+                    />
+                    <select id="create-agent-persona">
+                      <option value="">No persona · a fresh perspective</option>
+                    </select>
+                  </div>
+                  <p
+                    id="create-agent-persona-search-status"
+                    class="field-note"
+                    role="status"
+                  ></p>
+                </div>
+
+                <div class="field-row-2">
+                  <div class="field-group">
+                    <label for="create-agent-temperament">Temperament</label>
+                    <select
+                      id="create-agent-temperament"
+                      aria-describedby="create-temperament-note"
+                    ></select>
+                  </div>
+                  <div class="field-group">
+                    <label for="create-agent-name"
+                      >First name
+                      <span id="create-name-note">optional</span></label
+                    >
+                    <input
+                      id="create-agent-name"
+                      maxlength="40"
+                      placeholder="Auto-pick"
+                      autocomplete="off"
+                    />
+                  </div>
+                </div>
+                <p id="create-temperament-note" class="field-note"></p>
+                <details class="subtle-details">
+                  <summary>View temperament instructions</summary>
+                  <p id="create-temperament-prompt"></p>
+                </details>
+
+                <p
+                  id="create-agent-error"
+                  class="form-error"
+                  role="alert"
+                  hidden
+                ></p>
+                <button
+                  type="button"
+                  id="create-add-agent"
+                  class="add-lineup-button"
+                  disabled
+                >
+                  + Add to lineup
+                </button>
+              </div>
             </div>
-            <div
-              id="create-engine-options"
-              class="engine-grid"
-              role="group"
-              aria-labelledby="create-platform-label"
-            ></div>
-            <p id="create-engine-note" class="field-note" role="status">
-              Discovering installed engines…
-            </p>
-            <label for="create-agent-model">Model</label
-            ><select id="create-agent-model"></select
-            ><label for="create-agent-effort">Thinking level</label
-            ><select id="create-agent-effort"></select>
-            <p id="create-effort-note" class="field-note"></p>
-            <label for="create-agent-persona"
-              >Persona <span>optional</span></label
-            ><select id="create-agent-persona">
-              <option value="">No persona · a fresh perspective</option>
-            </select>
-            <div class="import-row">
-              <label for="create-persona-file" class="file-label"
-                >↥ Choose a persona .md file</label
-              ><input
-                type="file"
-                id="create-persona-file"
-                class="hidden-file"
-                accept=".md,text/markdown,text/plain"
-              /><button
-                type="button"
-                id="create-clear-persona"
-                class="text-button"
-                hidden
-              >
-                Clear
-              </button>
-            </div>
-            <label for="create-agent-name"
-              >First name <span id="create-name-note">optional</span></label
-            ><input
-              id="create-agent-name"
-              maxlength="40"
-              placeholder="Choose a name, or let us pick"
-              autocomplete="off"
-            />
-            <p
-              id="create-agent-error"
-              class="form-error"
-              role="alert"
-              hidden
-            ></p>
-            <button
-              type="button"
-              id="create-add-agent"
-              class="add-lineup-button"
-              disabled
-            >
-              ＋ Add to lineup
-            </button>
           </div>
         </div>
+
         <div class="dialog-actions">
           <small
-            >Up to 6 agents per conversation (you do not count as an
-            agent).</small
-          ><button type="button" id="cancel-create">Cancel</button
-          ><button id="create-submit" class="primary" type="submit">
-            Create conversation ↗
+            >Up to 6 agents per conversation (you don't count toward the limit).</small
+          >
+          <button type="button" id="cancel-create" class="secondary">
+            Cancel
+          </button>
+          <button id="create-submit" class="primary" type="submit">
+            Create conversation
           </button>
         </div>
       </form>
     </dialog>
+
+    <!-- EDIT LINEUP AGENT DIALOG -->
+    <dialog id="lineup-editor" aria-labelledby="lineup-editor-title">
+      <form id="lineup-edit-form" class="dialog-shell">
+        <div class="dialog-header">
+          <div>
+            <h2 id="lineup-editor-title">Edit starting agent</h2>
+            <p class="dialog-intro">
+              Changes apply only to this conversation's lineup.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="close-lineup-edit"
+            class="icon-btn"
+            aria-label="Close"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="m4 4 8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
+        <div class="dialog-body">
+          <div class="field-row-2">
+            <div class="field-group">
+              <label for="lineup-name"
+                >First name <span>required with persona</span></label
+              >
+              <input id="lineup-name" maxlength="40" autocomplete="off" />
+            </div>
+            <div class="field-group">
+              <label for="lineup-subtitle"
+                >Subtitle <span>optional</span></label
+              >
+              <input id="lineup-subtitle" maxlength="60" />
+            </div>
+          </div>
+          <div class="field-row-2">
+            <div class="field-group">
+              <label for="lineup-focus">Focus <span>optional</span></label>
+              <input id="lineup-focus" maxlength="200" />
+            </div>
+            <div class="field-group">
+              <label for="lineup-temperament">Temperament</label>
+              <select
+                id="lineup-temperament"
+                aria-describedby="lineup-temperament-note"
+              ></select>
+            </div>
+          </div>
+          <p id="lineup-temperament-note" class="field-note"></p>
+          <div class="field-row-3">
+            <div class="field-group">
+              <label for="lineup-engine">Platform</label>
+              <select id="lineup-engine"></select>
+            </div>
+            <div class="field-group">
+              <label for="lineup-model">Model</label>
+              <select id="lineup-model"></select>
+            </div>
+            <div class="field-group" id="lineup-effort-field">
+              <label for="lineup-effort">Thinking</label>
+              <select id="lineup-effort"></select>
+            </div>
+          </div>
+          <div class="field-group">
+            <label for="lineup-instructions"
+              >Persona instructions <span>optional for generalist</span></label
+            >
+            <textarea
+              id="lineup-instructions"
+              rows="7"
+              maxlength="50000"
+            ></textarea>
+          </div>
+          <p id="lineup-edit-error" class="form-error" role="alert" hidden></p>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" id="cancel-lineup-edit" class="secondary">
+            Cancel
+          </button>
+          <button type="submit" class="primary">Save agent</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- ADD TEAMMATE DIALOG -->
     <dialog
       id="participant-dialog"
       class="participant-dialog"
       aria-labelledby="participant-title"
     >
-      <form id="participant-form">
+      <form id="participant-form" class="dialog-shell">
         <div class="dialog-header">
           <div>
-            <div class="eyebrow">A NEW PERSPECTIVE</div>
-            <h2 id="participant-title">Add a teammate</h2>
-            <p class="dialog-intro">
-              One independent session. A place at your table.
+            <div class="dialog-title-row">
+              <h2 id="participant-title">Add a teammate</h2>
               <span id="participant-capacity" class="capacity-pill"></span>
+            </div>
+            <p class="dialog-intro">
+              Launch an independent local agent session into this conversation.
             </p>
           </div>
           <button
             type="button"
             id="close-participant"
-            class="icon-button"
+            class="icon-btn"
             aria-label="Close add teammate"
           >
-            ×
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <path d="m4 4 8 8M12 4l-8 8" />
+            </svg>
           </button>
         </div>
-        <div class="participant-columns">
-          <div class="participant-fields">
-            <div class="field-heading">
-              <span id="platform-label" class="field-label">Platform</span
-              ><button type="button" id="refresh-engines" class="text-button">
-                Refresh ↻
-              </button>
+
+        <div class="dialog-body">
+          <div class="participant-columns">
+            <div class="participant-fields">
+              <div class="field-heading">
+                <span id="platform-label" class="field-label">Platform</span>
+                <button type="button" id="refresh-engines" class="text-button">
+                  Refresh
+                </button>
+              </div>
+              <div
+                id="engine-options"
+                class="engine-grid"
+                role="group"
+                aria-labelledby="platform-label"
+              ></div>
+              <p id="engine-note" class="field-note" role="status" hidden>
+                Discovering installed engines…
+              </p>
+
+              <div class="field-row-2">
+                <div class="field-group">
+                  <label for="agent-model">Model</label>
+                  <select id="agent-model" required></select>
+                </div>
+                <div class="field-group" id="agent-effort-field">
+                  <label for="agent-effort">Thinking</label>
+                  <select id="agent-effort"></select>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <div class="field-heading">
+                  <label for="agent-persona" class="field-label"
+                    >Persona <span>optional</span></label
+                  >
+                  <div class="inline-meta-actions">
+                    <label
+                      for="persona-file"
+                      class="text-button file-inline-btn"
+                      >Import .md</label
+                    >
+                    <input
+                      type="file"
+                      id="persona-file"
+                      class="hidden-file"
+                      accept=".md,text/markdown,text/plain"
+                    />
+                    <button
+                      type="button"
+                      id="clear-persona"
+                      class="text-button"
+                      hidden
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div class="combo-stack">
+                  <input
+                    id="agent-persona-search"
+                    type="search"
+                    aria-label="Search teammate personas"
+                    aria-controls="agent-persona"
+                    placeholder="Filter personas by name or focus…"
+                    autocomplete="off"
+                  />
+                  <select id="agent-persona">
+                    <option value="">No persona · a fresh perspective</option>
+                  </select>
+                </div>
+                <p
+                  id="agent-persona-search-status"
+                  class="field-note"
+                  role="status"
+                ></p>
+              </div>
+
+              <div class="field-row-2">
+                <div class="field-group">
+                  <label for="agent-temperament">Temperament</label>
+                  <select
+                    id="agent-temperament"
+                    aria-describedby="temperament-note"
+                  ></select>
+                </div>
+                <div class="field-group">
+                  <label for="agent-name"
+                    >First name <span id="name-note">optional</span></label
+                  >
+                  <input
+                    id="agent-name"
+                    maxlength="40"
+                    placeholder="Auto-pick"
+                    autocomplete="off"
+                  />
+                </div>
+              </div>
+              <p id="temperament-note" class="field-note"></p>
+              <details class="subtle-details">
+                <summary>View temperament instructions</summary>
+                <p id="temperament-prompt"></p>
+              </details>
             </div>
-            <div
-              id="engine-options"
-              class="engine-grid"
-              role="group"
-              aria-labelledby="platform-label"
-            ></div>
-            <p id="engine-note" class="field-note" role="status">
-              Discovering installed engines…
-            </p>
-            <label for="agent-model">Model</label
-            ><select id="agent-model" required></select
-            ><label for="agent-effort">Thinking level</label
-            ><select id="agent-effort"></select>
-            <p id="effort-note" class="field-note"></p>
-            <label for="agent-persona">Persona <span>optional</span></label
-            ><select id="agent-persona">
-              <option value="">No persona · a fresh perspective</option>
-            </select>
-            <div class="import-row">
-              <label for="persona-file" class="file-label"
-                >↥ Choose a persona .md file</label
-              ><input
-                type="file"
-                id="persona-file"
-                class="hidden-file"
-                accept=".md,text/markdown,text/plain"
-              /><button
-                type="button"
-                id="clear-persona"
-                class="text-button"
-                hidden
-              >
-                Clear
-              </button>
-            </div>
-            <label for="agent-name"
-              >First name <span id="name-note">optional</span></label
-            ><input
-              id="agent-name"
-              maxlength="40"
-              placeholder="Choose a name, or let us pick"
-              autocomplete="off"
-            />
+
+            <aside class="persona-preview">
+              <div class="preview-header-card">
+                <div id="preview-avatar" class="preview-avatar">?</div>
+                <div class="preview-identity">
+                  <h3 id="preview-name">A fresh perspective</h3>
+                  <p id="preview-focus">A thoughtful, practical generalist.</p>
+                </div>
+              </div>
+              <div class="preview-badges">
+                <span id="preview-runtime" class="meta-chip"
+                  >Select platform</span
+                >
+                <span
+                  id="preview-temperament-badge"
+                  class="meta-chip accent-chip"
+                  >Analytical</span
+                >
+              </div>
+              <div class="preview-divider"></div>
+              <div id="preview-content">
+                A persona gives your teammate a name, perspective, and working
+                style—from the built-in library or your own Markdown file.
+              </div>
+              <div class="preview-footer">
+                <span class="status-dot"></span> Independent session · shared
+                conversation
+              </div>
+            </aside>
           </div>
-          <aside class="persona-preview">
-            <div class="eyebrow">YOUR TEAMMATE</div>
-            <div id="preview-avatar" class="preview-avatar">?</div>
-            <h3 id="preview-name">A fresh perspective</h3>
-            <p id="preview-focus">A thoughtful, practical generalist.</p>
-            <div class="preview-divider"></div>
-            <div id="preview-content">
-              A persona gives your teammate a name, a perspective, and a way of
-              working. It can come from the library or your own Markdown file.
-            </div>
-            <div class="preview-footer">
-              <span class="status-dot"></span> Independent session · shared room
-            </div>
-          </aside>
+          <p id="participant-error" class="form-error" role="alert" hidden></p>
         </div>
-        <p id="participant-error" class="form-error" role="alert" hidden></p>
+
         <div class="dialog-actions">
-          <small>Uses your CLI sign-in. Up to 6 agents per conversation.</small
-          ><button type="button" id="cancel-participant">Cancel</button
-          ><button id="launch-another" type="button" disabled>
-            Add &amp; add another ＋</button
-          ><button
+          <small>Uses your local CLI sign-in. Up to 6 agents per conversation.</small>
+          <button type="button" id="cancel-participant" class="secondary">
+            Cancel
+          </button>
+          <button id="launch-another" type="button" class="secondary" disabled>
+            Add &amp; another
+          </button>
+          <button
             id="launch-participant"
             class="primary"
             type="submit"
             disabled
           >
-            Add teammate ↗
+            Add teammate
           </button>
         </div>
       </form>
     </dialog>
+
+    <!-- PERSONA LIBRARY DIALOG -->
     <dialog
       id="library-dialog"
       class="library-dialog"
       aria-labelledby="library-title"
     >
-      <div class="dialog-header">
-        <div>
-          <div class="eyebrow">PERSONALITIES WITH PERSPECTIVE</div>
-          <h2 id="library-title">The persona library</h2>
-          <p class="dialog-intro">
-            Browse, edit, add, or delete personas in your local personas
-            directory. Repo templates stay untouched for clean updates.
-          </p>
-        </div>
-        <button
-          type="button"
-          id="close-library"
-          class="icon-button"
-          aria-label="Close persona library"
-        >
-          ×
-        </button>
-      </div>
-      <div id="library-browse">
-        <div class="library-toolbar">
-          <input
-            id="persona-search"
-            type="search"
-            placeholder="Find a name, focus, or perspective…"
-            aria-label="Search personas"
-          /><button type="button" id="restore-personas" hidden>
-            Restore defaults</button
-          ><button type="button" id="new-persona" class="primary">
-            ＋ New persona
-          </button>
-        </div>
-        <div id="library-grid"></div>
-      </div>
-      <form id="library-editor" hidden>
-        <div class="editor-bar">
-          <button type="button" id="back-to-library" class="text-button">
-            ← Back to library
-          </button>
-          <div class="editor-bar-right">
-            <label
-              for="persona-import-file"
-              id="persona-import-label"
-              class="file-label"
-              >↥ Import .md</label
-            ><input
-              type="file"
-              id="persona-import-file"
-              class="hidden-file"
-              accept=".md,text/markdown,text/plain"
-            /><label class="raw-toggle" for="persona-edit-raw-toggle"
-              ><input type="checkbox" id="persona-edit-raw-toggle" />
-              <span>Raw Markdown</span></label
+      <div class="dialog-shell">
+        <div class="dialog-header">
+          <div>
+            <div class="dialog-title-row">
+              <h2 id="library-title">Persona library</h2>
+              <span id="persona-search-count" class="capacity-pill"></span>
+            </div>
+            <p class="dialog-intro">
+              Reusable perspectives stored locally in your personas folder.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="close-library"
+            class="icon-btn"
+            aria-label="Close persona library"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              aria-hidden="true"
             >
+              <path d="m4 4 8 8M12 4l-8 8" />
+            </svg>
+          </button>
+        </div>
+
+        <div id="library-browse" class="library-browse-shell">
+          <div class="library-toolbar-wrap">
+            <div class="library-toolbar">
+              <div class="search-field-wrap">
+                <svg
+                  class="input-icon"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="7" cy="7" r="4.5" />
+                  <path d="m10.5 10.5 3 3" />
+                </svg>
+                <input
+                  id="persona-search"
+                  type="search"
+                  placeholder="Search by name, specialty, or working style…"
+                  aria-label="Search personas"
+                />
+              </div>
+              <button
+                type="button"
+                id="restore-personas"
+                class="secondary"
+                hidden
+              >
+                Restore defaults
+              </button>
+              <button type="button" id="new-persona" class="primary">
+                + New persona
+              </button>
+            </div>
+            <div
+              id="library-temperament-filters"
+              class="filter-pills"
+              role="group"
+              aria-label="Filter by temperament"
+            ></div>
+          </div>
+          <div class="dialog-body library-scroll">
+            <div id="library-grid"></div>
           </div>
         </div>
-        <h3 id="persona-editor-heading">Create a new persona</h3>
-        <div id="persona-structured-fields">
-          <label for="persona-edit-name">First name</label
-          ><input
-            id="persona-edit-name"
-            maxlength="40"
-            placeholder="Ada"
-            autocomplete="off"
-          /><label for="persona-edit-focus"
-            >Area of focus <span>optional</span></label
-          ><input
-            id="persona-edit-focus"
-            maxlength="200"
-            placeholder="Systems architecture and clear tradeoffs"
-            autocomplete="off"
-          /><label for="persona-edit-body">Persona instructions</label
-          ><textarea
-            id="persona-edit-body"
-            rows="10"
-            maxlength="60000"
-            placeholder="Describe this teammate's perspective, strengths, decision habits, and collaboration style…"
-          ></textarea>
+
+        <form id="library-editor" class="library-editor-shell" hidden>
+          <div class="dialog-body">
+            <div class="editor-bar">
+              <button type="button" id="back-to-library" class="text-button">
+                ← Back to library
+              </button>
+              <div class="editor-bar-right">
+                <label
+                  for="persona-import-file"
+                  id="persona-import-label"
+                  class="text-button file-inline-btn"
+                  >Import .md</label
+                >
+                <input
+                  type="file"
+                  id="persona-import-file"
+                  class="hidden-file"
+                  accept=".md,text/markdown,text/plain"
+                />
+                <label class="raw-toggle" for="persona-edit-raw-toggle">
+                  <input type="checkbox" id="persona-edit-raw-toggle" />
+                  <span>Raw Markdown</span>
+                </label>
+              </div>
+            </div>
+
+            <h3 id="persona-editor-heading">Create a new persona</h3>
+
+            <div id="persona-structured-fields">
+              <div class="field-row-2">
+                <div class="field-group">
+                  <label for="persona-edit-name">First name</label>
+                  <input
+                    id="persona-edit-name"
+                    maxlength="40"
+                    placeholder="Ada"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="field-group">
+                  <label for="persona-edit-subtitle"
+                    >Subtitle <span>optional</span></label
+                  >
+                  <input
+                    id="persona-edit-subtitle"
+                    maxlength="60"
+                    placeholder="e.g. Visual Direction"
+                    autocomplete="off"
+                  />
+                </div>
+              </div>
+              <div class="field-row-2">
+                <div class="field-group">
+                  <label for="persona-edit-focus"
+                    >Area of focus <span>optional</span></label
+                  >
+                  <input
+                    id="persona-edit-focus"
+                    maxlength="200"
+                    placeholder="Systems architecture and clear tradeoffs"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="field-group">
+                  <label for="persona-edit-temperament"
+                    >Default temperament</label
+                  >
+                  <select id="persona-edit-temperament"></select>
+                </div>
+              </div>
+              <p id="persona-edit-temperament-note" class="field-note"></p>
+              <div class="field-group">
+                <label for="persona-edit-body">Persona instructions</label>
+                <textarea
+                  id="persona-edit-body"
+                  rows="9"
+                  maxlength="60000"
+                  placeholder="Describe this teammate's perspective, strengths, decision habits, and collaboration style…"
+                ></textarea>
+              </div>
+            </div>
+
+            <div id="persona-raw-field" hidden>
+              <div class="field-group">
+                <label for="persona-edit-raw">Markdown content</label>
+                <textarea
+                  id="persona-edit-raw"
+                  rows="13"
+                  maxlength="65536"
+                  spellcheck="false"
+                ></textarea>
+              </div>
+            </div>
+
+            <p
+              id="persona-edit-error"
+              class="form-error"
+              role="alert"
+              hidden
+            ></p>
+          </div>
+
+          <div class="dialog-actions">
+            <small id="persona-edit-hint"
+              >Saved in your local personas folder (ignored by git).</small
+            >
+            <button type="button" id="cancel-persona-edit" class="secondary">
+              Cancel
+            </button>
+            <button id="save-persona" class="primary" type="submit">
+              Save persona
+            </button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog
+      id="delete-room-dialog"
+      aria-labelledby="delete-room-heading"
+      aria-describedby="delete-room-description"
+    >
+      <div class="dialog-shell">
+        <div class="dialog-header">
+          <div>
+            <h2 id="delete-room-heading">Delete conversation?</h2>
+            <p class="dialog-intro">
+              This action permanently removes local history and workspaces.
+            </p>
+          </div>
         </div>
-        <div id="persona-raw-field" hidden>
-          <label for="persona-edit-raw">Markdown content</label
-          ><textarea
-            id="persona-edit-raw"
-            rows="14"
-            maxlength="65536"
-            spellcheck="false"
-          ></textarea>
+        <div class="dialog-body">
+          <p id="delete-room-name"></p>
+          <p id="delete-room-description">
+            This permanently removes its messages, shared files, attachments,
+            and local agent workspaces. This cannot be undone.
+          </p>
+          <p id="delete-room-error" class="form-error" role="alert" hidden></p>
         </div>
-        <p id="persona-edit-error" class="form-error" role="alert" hidden></p>
         <div class="dialog-actions">
-          <small id="persona-edit-hint"
-            >Saved in your local personas folder (ignored by git).</small
-          ><button type="button" id="cancel-persona-edit">Cancel</button
-          ><button id="save-persona" class="primary" type="submit">
-            Save persona
+          <button
+            type="button"
+            id="cancel-delete-room"
+            class="secondary"
+            autofocus
+          >
+            Keep conversation
           </button>
+          <button type="button" id="confirm-delete-room" class="danger-solid">
+            Delete conversation
+          </button>
+        </div>
+      </div>
+    </dialog>
+    <div id="toast" role="status" aria-live="polite" hidden></div>
+    <dialog
+      id="workspace-settings-dialog"
+      class="channel-dialog"
+      aria-labelledby="workspace-settings-title"
+    >
+      <form id="workspace-settings-form">
+        <h2 id="workspace-settings-title">Workspace settings</h2>
+        <label for="orchestrator-guidance">Orchestrator guidance</label>
+        <p id="orchestrator-guidance-help" class="channel-help">
+          Override the default coordination brief. Leave blank to use the
+          default. Applies to newly launched or assigned orchestrators; existing
+          sessions keep their current instructions. Work-channel agents have no
+          assigned persona or temperament.
+        </p>
+        <textarea
+          id="orchestrator-guidance"
+          rows="8"
+          maxlength="16000"
+          aria-describedby="orchestrator-guidance-help"
+          placeholder="Leave blank to use the default guidance"
+        ></textarea>
+        <details>
+          <summary>Default orchestrator guidance</summary>
+          <p id="orchestrator-default" class="channel-help"></p>
+        </details>
+        <p id="workspace-settings-error" role="alert" hidden></p>
+        <div class="channel-dialog-actions">
+          <button id="workspace-settings-cancel" type="button">Cancel</button
+          ><button class="primary" type="submit">Save settings</button>
         </div>
       </form>
     </dialog>
-    <div id="toast" role="status" hidden></div>
   </body>
 </html>

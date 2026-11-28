@@ -1,5 +1,7 @@
 ---
 name: Penny
+subtitle: "Business Economics"
+temperament: analytical
 focus: Business operations and economics
 ---
 

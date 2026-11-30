@@ -1,0 +1,87 @@
+name: Installer assumption checks
+# Phase 0 of the installer redesign: records facts about real runners that the
+# design depends on. Every probe reports instead of failing.
+on:
+  workflow_dispatch:
+  push:
+    branches: [installer-private-node]
+    paths:
+      - ".github/assumptions/**"
+      - ".github/workflows/assumptions.yml"
+permissions:
+  contents: read
+jobs:
+  probes:
+    name: probes (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: S13 setup-node can still provide Node 20
+        id: node20
+        continue-on-error: true
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: S13 record Node 20
+        shell: bash
+        run: echo "NODE20_VERSION=$(node -v 2>&1)" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Probes
+        run: node .github/assumptions/run.mjs
+        env:
+          NODE20_OUTCOME: ${{ steps.node20.outcome }}
+          RUNNER_LABEL: ${{ matrix.os }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: assumptions-${{ matrix.os }}
+          path: ${{ runner.temp }}/assumptions-*.json
+
+  containers:
+    name: containers (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: S8 and S17 container probes
+        run: sh .github/assumptions/containers.sh 2>&1 | tee "$RUNNER_TEMP/containers-${{ matrix.os }}.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: containers-${{ matrix.os }}
+          path: ${{ runner.temp }}/containers-*.txt
+
+  wsl1:
+    name: wsl1 (optional)
+    runs-on: windows-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: Vampire/setup-wsl@v7
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 1
+          additional-packages: curl xz-utils ca-certificates
+      - name: S18 WSL1 facts and official Node 24 smoke test
+        shell: wsl-bash {0}
+        run: |
+          uname -a
+          echo "osrelease=$(cat /proc/sys/kernel/osrelease)"
+          cd /tmp
+          base=https://nodejs.org/dist/latest-v24.x
+          f=$(curl -fsSL "$base/SHASUMS256.txt" | grep 'linux-x64.tar.xz' | awk '{print $2}')
+          curl -fsSL -o n.tar.xz "$base/$f" && tar -xJf n.tar.xz --no-same-owner
+          echo "extract-exit=$?"
+          ./node-*/bin/node -e "require('node:sqlite');console.log('smoke', process.version)"
+          echo "smoke-exit=$?"

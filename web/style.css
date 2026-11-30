@@ -360,19 +360,6 @@ kbd {
   user-select: none;
 }
 
-body.rail-collapsed .rail {
-  width: 0;
-  overflow: hidden;
-  border-right-width: 0;
-}
-
-.expand-rail-btn {
-  display: none;
-}
-
-body.rail-collapsed .expand-rail-btn {
-  display: inline-flex;
-}
 
 .rail-header {
   display: flex;
@@ -3031,11 +3018,6 @@ dialog h2 {
     border-right: 0;
     border-bottom: 1px solid var(--line);
     max-height: 33dvh;
-  }
-  body.rail-collapsed .rail {
-    width: 100%;
-    max-height: 0;
-    border-bottom-width: 0;
   }
   .rail-bottom {
     flex-direction: row;

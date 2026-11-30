@@ -118,5 +118,4 @@ HTTP participant creation and external join accept `temperament`; MCP `join` acc
 
 The library migration compares normalized content hashes of previous defaults. Only unchanged originals are updated or retired. Customized personas are retained, intentionally deleted defaults remain deleted, and newly introduced defaults are seeded. Restore adds only current missing defaults. Active and historical persona snapshots are not rewritten.
 
-
 Select **No temperament** in a conversation room's agent setup or lineup editor to omit the extra temperament instructions, including when a persona has a default temperament. Any selected persona still applies. The API and MCP value is `none`. This explicit selection survives session history and server restarts; it creates no `TEMPERAMENT.md` and adds no session-temperament prompt. Leaving the selection at **Default** continues to use the persona's default (or Analytical when no persona is selected).

@@ -1,6 +1,10 @@
 import { createChannelUI } from "./channels.js";
 import { roundProgress } from "./round-progress.js";
+import { createReadReceipts } from "./read-receipts.js";
+const readReceipts = createReadReceipts();
 const $ = (id) => document.getElementById(id);
+const escapeRegExp = (text) =>
+  String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const node = (tag, text, cls) => {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -39,7 +43,7 @@ function safeHref(rawUrl) {
 
 function appendInlineMarkdown(parent, text) {
   const tokenRe =
-    /(`[^`\n]+`|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|\*[^*\n]+?\*|_[^_\n]+?_|\[[^\]\n]+\]\(([^)\s]+)\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+    /(`[^`\n]+`|\*\*[^*\n]+?\*\*|(?<![\p{L}\p{N}_])__(?!\s)[^_\n]+?(?<!\s)__(?![\p{L}\p{N}_])|~~[^~\n]+?~~|\*[^*\n]+?\*|(?<![\p{L}\p{N}_])_(?!\s)[^_\n]+?(?<!\s)_(?![\p{L}\p{N}_])|\[[^\]\n]+\]\(([^)\s]+)\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/gu;
   let last = 0;
   let match;
   while ((match = tokenRe.exec(text)) !== null) {
@@ -379,15 +383,8 @@ function safely(fn) {
 }
 
 // =========================================================
-// LAYOUT PERSISTENCE (SIDEBAR, INSPECTOR, TABS)
+// LAYOUT PERSISTENCE (INSPECTOR, TABS)
 // =========================================================
-function setRailCollapsed(collapsed) {
-  document.body.classList.toggle("rail-collapsed", collapsed);
-  try {
-    localStorage.setItem("council-rail-collapsed", collapsed ? "1" : "0");
-  } catch {}
-}
-
 function setInspectorCollapsed(collapsed) {
   $("room-layout").classList.toggle("inspector-collapsed", collapsed);
   const btn = $("toggle-inspector");
@@ -401,15 +398,11 @@ function setInspectorCollapsed(collapsed) {
 }
 
 try {
-  if (localStorage.getItem("council-rail-collapsed") === "1")
-    setRailCollapsed(true);
+  localStorage.removeItem("council-rail-collapsed");
   if (localStorage.getItem("council-inspector-collapsed") === "1")
     setInspectorCollapsed(true);
 } catch {}
 
-$("collapse-rail").onclick = () => setRailCollapsed(true);
-for (const btn of document.querySelectorAll("[data-expand-rail]"))
-  btn.onclick = () => setRailCollapsed(false);
 $("toggle-inspector").onclick = () =>
   setInspectorCollapsed(
     !$("room-layout").classList.contains("inspector-collapsed"),
@@ -571,7 +564,7 @@ document.addEventListener("keydown", (e) => {
     !document.querySelector("dialog[open]")
   ) {
     e.preventDefault();
-    setRailCollapsed(false);
+
     $("room-search").focus();
     $("room-search").select();
   }
@@ -728,7 +721,9 @@ function renderState() {
 
     const effortInModel =
       managed?.effort &&
-      new RegExp(`[-_(\\s]${managed.effort}\\)?$`, "i").test(m.model);
+      new RegExp(`[-_(\\s]${escapeRegExp(managed.effort)}\\)?$`, "i").test(
+        m.model,
+      );
     const runtimeLine = `${m.engine} · ${m.model}${
       managed?.effort && !effortInModel
         ? ` · ${formatEffortLabel(managed.effort)}`
@@ -1148,6 +1143,7 @@ function insertOrdered(box, el, id) {
 }
 
 function addEvent(e, forceScroll = false) {
+  readReceipts.apply(e);
   if (events.has(e.id)) return;
   events.set(e.id, e);
   const box = $("messages");
@@ -1209,6 +1205,7 @@ function addEvent(e, forceScroll = false) {
     const body = node("div", undefined, "message-body");
     body.append(renderMarkdown(e.payload.text));
     content.append(meta, body);
+    if (human) content.append(readReceipts.badge(e.id));
     if (e.payload.kind === "summary") {
       const followup = node("div", undefined, "summary-followup");
       followup.append(
@@ -1252,7 +1249,11 @@ function addEvent(e, forceScroll = false) {
       "system-event",
     );
   } else if (e.type === "member.joined") {
-    el = node("div", `${e.payload.name} joined the conversation`, "system-event");
+    el = node(
+      "div",
+      `${e.payload.name} joined the conversation`,
+      "system-event",
+    );
   } else if (e.type === "member.left") {
     el = node(
       "div",
@@ -1426,6 +1427,7 @@ async function select() {
   roomId = id;
   state = null;
   events = new Map();
+  readReceipts.clear();
   historyCursor = 0;
   syncPromise = null;
   resync = false;
@@ -1657,7 +1659,7 @@ function displayModelSummary(modelLabel, effort) {
   const cleanLabel = String(modelLabel || "");
   if (!effort) return cleanLabel;
   const stripped = cleanLabel.replace(
-    new RegExp(`\\s*\\(${effort}\\)\\s*$`, "i"),
+    new RegExp(`\\s*\\(${escapeRegExp(effort)}\\)\\s*$`, "i"),
     "",
   );
   return `${stripped || cleanLabel} · ${formatEffortLabel(effort)}`;
@@ -2954,8 +2956,8 @@ function openPersonaEditor(persona = null) {
     : "Create a new persona";
   $("save-persona").textContent = persona ? "Save changes" : "Create persona";
   $("persona-edit-hint").textContent = persona
-    ? `Editing ${persona.id} in your local personas folder.`
-    : "Saved as a new .md file in your local personas folder (ignored by git).";
+    ? `Editing ${persona.id} in your Council of Bots personas folder.`
+    : "Saved as a new .md file in your Council of Bots personas folder.";
   $("persona-edit-name").value = persona ? persona.name : "";
   $("persona-edit-focus").value = persona?.focus || "";
   $("persona-edit-subtitle").value = persona?.subtitle || "";
@@ -3642,11 +3644,6 @@ document.addEventListener("keydown", (ev) => {
       safely(() => createDialog())();
       return;
     }
-    if (ev.key === "\\") {
-      ev.preventDefault();
-      setRailCollapsed(!document.body.classList.contains("rail-collapsed"));
-      return;
-    }
     if (key === "w") {
       ev.preventDefault();
       $("new-channel").click();
@@ -3664,7 +3661,7 @@ document.addEventListener("keydown", (ev) => {
     ev.preventDefault();
     if (roomId && !$("message").disabled) $("message").focus();
     else {
-      setRailCollapsed(false);
+
       $("room-search").focus();
     }
   }
@@ -3725,7 +3722,7 @@ $("restart-server").onclick = async () => {
   restartingServer = true;
   $("restart-server").disabled = true;
   $("server-status").textContent =
-    "Restarting server. This page will reconnect automatically?";
+    "Restarting server. This page will reconnect automatically…";
   try {
     const old = await api("/restart", {});
     for (let attempt = 0; attempt < 30; attempt++) {
@@ -3754,36 +3751,74 @@ $("restart-server").onclick = async () => {
     toast(error.message);
   }
 };
+let channelNameDraft = {}, channelNameDefaults = {}, channelNamePlatforms = [];
+function renderChannelNameFields() {
+  const platform = $("channel-names-platform").value;
+  const names = channelNameDraft[platform];
+  $("channel-names-legend").textContent = `${channelNamePlatforms.find((p) => p.id === platform)?.label || platform} slots`;
+  const grid = $("channel-names-grid");
+  grid.replaceChildren();
+  names.forEach((name, slot) => {
+    const letter = String.fromCharCode(65 + slot);
+    const label = document.createElement("label");
+    label.htmlFor = `channel-slot-${letter}`;
+    label.textContent = `Slot ${letter}`;
+    const input = document.createElement("input");
+    input.id = label.htmlFor;
+    input.value = name;
+    input.required = true;
+    input.maxLength = 40;
+    input.autocomplete = "off";
+    input.oninput = () => { channelNameDraft[platform][slot] = input.value.trim(); };
+    label.append(input);
+    grid.append(label);
+  });
+}
+$("channel-names-platform").onchange = renderChannelNameFields;
+$("channel-names-reset-platform").onclick = () => {
+  const platform = $("channel-names-platform").value;
+  channelNameDraft[platform] = [...channelNameDefaults[platform]];
+  renderChannelNameFields();
+};
+$("channel-names-reset-all").onclick = () => {
+  channelNameDraft = structuredClone(channelNameDefaults);
+  renderChannelNameFields();
+};
 $("workspace-settings").onclick = safely(async () => {
   const settings = await api("/settings");
+  $("human-name").value = settings.humanName || "Human";
+  channelNameDraft = structuredClone(settings.channelNames);
+  channelNameDefaults = settings.defaultChannelNames;
+  channelNamePlatforms = settings.namePlatforms;
+  $("channel-names-platform").replaceChildren(...channelNamePlatforms.map((p) => new Option(p.label, p.id)));
+  renderChannelNameFields();
   $("orchestrator-guidance").value = settings.orchestratorGuidance;
   $("orchestrator-default").textContent = settings.defaultOrchestratorGuidance;
   $("workspace-settings-error").hidden = true;
   $("workspace-settings-dialog").showModal();
+  $("workspace-settings-dialog").querySelector(".workspace-settings-body").scrollTop = 0;
 });
 $("workspace-settings-cancel").onclick = () =>
   $("workspace-settings-dialog").close();
 $("workspace-settings-form").onsubmit = async (event) => {
   event.preventDefault();
-  const button = event.submitter;
-  button.disabled = true;
+  const button =
+    event.submitter ||
+    $("workspace-settings-form").querySelector('button[type="submit"]');
+  if (button) button.disabled = true;
   try {
     await api(
       "/settings",
-      { orchestratorGuidance: $("orchestrator-guidance").value },
+      { humanName: $("human-name").value, orchestratorGuidance: $("orchestrator-guidance").value, channelNames: channelNameDraft },
       true,
       "PUT",
     );
     $("workspace-settings-dialog").close();
-    toast(
-      $("orchestrator-guidance").value.trim()
-        ? "Orchestrator guidance saved for new sessions"
-        : "Default orchestrator guidance restored",
-    );
+    toast("Workspace settings saved");
   } catch (error) {
     $("workspace-settings-error").textContent = error.message;
     $("workspace-settings-error").hidden = false;
   } finally {
-    button.disabled = false;
+    if (button) button.disabled = false;
   }
 };

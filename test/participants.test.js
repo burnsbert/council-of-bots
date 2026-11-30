@@ -23,6 +23,11 @@ import { JsonProcess } from "../src/process.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
+// All fake OpenCode subprocesses must write only inside this test home.
+const providerHome = mkdtempSync(join(tmpdir(), "council-provider-test-"));
+process.env.COUNCIL_HOME = providerHome;
+test.after(() => rmSync(providerHome, { recursive: true, force: true }));
+
 const eventually = async (predicate) => {
   const deadline = Date.now() + 5000;
   while (!predicate()) {
@@ -474,7 +479,9 @@ test("native adapters parse fragmented streams and retain independent conversati
     });
     sessions.push(s);
     await s.start();
-    assert.equal(await s.turn("first"), `Native ${engine} final reply`);
+    let accepted = 0;
+    assert.equal(await s.turn("first", { onAccepted: () => accepted++ }), `Native ${engine} final reply`);
+    assert.equal(accepted, 1, `${engine} confirms prompt acceptance exactly once`);
     const id = s.sessionId;
     assert.equal(await s.turn("second"), `Native ${engine} final reply`);
     assert.equal(s.sessionId, id);
@@ -1095,6 +1102,7 @@ let selectedModel = "grok-4.7";
 let selectedEffort = "high";
 let scopedDecision = null;
 let grokToolDecision = null;
+let channelToolDecisions = [];
 let shellDecision = null;
 let spoofedDecision = null;
 let unknownCouncilDecision = null;
@@ -1213,6 +1221,12 @@ rl.on("line", (line) => {
         ],
       },
     });
+    for (const [index, name] of ["channel_tasks", "channel_task_create", "channel_task_update", "channel_acknowledge", "channel_decisions", "channel_decision_create", "channel_decision_update"].entries()) {
+      send({ jsonrpc: "2.0", id: 710 + index, method: "session/request_permission", params: {
+        sessionId: "acp-1", toolCall: { title: "council_session/" + name },
+        options: [{ optionId: "allow-channel", kind: "allow_once" }, { optionId: "deny-channel", kind: "reject_once" }],
+      } });
+    }
     send({
       jsonrpc: "2.0",
       id: 705,
@@ -1235,6 +1249,8 @@ rl.on("line", (line) => {
     spoofedDecision = m.result.outcome.optionId;
   } else if (m.id === 704) {
     unknownCouncilDecision = m.result.outcome.optionId;
+  } else if (m.id >= 710 && m.id <= 716) {
+    channelToolDecisions[m.id - 710] = m.result.outcome.optionId;
   } else if (m.id === 705) {
     grokToolDecision = m.result.outcome.optionId;
     const p = global.__pendingPrompt;
@@ -1263,6 +1279,7 @@ rl.on("line", (line) => {
               selectedEffort,
               scopedDecision,
               grokToolDecision,
+              channelToolDecisions,
               shellDecision,
               spoofedDecision,
               unknownCouncilDecision,
@@ -1341,6 +1358,7 @@ rl.on("line", (line) => {
   assert.equal(r1.selectedEffort, "xhigh");
   assert.equal(r1.scopedDecision, "allow-1");
   assert.equal(r1.grokToolDecision, "allow-5");
+  assert.deepEqual(r1.channelToolDecisions, Array(7).fill("allow-channel"));
   assert.equal(r1.shellDecision, "deny-2");
   assert.equal(r1.spoofedDecision, "deny-3");
   assert.equal(r1.unknownCouncilDecision, "deny-4");
@@ -1445,7 +1463,8 @@ process.exit(1);`,
   const info = await new EngineCatalog().discover("opencode");
   assert.equal(info.installed, true);
   assert.ok(!/\x1b\[/.test(info.error));
-  assert.match(info.error, /OpenCode v2/);
+  assert.match(info.error, /database schema error/);
+  assert.doesNotMatch(info.error, /upgraded for OpenCode v2/);
   assert.match(info.error, /no such column: project_id/);
 });
 

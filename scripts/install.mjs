@@ -82,9 +82,7 @@ if (!skipInstall) {
   console.log("\n1/3 Skipping dependency install (--no-install).");
 }
 
-console.log(
-  "\n2/3 Seeding local personas directory from persona-templates/...",
-);
+console.log("\n2/3 Seeding user personas directory from persona-templates/...");
 const seeded = seedPersonas();
 if (seeded.copied.length) {
   console.log(
@@ -103,7 +101,7 @@ if (seeded.retired.length) {
 }
 if (!seeded.copied.length && !seeded.updated.length && !seeded.retired.length) {
   console.log(
-    `Local personas directory is already initialized at ${seeded.dir} (existing edits preserved).`,
+    `User personas directory is already initialized at ${seeded.dir} (existing edits preserved).`,
   );
 }
 

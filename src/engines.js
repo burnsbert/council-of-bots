@@ -9,6 +9,8 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { join, delimiter, dirname, isAbsolute } from "node:path";
 import { JsonProcess, capture, stripAnsi } from "./process.js";
+import { packageVersion } from "./version.js";
+import { engineEnvironment } from "./engine-environment.js";
 
 export const engineNames = {
   codex: "Codex",
@@ -313,7 +315,7 @@ export async function initializeCodex(p) {
     clientInfo: {
       name: "council-of-bots",
       title: "Council of Bots",
-      version: "0.2.0",
+      version: packageVersion,
     },
     capabilities: { experimentalApi: true },
   });
@@ -349,7 +351,7 @@ export async function initializeAcp(p) {
     clientInfo: {
       name: "council-of-bots",
       title: "Council of Bots",
-      version: "0.2.0",
+      version: packageVersion,
     },
   });
 }
@@ -557,6 +559,7 @@ export class EngineCatalog {
         source: executable.source,
         executable,
       });
+      const env = engineEnvironment(id);
       if (id === "antigravity") {
         base.models = parseAntigravityModels(
           await capture(executable.command, [...executable.args, "models"]),
@@ -566,7 +569,7 @@ export class EngineCatalog {
           await capture(
             executable.command,
             [...executable.args, "--version"],
-            {},
+            { env },
             15000,
             true,
           ).catch(() => "")
@@ -575,7 +578,7 @@ export class EngineCatalog {
           const status = await capture(
             executable.command,
             [...executable.args, "status"],
-            {},
+            { env },
             15000,
             true,
           ).catch(() => "");
@@ -590,7 +593,7 @@ export class EngineCatalog {
           const authList = await capture(
             executable.command,
             [...executable.args, "auth", "list"],
-            {},
+            { env },
             10000,
             true,
           ).catch(() => "");
@@ -600,7 +603,7 @@ export class EngineCatalog {
         p = new JsonProcess(
           executable.command,
           [...executable.args, ...acpLaunchArgs(id)],
-          { jsonrpc: true },
+          { jsonrpc: true, env },
         );
         try {
           await initializeAcp(p);
@@ -690,7 +693,7 @@ export class EngineCatalog {
           const raw = await capture(
             executable.command,
             fallbackArgs,
-            {},
+            { env },
             20000,
             true,
           ).catch(() => "");
@@ -781,15 +784,9 @@ export class EngineCatalog {
         .trim();
       const sqliteDetail = msg.match(/no such (?:column|table):[^.\n]*/i)?.[0];
       if (id === "opencode" && sqliteDetail) {
-        let hasV2 = false;
-        try {
-          hasV2 = !!findEngine("opencode2");
-        } catch {}
         return {
           ...base,
-          error: hasV2
-            ? `OpenCode v1 cannot read its local database because it was upgraded for OpenCode v2 (${sqliteDetail.trim()}). Use OpenCode v2 instead.`
-            : `OpenCode v1 local database error (${sqliteDetail.trim()}). Update OpenCode or use OpenCode v2.`,
+          error: `OpenCode v1 database schema error (${sqliteDetail.trim()}). Council uses its own opencode-v1.db; inspect that database and the installed CLI version.`,
         };
       }
       return { ...base, error: msg.slice(0, 1200) };

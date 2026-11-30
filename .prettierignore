@@ -1,0 +1,8 @@
+node_modules/
+package-lock.json
+test-results/
+.playwright-mcp/
+personas/
+souls/
+*.tgz
+tech-design-converso.html

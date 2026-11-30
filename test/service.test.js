@@ -429,9 +429,16 @@ test("restart preserves messages, persona and artifacts, invalidates sessions, a
     { path: "note.md", token: lease.token, version: 0, content: "persistent" },
     a.token,
   );
-  await assert.rejects(startServer({ root, port: 0 }), /already owns/);
+  await assert.rejects(
+    startServer({ root, port: 0, personasDir: join(root, "personas") }),
+    /already owns/,
+  );
   await app.close();
-  const again = await startServer({ root, port: 0 });
+  const again = await startServer({
+    root,
+    port: 0,
+    personasDir: join(root, "personas"),
+  });
   t.after(() => again.close());
   assert.equal(
     again.store.history(room).events.filter((e) => e.type === "message").length,
@@ -731,7 +738,12 @@ test("artifact tombstone/directory replacements survive restart and dangling sym
   );
   // Restart must rematerialize cleanly without throwing on tombstones or replaced paths.
   await app.close();
-  const restarted = await startServer({ root, port: 0, open: async () => {} });
+  const restarted = await startServer({
+    root,
+    port: 0,
+    personasDir: join(root, "personas"),
+    open: async () => {},
+  });
   t.after(() => restarted.close());
   assert.equal(
     readFileSync(

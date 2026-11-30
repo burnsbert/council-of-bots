@@ -202,6 +202,7 @@ test("managed and external members share HTTP bid ordering, passes and end-of-ro
   const app = await startServer({
     root,
     port: 0,
+    personasDir: join(root, "personas"),
     participantOptions: {
       catalog: {
         resolve: async () => ({
@@ -372,6 +373,7 @@ test("passing with a held stick preserves event order, snapshot retains speaker 
   const app = await startServer({
     root,
     port: 0,
+    personasDir: join(root, "personas"),
     participantOptions: {
       catalog: {
         resolve: async () => ({
@@ -439,6 +441,7 @@ test("rooms default to 5-round budget, allow lower/higher budgets, migrate v3 DB
   const app = await startServer({
     root,
     port: 0,
+    personasDir: join(root, "personas"),
     participantOptions: {
       catalog: {
         resolve: async () => ({

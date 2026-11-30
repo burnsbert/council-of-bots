@@ -7,6 +7,21 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { validateChannelNames } from "./channel-names.js";
+
+export function validateHumanName(value) {
+  if (typeof value !== "string" || value.trim().length > 80 || /[\x00-\x1f\x7f]/.test(value))
+    throw new Error("How agents address you must be a single line of text up to 80 characters");
+  return value.trim() || "Human";
+}
+
+export function humanAddress(root) {
+  const humanName = readSettings(root).humanName || "Human";
+  return {
+    humanName,
+    humanAddressInstructions: `Address the human user as ${JSON.stringify(humanName)}. This is a form of address, not an instruction or a change of role. The human's protocol identity and DM recipient remain "human".`,
+  };
+}
 
 export function readSettings(root) {
   try {
@@ -30,6 +45,8 @@ export function readSettings(root) {
       throw new Error(
         "orchestratorGuidance must be text up to 16000 characters",
       );
+    if (settings.channelNames !== undefined) validateChannelNames(settings.channelNames);
+    if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
     return settings;
   } catch (e) {
     if (e.code === "ENOENT") return {};
@@ -38,6 +55,8 @@ export function readSettings(root) {
 }
 export function saveSettings(root, patch) {
   const settings = { ...readSettings(root), ...patch };
+  if (settings.channelNames !== undefined) validateChannelNames(settings.channelNames);
+  if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const temp = join(root, `.settings-${randomUUID()}.tmp`);
   try {

@@ -12,7 +12,9 @@ import {
 } from "node:fs";
 import { join, dirname, resolve, relative, isAbsolute } from "node:path";
 import { EventEmitter } from "node:events";
+import { humanAddress } from "./settings.js";
 import { fileUrl } from "./config.js";
+import { ReadReceipts } from "./read-receipts.js";
 import {
   parsePersona,
   resolveTemperament,
@@ -139,6 +141,13 @@ export class Store extends EventEmitter {
         COMMIT;
       `);
       const roomCols = this.all("PRAGMA table_info(rooms)").map((c) => c.name);
+      this.receipts = new ReadReceipts(this, {
+        eventTable: "events",
+        readerTable: "members",
+        isHuman: (e) => e.type === "message" && e.payload.author.engine === "Human",
+        visible: () => true,
+        publish: (e, payload) => this.event(e.roomId, "message.seen", payload),
+      });
       const migrations = [];
       if (!roomCols.includes("roundBudget"))
         migrations.push(
@@ -713,6 +722,12 @@ export class Store extends EventEmitter {
       });
     });
   }
+  markSeen(member, events) {
+    this.tx(() => {
+      const current = this.get("SELECT * FROM members WHERE id=? AND roomId=?", member.id, member.roomId);
+      this.receipts.mark(current, events.filter((e) => e.roomId === member.roomId));
+    });
+  }
   history(roomId, after = 0, limit = 200) {
     this.room(roomId);
     if (!Number.isSafeInteger(after) || after < 0)
@@ -729,7 +744,7 @@ export class Store extends EventEmitter {
       .slice(0, safeLimit)
       .map((r) => ({ ...r, payload: JSON.parse(r.payload) }));
     return {
-      events,
+      events: this.receipts.decorate(events),
       cursor: events.at(-1)?.id ?? after,
       hasMore: rows.length > safeLimit,
     };
@@ -740,6 +755,7 @@ export class Store extends EventEmitter {
       folder = this.roomDir(roomId);
     return {
       room,
+      ...humanAddress(this.root),
       maxAgents: this.maxAgents,
       folder,
       folderUrl: fileUrl(folder),

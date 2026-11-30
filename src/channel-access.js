@@ -1,0 +1,95 @@
+import { execFile } from "node:child_process";
+import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
+import { join, resolve, isAbsolute } from "node:path";
+import { randomUUID, createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { loopbackUrl } from "./notification-adapters.js";
+
+const cli = fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url));
+const uuid = /^[a-f0-9-]{36}$/i;
+function protect(value, decrypt = false) {
+  if (process.platform !== "win32") return Promise.resolve(value);
+  const code = `Add-Type -AssemblyName System.Security; $v=[Console]::In.ReadToEnd(); ` + (decrypt
+    ? `[Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($v),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))`
+    : `[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($v),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))`);
+  return new Promise((resolve, reject) => {
+    const child = execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", code], { windowsHide: true, timeout: 10000, maxBuffer: 32768 }, (error, stdout) => {
+      if (error) reject(new Error("Could not access the OS-protected session credential")); else resolve(stdout.trim());
+    });
+    child.stdin.on("error", () => {}); child.stdin.end(value);
+  });
+}
+export class ChannelAccess {
+  constructor(root) { this.root = join(root, "session-access"); this.saved = new Map(); this.pending = new Map(); this.removed = new Set(); }
+  file(agentId) {
+    if (!uuid.test(agentId)) throw new Error("Invalid membership ID");
+    return join(this.root, agentId + ".json");
+  }
+  info(agentId) { return { accessFile: this.file(agentId), command: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} channel-request` }; }
+  async remember(agent, token, channelUrl) {
+    if (this.removed.has(agent.id)) throw new Error("This membership has been deleted");
+    const signature = createHash("sha256").update(JSON.stringify([token, channelUrl, agent.engine, agent.sessionName])).digest("hex");
+    const prior = this.saved.get(agent.id);
+    if (prior?.signature === signature) return prior.promise;
+    const promise = (async () => {
+      // A token rotation or identity correction may overlap another save.
+      // Serialize replacements of this member's file, especially on Windows.
+      await prior?.promise.catch(() => {});
+      await mkdir(this.root, { recursive: true, mode: 0o700 });
+      const data = { channelUrl, agentId: agent.id, engine: agent.engine, sessionId: agent.sessionName, protection: process.platform === "win32" ? "dpapi-current-user" : "owner-only-file", credential: await protect(token) };
+      const file = this.file(agent.id), temporary = file + "." + randomUUID() + ".tmp";
+      try {
+        await writeFile(temporary, JSON.stringify(data), { encoding: "utf8", mode: 0o600, flag: "wx" });
+        await rename(temporary, file);
+      } finally { await rm(temporary, { force: true }); }
+      return this.info(agent.id);
+    })();
+    this.saved.set(agent.id, { signature, promise });
+    const pending = this.pending.get(agent.id) || new Set();
+    pending.add(promise); this.pending.set(agent.id, pending);
+    try { return await promise; } catch (error) { if (this.saved.get(agent.id)?.promise === promise) this.saved.delete(agent.id); throw error; }
+    finally { pending.delete(promise); if (!pending.size) this.pending.delete(agent.id); }
+  }
+  async forget(agentIds) {
+    for (const id of agentIds) this.removed.add(id);
+    await Promise.allSettled(agentIds.flatMap((id) => [...(this.pending.get(id) || [])]));
+    const results = await Promise.allSettled(agentIds.map(async (id) => {
+      this.saved.delete(id);
+      await rm(this.file(id), { force: true });
+    }));
+    return results.some((result) => result.status === "rejected");
+  }
+}
+export function accessInstructions(info) {
+  return `Session access survives scratch-kernel resets. Use ${info.command} with JSON on stdin ${JSON.stringify({ accessFile: info.accessFile, path: "/history?after=0" })}; replace 0 with your last consumed cursor if known and paginate while hasMore. It authenticates locally without printing your token. For other channel operations use the same accessFile plus path, method GET or POST, and body for POST. Do not rejoin after losing scratch variables. The file is specific to this membership, outside the project; never post its contents. If access is revoked or the file is missing, ask the human to restore session access.`;
+}
+export async function readChannelAccess(input) {
+  if (typeof input.accessFile !== "string" || !isAbsolute(input.accessFile)) throw new Error("Supply the absolute session accessFile from your invitation or alert");
+  const data = JSON.parse(await readFile(resolve(input.accessFile), "utf8"));
+  const base = loopbackUrl(data.channelUrl);
+  if (!/^\/api\/channels\/[a-f0-9-]{36}$/.test(base.pathname) || !uuid.test(data.agentId)) throw new Error("Invalid session access record");
+  const token = data.protection === "dpapi-current-user" ? await protect(data.credential, true) : process.platform !== "win32" && data.protection === "owner-only-file" ? data.credential : null;
+  if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid protected session credential");
+  return { ...data, token };
+}
+export async function channelRequest(input) {
+  const data = await readChannelAccess(input), token = data.token;
+  if (input.action === "notifications") {
+    const { startNotificationHelper } = await import("./notification-client.js");
+    return startNotificationHelper({ channelUrl: data.channelUrl, token, engine: data.engine, sessionId: data.sessionId, cursor: input.cursor ?? 0 });
+  }
+  const path = input.path ?? "/history?after=0", method = input.method ?? "GET";
+  if (typeof path !== "string" || !/^(?:\/(?:history|identity|status|leave|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[a-f0-9-]{36})?|decisions(?:\/[a-f0-9-]{36})?|notifications(?:\/(?:register|report|confirm))?))?(?:\?[^#\s]*)?$/.test(path) || !["GET", "POST"].includes(method)) throw new Error("Use a supported path within this work channel");
+  const response = await fetch(data.channelUrl + path, {
+    method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    ...(method === "POST" ? { body: JSON.stringify(input.body ?? {}) } : {}), redirect: "error", signal: AbortSignal.timeout(30000),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `Channel request failed (${response.status})`);
+  return result;
+}
+export async function channelRequestCli() {
+  let text = "";
+  for await (const chunk of process.stdin) { text += chunk; if (text.length > 100000) throw new Error("Channel request too large"); }
+  console.log(JSON.stringify(await channelRequest(JSON.parse(text))));
+}

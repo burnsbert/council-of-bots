@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { start, live } from "../bin/council-of-bots.js";
 import { request } from "./config.js";
 import { loadPersona, examplePersonas, temperaments } from "./persona.js";
+import { packageVersion } from "./version.js";
 
 export async function runMcp({ channels = false } = {}) {
   let daemon = await start(),
@@ -26,7 +27,7 @@ export async function runMcp({ channels = false } = {}) {
     memberships.delete(id);
   };
   const server = new McpServer(
-    { name: "council-of-bots", version: "0.2.0" },
+    { name: "council-of-bots", version: packageVersion },
     {
       capabilities: {
         logging: {},
@@ -181,7 +182,7 @@ export async function runMcp({ channels = false } = {}) {
       request(
         `/api/rooms/${a.roomId}/history?after=${a.after}`,
         undefined,
-        undefined,
+        memberships.get(a.roomId)?.token,
         daemon.url,
       ),
   );
@@ -370,7 +371,7 @@ export async function runMcp({ channels = false } = {}) {
               history: await request(
                 `/api/rooms/${vars.roomId}/history`,
                 undefined,
-                undefined,
+                memberships.get(vars.roomId)?.token,
                 daemon.url,
               ),
             }),
@@ -466,7 +467,7 @@ export async function runMcp({ channels = false } = {}) {
     while (!closing && !m.abort.signal.aborted) {
       try {
         const response = await fetch(
-          `${daemon.url}/api/rooms/${id}/wait?after=${m.watchCursor}&timeout=25000`,
+          `${daemon.url}/api/rooms/${id}/wait?after=${m.watchCursor}&timeout=25000&observe=1`,
           {
             headers: { Authorization: `Bearer ${m.token}` },
             signal: m.abort.signal,

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { packageVersion } from "./version.js";
 
 // This bridge has only a member credential; it cannot create rooms or join as others.
 const bindingPath = process.env.COUNCIL_BINDING || process.env.CONVERSO_BINDING;
@@ -9,7 +10,10 @@ if (!bindingPath) {
   throw new Error("COUNCIL_BINDING environment variable is required");
 }
 const binding = JSON.parse(readFileSync(bindingPath, "utf8"));
-const server = new McpServer({ name: "council-session", version: "0.2.0" });
+const server = new McpServer({
+  name: "council-session",
+  version: packageVersion,
+});
 async function api(action, body) {
   const response = await fetch(
     `${binding.url}/api/rooms/${binding.roomId}${action ? `/${action}` : ""}`,

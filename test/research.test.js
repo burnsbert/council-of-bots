@@ -19,9 +19,11 @@ test("managed prep and research timeouts stop inference, fence late output, and 
   const root = mkdtempSync(join(tmpdir(), "council-timeout-"));
   const sessions = [];
   let finishPrep, finishResearch;
+  const timeouts = [];
   const app = await startServer({
     root,
     port: 0,
+    personasDir: join(root, "personas"),
     participantOptions: {
       catalog: {
         resolve: async () => ({
@@ -35,7 +37,12 @@ test("managed prep and research timeouts stop inference, fence late output, and 
           stop: async () => {
             session.stopped = true;
           },
-          turn: async (text) => {
+          turn: async (text, options) => {
+            if (
+              text.startsWith("ROUND ZERO") ||
+              text.startsWith("RESEARCH ROUND")
+            )
+              timeouts.push(options?.timeoutMs);
             if (text.startsWith("ROUND ZERO"))
               return new Promise((r) => {
                 finishPrep = r;
@@ -57,8 +64,11 @@ test("managed prep and research timeouts stop inference, fence late output, and 
     await app.close();
     rmSync(root, { recursive: true, force: true });
   });
-  const roomId = app.store.create({ title: "Timeouts", roundBudget: 1 }).room
-    .id;
+  const roomId = app.store.create({
+    title: "Timeouts",
+    roundBudget: 1,
+    maxPrepMinutes: 30,
+  }).room.id;
   const p = await app.participants.add(roomId, {
     name: "Lucy",
     engine: "codex",
@@ -72,6 +82,8 @@ test("managed prep and research timeouts stop inference, fence late output, and 
   assert.ok(sessions[0].stopped);
   app.store.human(roomId, "Research now");
   await until(() => finishResearch);
+  assert.equal(timeouts.length, 2);
+  assert.ok(timeouts.every((ms) => ms > 29 * 60000 && ms <= 30 * 60000 + 1000));
   app.participants.discussion.cancelWork(
     p.id,
     "Research time limit reached",
@@ -280,6 +292,7 @@ test("managed agents prepare concurrently and research documents reach other age
   const app = await startServer({
     root,
     port: 0,
+    personasDir: join(root, "personas"),
     participantOptions: {
       catalog: {
         resolve: async () => ({
@@ -417,6 +430,7 @@ test("startResearch validates roundId, whitespace purpose falls back cleanly, an
   const app = await startServer({
     root,
     port: 0,
+    personasDir: join(root, "personas"),
     participantOptions: {
       catalog: {
         resolve: async () => ({

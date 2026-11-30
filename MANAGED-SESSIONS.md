@@ -1,5 +1,7 @@
 # Managed sessions: implementation decisions
 
+> Historical design notes. The README describes the current release; implementation details and earlier acceptance notes below may be outdated.
+
 November 26, 2026. Extends the original Converso design with UI-launched sessions, themes, and a larger persona library.
 
 ## Runtime and identity

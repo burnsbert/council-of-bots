@@ -11,7 +11,8 @@ import { startServer } from "../src/server.js";
 
 test("two real stdio MCP connections of one engine converse, receive alerts, publish, and leave on EOF", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "converso-mcp-"));
-  const app = await startServer({ root, port: 0 });
+  const personasDir = join(root, "personas");
+  const app = await startServer({ root, port: 0, personasDir });
   const transports = [];
   t.after(async () => {
     for (const transport of transports) await transport.close();
@@ -26,7 +27,11 @@ test("two real stdio MCP connections of one engine converse, receive alerts, pub
         fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url)),
         "mcp",
       ],
-      env: { ...process.env, COUNCIL_HOME: root },
+      env: {
+        ...process.env,
+        COUNCIL_HOME: root,
+        COUNCIL_PERSONAS_DIR: personasDir,
+      },
       stderr: "pipe",
     });
     let stderr = "";
@@ -203,6 +208,15 @@ test("two real stdio MCP connections of one engine converse, receive alerts, pub
     engine: "Codex",
     model: "same-model",
   });
+  const humanMessage = app.store.human(roomId, "Receipt verification");
+  const alertDeadline = Date.now() + 3000;
+  while (!alerts.some(n => n.params.data.event.id === humanMessage.id) && Date.now() < alertDeadline)
+    await new Promise(r => setTimeout(r, 20));
+  assert.ok(alerts.some(n => n.params.data.event.id === humanMessage.id));
+  assert.deepEqual(app.store.history(roomId).events.find(e => e.id === humanMessage.id).seenBy, []);
+  await invoke(b, "history", { roomId, after: humanMessage.id - 1 });
+  await a.readResource({ uri: `council://rooms/${roomId}` });
+  assert.deepEqual(app.store.history(roomId).events.find(e => e.id === humanMessage.id).seenBy.map(r => r.name).sort(), ["Frank", "Lucy"]);
   await a.close();
   const end = Date.now() + 4000;
   while (

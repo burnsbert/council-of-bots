@@ -2,7 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  existsSync,
+  mkdirSync,
+  cpSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,7 +106,6 @@ test("packaged persona templates have 28 distinct unified personas including Har
   assert.ok(
     templates.some((s) => s.name === "Harmony" && s.id === "harmony.md"),
   );
-  assert.ok(!templates.some((s) => s.name === "Brax"));
   assert.ok(templates.every((s) => !("collection" in s)));
   for (const s of templates) {
     assert.ok(s.focus);
@@ -174,4 +181,69 @@ test("CLI rejects invalid COUNCIL_PORT/CONVERSO_PORT, seeds isolated personas vi
   await exec(process.execPath, [cli, "seed-souls", "--restore"], {
     env: legacyEnv,
   });
+});
+
+test("default personas migrate to user data and survive replacing the installed package", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "council-persona-upgrade-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const data = join(root, "data"),
+    env = { ...process.env, COUNCIL_HOME: data };
+  delete env.COUNCIL_PERSONAS_DIR;
+  delete env.COUNCIL_SOULS_DIR;
+  const source = fileURLToPath(new URL("../", import.meta.url));
+  const seed = async (version, legacy = false) => {
+    const installed = join(root, version);
+    mkdirSync(join(installed, "src"), { recursive: true });
+    for (const name of ["persona.js", "config.js", "settings.js", "channel-names.js"])
+      cpSync(join(source, "src", name), join(installed, "src", name));
+    cpSync(
+      join(source, "persona-templates"),
+      join(installed, "persona-templates"),
+      { recursive: true },
+    );
+    writeFileSync(join(installed, "package.json"), '{"type":"module"}');
+    if (legacy) {
+      mkdirSync(join(installed, "personas"));
+      writeFileSync(
+        join(installed, "personas", "custom.md"),
+        "# Custom\nUser-created persona",
+      );
+      writeFileSync(
+        join(installed, "personas", "ada.md"),
+        "# Ada\nEdited default",
+      );
+      writeFileSync(
+        join(installed, "personas", ".initialized"),
+        JSON.stringify({ seeded: ["ada.md", "harmony.md"], revision: 2 }),
+      );
+    }
+    const result = await exec(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        "import {seedPersonas,defaultPersonasDir} from './src/persona.js';seedPersonas();console.log(defaultPersonasDir());",
+      ],
+      { cwd: installed, env },
+    );
+    assert.equal(result.stdout.trim(), join(data, "personas"));
+    return installed;
+  };
+  const first = await seed("first", true);
+  const library = join(data, "personas");
+  assert.equal(
+    readFileSync(join(library, "ada.md"), "utf8"),
+    "# Ada\nEdited default",
+  );
+  assert.ok(existsSync(join(library, "custom.md")));
+  assert.equal(existsSync(join(library, "harmony.md")), false);
+  // Remove only the test-owned installation, as a package upgrade does.
+  rmSync(first, { recursive: true, force: true });
+  await seed("second");
+  assert.equal(
+    readFileSync(join(library, "ada.md"), "utf8"),
+    "# Ada\nEdited default",
+  );
+  assert.ok(existsSync(join(library, "custom.md")));
+  assert.equal(existsSync(join(library, "harmony.md")), false);
 });

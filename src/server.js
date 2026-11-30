@@ -10,7 +10,9 @@ import { TeamPlanner } from "./team-planner.js";
 import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { channelHttp } from "./channel-http.js";
-import { readSettings, saveSettings } from "./settings.js";
+import { readSettings, saveSettings, validateHumanName, humanAddress } from "./settings.js";
+import { channelNames, resolveChannelNames, validateChannelNames } from "./channel-names.js";
+import { invitationPlatforms } from "./notification-instructions.js";
 import { defaultOrchestratorGuidance } from "./orchestrator.js";
 import { restartProcess } from "./restart.js";
 import {
@@ -51,7 +53,7 @@ export async function startServer({
   personasDir = soulsDir ||
     participantOptions.personasDir ||
     participantOptions.soulsDir ||
-    defaultPersonasDir(),
+    defaultPersonasDir(root),
 } = {}) {
   // Serve one coherent UI revision for the lifetime of this daemon. Reading
   // changing source files per request can mix new HTML with an older API/router.
@@ -64,6 +66,9 @@ export async function startServer({
       "/style.css",
       "/design.css",
       "/channels.js",
+      "/channel-tasks.js",
+      "/channel-decisions.js",
+      "/read-receipts.js",
       "/channels.css",
       "/assets/brand/council-of-bots-square.png",
       "/assets/brand/council-of-bots-titlebar.png",
@@ -228,9 +233,9 @@ export async function startServer({
           chunks.push(chunk);
         }
         try {
-          body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+          body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)) || "{}");
         } catch {
-          fail(400, "Invalid JSON");
+          fail(400, "Invalid JSON or UTF-8 encoding");
         }
         if (!body || typeof body !== "object" || Array.isArray(body))
           fail(400, "JSON object required");
@@ -251,21 +256,36 @@ export async function startServer({
       if (path === "/api/settings" && ["GET", "PUT"].includes(req.method)) {
         if (!isBrowser && !isControl) fail(401, "Authentication required");
         if (req.method === "PUT") {
-          if (
-            typeof body.orchestratorGuidance !== "string" ||
-            body.orchestratorGuidance.length > 16000
-          )
-            fail(
-              400,
-              "Orchestrator guidance must be text up to 16000 characters",
-            );
-          saveSettings(root, {
-            orchestratorGuidance: body.orchestratorGuidance.trim(),
-          });
+          const patch = {};
+          const previousHumanName = humanAddress(root).humanName;
+          if (Object.hasOwn(body, "humanName")) {
+            try { patch.humanName = validateHumanName(body.humanName); }
+            catch (error) { fail(400, error.message); }
+          }
+          if (Object.hasOwn(body, "orchestratorGuidance")) {
+            if (typeof body.orchestratorGuidance !== "string" || body.orchestratorGuidance.length > 16000)
+              fail(400, "Orchestrator guidance must be text up to 16000 characters");
+            patch.orchestratorGuidance = body.orchestratorGuidance.trim();
+          }
+          if (Object.hasOwn(body, "channelNames")) {
+            try { patch.channelNames = validateChannelNames(body.channelNames); }
+            catch (error) { fail(400, error.message); }
+          }
+          if (!Object.keys(patch).length) fail(400, "No supported settings supplied");
+          saveSettings(root, patch);
+          if (patch.humanName !== undefined && patch.humanName !== previousHumanName) {
+            for (const channel of channels.all("SELECT id FROM channels WHERE archived=0 AND endedAt IS NULL"))
+              channels.event(channel.id, "human.address-changed", { ...humanAddress(root), oldName: previousHumanName }, "human");
+          }
         }
+        const settings = readSettings(root);
         return json(res, 200, {
-          orchestratorGuidance: readSettings(root).orchestratorGuidance || "",
+          orchestratorGuidance: settings.orchestratorGuidance || "",
           defaultOrchestratorGuidance,
+          humanName: settings.humanName || "Human",
+          channelNames: resolveChannelNames(settings.channelNames),
+          defaultChannelNames: channelNames,
+          namePlatforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
         });
       }
       if (path === "/api/restart" && req.method === "POST") {
@@ -420,16 +440,23 @@ export async function startServer({
               participants: participants.list(id),
               rounds: participants.roundState(id),
             });
-          if (action === "history")
-            return json(
-              res,
-              200,
-              store.history(id, Number(url.searchParams.get("after") || 0)),
-            );
+          const deliverHistory = (history, member) => {
+            if (member && url.searchParams.get("observe") !== "1") {
+              store.markSeen(member, history.events);
+              store.receipts.decorate(history.events);
+            }
+            return history;
+          };
+          if (action === "history") {
+            const member = token && !isControl && !isBrowser ? store.auth(token, id) : null;
+            return json(res, 200, deliverHistory(
+              store.history(id, Number(url.searchParams.get("after") || 0)), member,
+            ));
+          }
           if (action === "round")
             return json(res, 200, participants.roundState(id));
           if (action === "wait") {
-            store.auth(token, id);
+            const member = store.auth(token, id);
             const after = Number(url.searchParams.get("after") || 0);
             const rawTimeout = url.searchParams.get("timeout");
             const parsedTimeout =
@@ -440,7 +467,7 @@ export async function startServer({
               fail(400, "Invalid timeout");
             const wait = Math.min(25000, Math.floor(parsedTimeout));
             const first = store.history(id, after);
-            if (first.events.length) return json(res, 200, first);
+            if (first.events.length) return json(res, 200, deliverHistory(first, member));
             let timer,
               done = false;
             const cleanup = () => {
@@ -459,7 +486,7 @@ export async function startServer({
               cleanup();
               if (stopping || res.destroyed || res.writableEnded) return;
               try {
-                json(res, 200, store.history(id, after));
+                json(res, 200, deliverHistory(store.history(id, after), store.auth(token, id)));
               } catch {
                 res.destroy();
               }

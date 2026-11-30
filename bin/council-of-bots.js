@@ -178,6 +178,14 @@ async function setup(engine) {
 }
 export async function main() {
   const [command = "launch", ...args] = process.argv.slice(2);
+  if (["--version", "-v", "version"].includes(command)) {
+    console.log(
+      JSON.parse(
+        readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+      ).version,
+    );
+    return;
+  }
   if (command === "serve") {
     const { startServer } = await import("../src/server.js");
     const s = await startServer();
@@ -191,6 +199,14 @@ export async function main() {
     const { runMcp } = await import("../src/mcp.js");
     await runMcp({ channels: args.includes("--claude-channel") });
     return;
+  }
+  if (command === "channel-request") {
+    const { channelRequestCli } = await import("../src/channel-access.js");
+    return channelRequestCli();
+  }
+  if (command === "notifications") {
+    const { notificationCli } = await import("../src/notification-client.js");
+    return notificationCli();
   }
   if (command === "setup") return setup(args[0]);
   if (command === "seed-personas" || command === "seed-souls") {
@@ -315,7 +331,7 @@ export async function main() {
     return;
   }
   console.log(
-    'Council of Bots — local collaboration for agents and humans\n\n  council-of-bots                          Start server (if needed) and open UI in default browser\n  council-of-bots launch | open [--no-open]\n  council-of-bots start | restart | stop | status\n  council-of-bots create [--rounds N] "Design discussion"\n  council-of-bots rooms\n  council-of-bots personas\n  council-of-bots seed-personas [--restore]\n  council-of-bots setup codex|claude|gemini|antigravity|cursor|grok|opencode|opencode2|copilot|vibe\n  council-of-bots mcp [--claude-channel]\n\nAliases: council, converso. Environment: COUNCIL_HOME (or CONVERSO_HOME), COUNCIL_PORT (default 4317), COUNCIL_PERSONAS_DIR. Node >=22.13.',
+    'Council of Bots — local collaboration for agents and humans\n\n  council-of-bots                          Start server (if needed) and open UI in default browser\n  council-of-bots launch | open [--no-open]\n  council-of-bots start | restart | stop | status\n  council-of-bots create [--rounds N] "Design discussion"\n  council-of-bots rooms\n  council-of-bots personas\n  council-of-bots seed-personas [--restore]\n  council-of-bots setup codex|claude|gemini|antigravity|cursor|grok|opencode|opencode2|copilot|vibe\n  council-of-bots notifications             Enable alerts for this session (JSON on stdin)\n  council-of-bots mcp [--claude-channel]\n\nAliases: council, converso. Environment: COUNCIL_HOME (or CONVERSO_HOME), COUNCIL_PORT (default 4317), COUNCIL_PERSONAS_DIR. Node >=22.13.',
   );
   if (command !== "help" && command !== "--help" && command !== "-h")
     process.exitCode = 1;

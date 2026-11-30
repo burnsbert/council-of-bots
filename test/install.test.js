@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
 import {
   cpSync,
+  accessSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -155,6 +157,7 @@ test("installer exits before changes on repeat runs and preserves personas on ex
     "src/persona.js",
     "src/config.js",
     "src/settings.js",
+    "src/channel-names.js",
     "persona-templates",
   ]) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -203,6 +206,7 @@ test(
       "src/persona.js",
       "src/config.js",
       "src/settings.js",
+    "src/channel-names.js",
       "persona-templates",
     ]) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -305,6 +309,9 @@ test("macOS and Linux shell scripts use LF endings, bash 3.2-safe argument forwa
   if (process.platform === "win32") return;
 
   for (const name of ["install.sh", "start.sh", "restart-server.sh"])
+    accessSync(join(source, name), constants.X_OK);
+
+  for (const name of ["install.sh", "start.sh", "restart-server.sh"])
     await exec("bash", ["-n", join(source, name)], { timeout: 10000 });
   const root = temporary(t);
   for (const name of ["install.sh", "start.sh", "restart-server.sh"])
@@ -335,14 +342,14 @@ appendFileSync(${JSON.stringify(log)}, "cli:" + process.argv.slice(2).join(",") 
 `,
   );
   // Zero-arg install.sh works under set -u.
-  await exec("bash", [join(root, "install.sh")], { timeout: 15000 });
+  await exec(join(root, "install.sh"), [], { timeout: 15000 });
   // Already installed -> start.sh skips install and launches.
-  await exec("bash", [join(root, "start.sh"), "--no-open"], { timeout: 15000 });
+  await exec(join(root, "start.sh"), ["--no-open"], { timeout: 15000 });
   // Missing dependency -> start.sh runs install before launching.
   rmSync(join(root, "node_modules", "dep-a"), { recursive: true, force: true });
-  await exec("bash", [join(root, "start.sh"), "--no-open"], { timeout: 15000 });
+  await exec(join(root, "start.sh"), ["--no-open"], { timeout: 15000 });
   // Zero-arg restart-server.sh invokes restart.
-  await exec("bash", [join(root, "restart-server.sh")], { timeout: 15000 });
+  await exec(join(root, "restart-server.sh"), [], { timeout: 15000 });
   assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
     "install:",
     "cli:launch,--no-open",

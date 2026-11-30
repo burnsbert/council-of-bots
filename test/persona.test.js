@@ -125,6 +125,11 @@ test("library migration updates untouched defaults, retires originals, and prese
     mkdirSync(join(root, dir));
   const modulePath = join(root, "src", "persona.mjs");
   copyFileSync(new URL("../src/persona.js", import.meta.url), modulePath);
+  writeFileSync(
+    join(root, "src", "config.js"),
+    `export const home = ${JSON.stringify(join(root, "data"))};`,
+  );
+  writeFileSync(join(root, "package.json"), '{"type":"module"}');
   const previous = {};
   for (const name of ["Ward", "Susan", "Lucy", "Yui", "Hugo"]) {
     const filename = `${name.toLowerCase()}.md`;
@@ -256,6 +261,11 @@ test("legacy library imports once without overwriting edits or restoring deleted
     mkdirSync(join(root, dir));
   const modulePath = join(root, "src", "persona.mjs");
   copyFileSync(new URL("../src/persona.js", import.meta.url), modulePath);
+  writeFileSync(
+    join(root, "src", "config.js"),
+    `export const home = ${JSON.stringify(join(root, "data"))};`,
+  );
+  writeFileSync(join(root, "package.json"), '{"type":"module"}');
   const original = "# Lucy\nOriginal default";
   const custom = "# Lucy\nCustomized legacy persona";
   writeFileSync(join(root, "persona-templates", "lucy.md"), original);
@@ -273,7 +283,7 @@ test("legacy library imports once without overwriting edits or restoring deleted
   const { seedPersonas, listPersonas } = await import(
     pathToFileURL(modulePath).href
   );
-  const dir = join(root, "personas");
+  const dir = join(root, "data", "personas");
   seedPersonas(dir);
   assert.equal(readFileSync(join(dir, "lucy.md"), "utf8"), custom);
   assert.equal(readFileSync(join(dir, "ada.md"), "utf8"), "# Ada\nNewer edit");

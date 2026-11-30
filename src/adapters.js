@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JsonProcess } from "./process.js";
+import { engineEnvironment } from "./engine-environment.js";
 import {
   initializeCodex,
   initializeClaude,
@@ -12,7 +13,7 @@ import {
 } from "./engines.js";
 
 const BOUND_COUNCIL_TOOL_RE =
-  /^(?:mcp__council_session__|mcp_council_session\.|council_session(?::\s*|__|[/:._-]))(?:room|history|claim_artifact|renew_artifact|release_artifact|read_artifact|publish_artifact|delete_artifact|channel|channel_history|channel_message|channel_status)$/i;
+  /^(?:mcp__council_session__|mcp_council_session\.|council_session(?::\s*|__|[/:._-]))(?:room|history|claim_artifact|renew_artifact|release_artifact|read_artifact|publish_artifact|delete_artifact|channel|channel_history|channel_message|channel_status|channel_identity|channel_tasks|channel_task_create|channel_task_update|channel_acknowledge|channel_decisions|channel_decision_create|channel_decision_update)$/i;
 
 function mergeAcpToolCall(previous, incoming) {
   const prev = previous && typeof previous === "object" ? previous : {};
@@ -174,7 +175,7 @@ export class AgentSession {
     this.p = new JsonProcess(
       c.executable.command,
       [...c.executable.args, ...args],
-      { cwd: c.workspace, jsonrpc: acp },
+      { cwd: c.workspace, jsonrpc: acp, env: engineEnvironment(c.engine) },
     );
     this.p.on("message", (m) => {
       if (this.stopped || this.p.closed || this.p.lastError) return;
@@ -333,9 +334,15 @@ export class AgentSession {
       }
     } else if (c.engine === "claude") await initializeClaude(this.p);
   }
-  async turn(text) {
+  async turn(text, { timeoutMs = 600000, onAccepted } = {}) {
     const { engine, model, effort, instructions } = this.config;
     if (this.stopped) throw new Error("Session stopped");
+    let accepted = false;
+    const accept = () => {
+      if (accepted) return;
+      accepted = true;
+      onAccepted?.();
+    };
     if (engine === "codex") {
       let reply = "";
       const listener = (m) => {
@@ -358,7 +365,7 @@ export class AgentSession {
         (m) =>
           m.method === "turn/completed" &&
           m.params?.threadId === this.sessionId,
-        600000,
+        timeoutMs,
         ac.signal,
       );
       // Attach immediately: a process exit may precede the request response.
@@ -371,6 +378,7 @@ export class AgentSession {
           input: [{ type: "text", text }],
         });
         this.turnId = started.turn.id;
+        accept();
         const result = (await done).params.turn;
         if (result.status !== "completed")
           throw new Error(result.error?.message || `Turn ${result.status}`);
@@ -388,6 +396,8 @@ export class AgentSession {
           m.method === "session/update" &&
           (!m.params?.sessionId || m.params.sessionId === this.sessionId)
         ) {
+          if (["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(m.params?.update?.sessionUpdate))
+            accept();
           reply += extractAcpMessageText(m.params?.update);
         }
       };
@@ -404,7 +414,7 @@ export class AgentSession {
             sessionId: this.sessionId,
             prompt: [{ type: "text", text: content }],
           },
-          600000,
+          timeoutMs,
         );
         if (
           !reply.trim() &&
@@ -412,6 +422,7 @@ export class AgentSession {
           !["end_turn", "max_tokens"].includes(result.stopReason)
         )
           throw new Error(`Turn ${result.stopReason}`);
+        accept();
         return reply;
       } finally {
         this.p.off("message", listener);
@@ -420,10 +431,15 @@ export class AgentSession {
     const ac = new AbortController();
     const done = this.p.waitFor(
       (m) => m.type === "result" || m.event === "result",
-      600000,
+      timeoutMs,
       ac.signal,
     );
     done.catch(() => {});
+    const onActivity = (m) => {
+      if (m.type === "assistant" || (m.type === "stream_event" && m.event?.type === "content_block_delta"))
+        accept();
+    };
+    this.p.on("message", onActivity);
     try {
       let content = text;
       if (engine === "claude" && this.deferredInstructions) {
@@ -451,9 +467,11 @@ export class AgentSession {
       const reply = engine === "antigravity" ? result.response : result.result;
       if (typeof reply !== "string")
         throw new Error("Agent completed without a text response");
+      accept();
       return reply;
     } finally {
       ac.abort();
+      this.p.off("message", onActivity);
     }
   }
   async stop() {

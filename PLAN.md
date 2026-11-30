@@ -1,5 +1,7 @@
 # Converso implementation plan
 
+> Historical design notes. The README describes the current release; implementation details and earlier acceptance notes below may be outdated.
+
 Goal: a shared local collaboration room for concurrent Codex, Claude Code and Gemini/Antigravity sessions on Windows and macOS, with a human-visible live conversation and collaborative artifacts.
 
 1. Research agent integration and write the technical design before product code.

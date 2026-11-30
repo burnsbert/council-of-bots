@@ -602,6 +602,53 @@ button.danger-solid:hover:not(:disabled) {
   background: var(--danger);
   border-color: transparent;
 }
+.read-receipt {
+  position: relative;
+  display: inline-block;
+  margin-top: 8px;
+}
+.read-receipt-button {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  padding: 3px 9px;
+  min-height: 28px;
+  background: var(--surface);
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.read-receipt-button:hover,
+.read-receipt-button:focus-visible {
+  border-color: var(--accent);
+}
+.read-receipt-tooltip {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: max-content;
+  max-width: min(280px, 65vw);
+  padding: 8px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 4px 18px #0003;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  z-index: 5;
+}
+.read-receipt:hover .read-receipt-tooltip,
+.read-receipt-button:focus-visible + .read-receipt-tooltip,
+.read-receipt-button[aria-expanded="true"] + .read-receipt-tooltip {
+  display: block;
+}
+
 @media (max-width: 680px) {
   #supported-tools {
     grid-template-columns: 1fr;

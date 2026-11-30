@@ -12,6 +12,7 @@ import {
 import { randomUUID, createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { home } from "./config.js";
 
 export const templatesDir = fileURLToPath(
   new URL("../persona-templates/", import.meta.url),
@@ -95,11 +96,11 @@ const migrationPath = join(templatesDir, "migration.json");
 const libraryMigration = existsSync(migrationPath)
   ? JSON.parse(readFileSync(migrationPath, "utf8"))
   : { revision: 1, previous: {} };
-export function defaultPersonasDir() {
+export function defaultPersonasDir(root = home) {
   return resolve(
     process.env.COUNCIL_PERSONAS_DIR ||
       process.env.COUNCIL_SOULS_DIR ||
-      fileURLToPath(new URL("../personas/", import.meta.url)),
+      join(root, "personas"),
   );
 }
 
@@ -293,6 +294,38 @@ export function seedPersonas(
   // Leave the source intact and never replace an existing customization.
   const legacyDir = fileURLToPath(new URL("../souls/", import.meta.url));
   const defaultDir = fileURLToPath(new URL("../personas/", import.meta.url));
+  // Import installation-local data while the old files are still available.
+  // The per-user library is authoritative once initialized, including deletions.
+  const packageImport = join(resolvedDir, ".package-imported");
+  if (
+    resolvedDir === resolve(join(home, "personas")) &&
+    !existsSync(packageImport)
+  ) {
+    const targetMarker = join(resolvedDir, ".initialized");
+    const initialized = existsSync(targetMarker);
+    const sources = existsSync(join(defaultDir, ".initialized"))
+      ? [defaultDir]
+      : [defaultDir, legacyDir];
+    for (const sourceDir of sources) {
+      if (!existsSync(sourceDir)) continue;
+      if (lstatSync(sourceDir).isSymbolicLink())
+        throw personaError(
+          400,
+          "Legacy personas directory must not be a symlink",
+        );
+      for (const filename of readdirSync(sourceDir)) {
+        if (filename !== ".initialized" && !PERSONA_ID_RE.test(filename))
+          continue;
+        // An initialized destination may intentionally have deleted this file.
+        if (initialized) continue;
+        const source = join(sourceDir, filename),
+          target = join(resolvedDir, filename);
+        if (lstatSync(source).isFile() && !existsSync(target))
+          copyFileSync(source, target);
+      }
+    }
+    atomicWrite(packageImport, "Imported installation-local library\n");
+  }
   const importedPath = join(resolvedDir, ".legacy-imported");
   if (
     resolvedDir === resolve(defaultDir) &&

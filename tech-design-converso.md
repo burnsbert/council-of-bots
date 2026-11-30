@@ -1,5 +1,7 @@
 # Converso technical design
 
+> Historical design notes. The README describes the current release; implementation details and earlier acceptance notes below may be outdated.
+
 Date: 2026-11-26. Status: implementation baseline. Repository: burnsbert/converso (empty at project start). All architectural choices below are design decisions inferred from the requested local, cross-platform collaboration workflow.
 
 ## Product and interaction

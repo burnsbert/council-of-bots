@@ -37,26 +37,6 @@
             >
           </span>
         </a>
-        <button
-          type="button"
-          id="collapse-rail"
-          class="icon-btn rail-collapse-btn"
-          title="Collapse sidebar (Alt+\)"
-          aria-label="Collapse sidebar"
-        >
-          <svg
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="2" y="2.5" width="12" height="11" rx="2" />
-            <path d="M6 2.5v11" />
-          </svg>
-        </button>
       </div>
 
       <div class="rail-primary">
@@ -132,6 +112,10 @@
       <nav id="channel-list" aria-label="Work channels"></nav>
 
       <div class="rail-bottom">
+        <button id="workspace-settings" class="rail-action" type="button" aria-haspopup="dialog" aria-controls="workspace-settings-dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 3-.6 2.4-2 .9-2.2-.7-2 3.5L5 10.8v2.4l-1.8 1.7 2 3.5 2.2-.7 2 .9L10 21h4l.6-2.4 2-.9 2.2.7 2-3.5-1.8-1.7v-2.4l1.8-1.7-2-3.5-2.2.7-2-.9L14 3Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Settings</span>
+        </button>
         <button id="persona-library" class="rail-action" type="button">
           <svg
             viewBox="0 0 16 16"
@@ -227,26 +211,6 @@
     <main id="main">
       <section id="welcome">
         <div class="welcome-bar">
-          <button
-            type="button"
-            class="icon-btn expand-rail-btn"
-            data-expand-rail
-            title="Show sidebar (Alt+\)"
-            aria-label="Show sidebar"
-          >
-            <svg
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <rect x="2" y="2.5" width="12" height="11" rx="2" />
-              <path d="M6 2.5v11" />
-            </svg>
-          </button>
           <span class="local-badge">
             <i></i> Private &amp; local · runs on your installed CLIs
           </span>
@@ -376,11 +340,10 @@
           <footer class="workspace-controls">
             <div>
               <strong>Workspace settings</strong>
-              <p id="server-status" role="status">Checking server status?</p>
+              <p id="server-status" role="status">Checking server status…</p>
             </div>
             <div class="workspace-actions">
-              <button type="button" id="workspace-settings">Settings</button
-              ><button
+              <button
                 type="button"
                 id="restart-server"
                 aria-describedby="server-status"
@@ -397,26 +360,6 @@
       <section id="room" hidden>
         <header class="room-header">
           <div class="room-heading-group">
-            <button
-              type="button"
-              class="icon-btn expand-rail-btn"
-              data-expand-rail
-              title="Show sidebar (Alt+\)"
-              aria-label="Show sidebar"
-            >
-              <svg
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="2" y="2.5" width="12" height="11" rx="2" />
-                <path d="M6 2.5v11" />
-              </svg>
-            </button>
             <div class="room-heading">
               <div class="room-title-row">
                 <h1 id="room-title"></h1>
@@ -654,7 +597,11 @@
             </div>
           </div>
 
-          <aside class="room-side" id="room-side" aria-label="Conversation inspector">
+          <aside
+            class="room-side"
+            id="room-side"
+            aria-label="Conversation inspector"
+          >
             <div
               class="inspector-tabs"
               role="tablist"
@@ -771,7 +718,8 @@
                   <div class="eyebrow">EXTERNAL MCP SESSION</div>
                   <p>
                     Already running Claude Code, Codex, Gemini CLI, or Cursor in
-                    a terminal? Paste this prompt to invite it into this conversation:
+                    a terminal? Paste this prompt to invite it into this
+                    conversation:
                   </p>
                   <pre id="invite"></pre>
                   <button
@@ -1206,7 +1154,8 @@
 
         <div class="dialog-actions">
           <small
-            >Up to 6 agents per conversation (you don't count toward the limit).</small
+            >Up to 6 agents per conversation (you don't count toward the
+            limit).</small
           >
           <button type="button" id="cancel-create" class="secondary">
             Cancel
@@ -1483,7 +1432,10 @@
         </div>
 
         <div class="dialog-actions">
-          <small>Uses your local CLI sign-in. Up to 6 agents per conversation.</small>
+          <small
+            >Uses your local CLI sign-in. Up to 6 agents per
+            conversation.</small
+          >
           <button type="button" id="cancel-participant" class="secondary">
             Cancel
           </button>
@@ -1516,7 +1468,8 @@
               <span id="persona-search-count" class="capacity-pill"></span>
             </div>
             <p class="dialog-intro">
-              Reusable perspectives stored locally in your personas folder.
+              Reusable perspectives stored in your Council of Bots personas
+              folder.
             </p>
           </div>
           <button
@@ -1689,7 +1642,7 @@
 
           <div class="dialog-actions">
             <small id="persona-edit-hint"
-              >Saved in your local personas folder (ignored by git).</small
+              >Saved in your Council of Bots personas folder.</small
             >
             <button type="button" id="cancel-persona-edit" class="secondary">
               Cancel
@@ -1747,6 +1700,19 @@
     >
       <form id="workspace-settings-form">
         <h2 id="workspace-settings-title">Workspace settings</h2>
+        <div class="workspace-settings-body">
+        <label for="human-name">How agents address you</label>
+        <input id="human-name" maxlength="80" placeholder="Human" aria-describedby="human-name-help">
+        <p id="human-name-help" class="channel-help">Your preferred name or form of address. Defaults to Human. Saving informs agents in active work channels; conversation agents receive it in their next context.</p>
+        <section aria-labelledby="channel-names-heading" class="channel-name-settings">
+          <h3 id="channel-names-heading">Work-channel names</h3>
+          <p id="channel-names-help" class="channel-help">Each channel has ten slots, A through J. Choose a platform and set its names. Use the matching initial and a unique first name for each entry; default persona names are reserved. Saving applies to new members immediately. Existing agents keep their names.</p>
+          <label for="channel-names-platform">Platform</label>
+          <select id="channel-names-platform" aria-describedby="channel-names-help"></select>
+          <fieldset id="channel-names-fields"><legend id="channel-names-legend">Slot names</legend><div id="channel-names-grid"></div></fieldset>
+          <div class="channel-name-reset-actions"><button type="button" id="channel-names-reset-platform">Restore this platform</button><button type="button" id="channel-names-reset-all">Restore all default names</button></div>
+          <p class="channel-help">Restored defaults are applied when you save settings.</p>
+        </section>
         <label for="orchestrator-guidance">Orchestrator guidance</label>
         <p id="orchestrator-guidance-help" class="channel-help">
           Override the default coordination brief. Leave blank to use the
@@ -1766,6 +1732,7 @@
           <p id="orchestrator-default" class="channel-help"></p>
         </details>
         <p id="workspace-settings-error" role="alert" hidden></p>
+        </div>
         <div class="channel-dialog-actions">
           <button id="workspace-settings-cancel" type="button">Cancel</button
           ><button class="primary" type="submit">Save settings</button>

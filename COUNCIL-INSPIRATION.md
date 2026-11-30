@@ -4,4 +4,4 @@ The library combines complementary technical, product, commercial, human, and cr
 
 Focus describes where a teammate notices more, not an exclusive job or professional credential. Temperament shapes discussion style independently of expertise. Neither grants authority over other members or changes evidence standards. Agents should not manufacture disagreement, consensus, research, or experience.
 
-Bundled defaults live in `persona-templates/`; editable copies live in the local `personas/` library. Unchanged earlier defaults migrate to the consolidated library; custom edits and historical session snapshots are preserved.
+Bundled defaults live in `persona-templates/`; editable copies live in the user data `personas/` library. Unchanged earlier defaults migrate to the consolidated library; custom edits and historical session snapshots are preserved.

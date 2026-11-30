@@ -1,6 +1,5 @@
 name: Cross-platform verification
-# Run only when explicitly requested from GitHub Actions.
-on: [workflow_dispatch]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:

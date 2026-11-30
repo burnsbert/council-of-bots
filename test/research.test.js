@@ -191,6 +191,21 @@ test("creation stores multiple attachments durably, validates limits, and defaul
   }
 });
 
+test("attachments with equal timestamps retain input order across snapshots and restart", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "council-attachment-order-"));
+  let store = new Store(root, { now: () => 1000 });
+  t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+  const names = Array.from({ length: 20 }, (_, i) => `File ${i}.txt`);
+  const roomId = store.create({ title: "Equal timestamps", attachments: names.map((name) => ({
+    name, content: Buffer.from(name).toString("base64"),
+  })) }).room.id;
+  const rows = store.all("SELECT updatedAt FROM artifacts WHERE roomId=?", roomId);
+  assert.equal(new Set(rows.map((row) => row.updatedAt)).size, 1);
+  assert.deepEqual(store.snapshot(roomId).attachments.map((file) => file.name), names);
+  store.close(); store = new Store(root, { now: () => 1000 });
+  assert.deepEqual(store.snapshot(roomId).attachments.map((file) => file.name), names);
+});
+
 test("round zero is a barrier without consuming rounds; research uses a turn and shares results before the next round", (t) => {
   const { store, d, roomId, member, bid } = fixture(t);
   const lucy = member("Lucy"),

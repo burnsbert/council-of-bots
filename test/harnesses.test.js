@@ -8,6 +8,7 @@ import {
   rmSync,
   existsSync,
   chmodSync,
+  realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -159,8 +160,8 @@ test("Copilot npm loader and dedicated vibe-acp executable are discovered withou
   ])
     env(t, key, undefined);
   assert.equal(findEngine("copilot").command, process.execPath);
-  assert.deepEqual(findEngine("copilot").args, [join(pkg, "npm-loader.js")]);
-  assert.equal(findEngine("vibe").path, vibe);
+  assert.deepEqual(findEngine("copilot").args, [realpathSync(join(pkg, "npm-loader.js"))]);
+  assert.equal(findEngine("vibe").path, realpathSync(vibe));
 });
 
 test("setup installs Copilot and Vibe skills and prints native MCP formats without overwriting config", async (t) => {

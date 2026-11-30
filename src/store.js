@@ -760,7 +760,7 @@ export class Store extends EventEmitter {
       folder,
       folderUrl: fileUrl(folder),
       attachments: this.all(
-        "SELECT a.*,f.version,f.mime,length(f.content) AS size FROM attachments a JOIN artifacts f USING(roomId,path) WHERE a.roomId=? AND f.content IS NOT NULL ORDER BY f.updatedAt",
+        "SELECT a.*,f.version,f.mime,length(f.content) AS size FROM attachments a JOIN artifacts f USING(roomId,path) WHERE a.roomId=? AND f.content IS NOT NULL ORDER BY f.updatedAt,a.rowid",
         roomId,
       ).map((a) => ({
         ...a,

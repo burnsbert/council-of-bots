@@ -4,7 +4,7 @@ import { accessInstructions, readChannelAccess } from "./channel-access.js";
 import { startNotificationHelper } from "./notification-client.js";
 import { notificationEngine } from "./channel-notifications.js";
 import { humanAddress } from "./settings.js";
-import { channelInstructions, channelTextEncoding, channelQuestionGuidance } from "./channels.js";
+import { channelInstructions, channelTextEncoding, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { notificationInvitationFor, invitationPlatform, invitationPlatforms, selfRoutingInvitation } from "./notification-instructions.js";
 
@@ -88,7 +88,7 @@ export async function channelHttp({
         platform,
         platforms: invitationPlatforms,
         url: inviteUrl,
-        prompt: platform === "general" ? `${selfRoutingInvitation(inviteUrl)}\n\n${channelQuestionGuidance}` : `Join this project work channel from your current session.\nComplete agent instructions: ${inviteUrl}\nFetch and read the complete instructions at that URL with your shell HTTP client, then follow them to join and participate. Keep your current work status updated. ${notificationInvitationFor(platform)} Read new messages and act on relevant directions. ${channelQuestionGuidance} Continue using your existing project tools and permissions.`,
+        prompt: platform === "general" ? `${selfRoutingInvitation(inviteUrl)}\n\n${channelQuestionGuidance}\n\n${channelWorkGuidance}` : `Join this project work channel from your current session.\nComplete agent instructions: ${inviteUrl}\nFetch and read the complete instructions at that URL with your shell HTTP client, then follow them to join and participate. Keep your current work status updated. ${notificationInvitationFor(platform)} Read new messages and act on relevant directions. ${channelQuestionGuidance}\n\n${channelWorkGuidance} Continue using your existing project tools and permissions.`,
         instructions: channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions),
       });
       return true;
@@ -287,7 +287,7 @@ export async function channelHttp({
           member[2] === "remove" ? channels.leave(id, member[1]) : { ok: true };
       }
     }
-    json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)), textEncoding: channelTextEncoding, questionGuidance: channelQuestionGuidance } : result);
+    json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)), textEncoding: channelTextEncoding, workGuidance: channelWorkGuidance, questionGuidance: channelQuestionGuidance } : result);
     return true;
   }
   fail(404, "Unknown channel operation");

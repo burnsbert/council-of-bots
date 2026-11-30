@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fail } from "./store.js";
-import { channelQuestionGuidance } from "./channels.js";
+import { channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 
 // One optional coordinator per channel. Only explicit incoming work wakes it;
 // there is no bid loop, timer-driven inference, or automatic agent spawning.
@@ -104,7 +104,7 @@ export class ChannelSessions {
       this.channels.orchestrator(channelId, id);
       const roleGuidance =
         this.channels.channel(channelId).orchestratorGuidance;
-      const sessionInstructions = `${instructions}\n\n${channelQuestionGuidance}\n\nYou have no assigned persona or temperament. Your name is an identifier, not a personality.\n\nOrchestrator guidance:\n${roleGuidance}`;
+      const sessionInstructions = `${instructions}\n\n${channelQuestionGuidance}\n\n${channelWorkGuidance}\n\nYou have no assigned persona or temperament. Your name is an identifier, not a personality.\n\nOrchestrator guidance:\n${roleGuidance}`;
       this.runtime(p, "starting");
       p.session = this.sessionFactory({
         engine: input.engine,

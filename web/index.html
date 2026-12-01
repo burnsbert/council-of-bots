@@ -112,9 +112,9 @@
       <nav id="channel-list" aria-label="Work channels"></nav>
 
       <div class="rail-bottom">
-        <button id="workspace-settings" class="rail-action" type="button" aria-haspopup="dialog" aria-controls="workspace-settings-dialog">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 3-.6 2.4-2 .9-2.2-.7-2 3.5L5 10.8v2.4l-1.8 1.7 2 3.5 2.2-.7 2 .9L10 21h4l.6-2.4 2-.9 2.2.7 2-3.5-1.8-1.7v-2.4l1.8-1.7-2-3.5-2.2.7-2-.9L14 3Z"/><circle cx="12" cy="12" r="3"/></svg>
-          <span>Settings</span>
+        <button id="restart-server-side" class="rail-action unavailable" type="button" aria-disabled="true" title="Checking server status…">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.25 8A5.25 5.25 0 1 1 11.7 4.3"/><path d="M13.25 2.5v2.75H10.5"/></svg>
+          <span>Restart Server</span>
         </button>
         <button id="persona-library" class="rail-action" type="button">
           <svg
@@ -131,8 +131,12 @@
             <circle cx="11.25" cy="6.25" r="1.75" />
             <path d="M10.75 12.75h3a2.75 2.75 0 0 0-2.5-2.7" />
           </svg>
-          <span>Persona library</span>
+          <span>Persona Library</span>
           <span class="count" id="persona-total"></span>
+        </button>
+        <button id="workspace-settings" class="rail-action" type="button" aria-haspopup="dialog" aria-controls="workspace-settings-dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 3-.6 2.4-2 .9-2.2-.7-2 3.5L5 10.8v2.4l-1.8 1.7 2 3.5 2.2-.7 2 .9L10 21h4l.6-2.4 2-.9 2.2.7 2-3.5-1.8-1.7v-2.4l1.8-1.7-2-3.5-2.2.7-2-.9L14 3Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Settings</span>
         </button>
 
         <div class="appearance-row">
@@ -1471,7 +1475,7 @@
         <div class="dialog-header">
           <div>
             <div class="dialog-title-row">
-              <h2 id="library-title">Persona library</h2>
+              <h2 id="library-title">Persona Library</h2>
               <span id="persona-search-count" class="capacity-pill"></span>
             </div>
             <p class="dialog-intro">
@@ -1695,6 +1699,41 @@
           </button>
           <button type="button" id="confirm-delete-room" class="danger-solid">
             Delete conversation
+          </button>
+        </div>
+      </div>
+    </dialog>
+    <dialog
+      id="restart-confirm-dialog"
+      aria-labelledby="restart-confirm-heading"
+      aria-describedby="restart-confirm-effects"
+    >
+      <div class="dialog-shell">
+        <div class="dialog-header">
+          <div>
+            <h2 id="restart-confirm-heading">Restart the server?</h2>
+            <p id="restart-confirm-summary" class="dialog-intro"></p>
+          </div>
+        </div>
+        <div class="dialog-body">
+          <ul id="restart-confirm-effects">
+            <li id="restart-confirm-rooms">
+              Agents in your conversations are stopped and removed from them.
+              The conversation history is kept.
+            </li>
+            <li id="restart-confirm-channels">
+              Agents in work channels keep their membership, and their alerts
+              reconnect after the restart. An orchestrator that Council
+              launched is stopped.
+            </li>
+          </ul>
+        </div>
+        <div class="dialog-actions">
+          <button type="button" id="cancel-restart" class="secondary" autofocus>
+            Cancel
+          </button>
+          <button type="button" id="confirm-restart" class="danger-solid">
+            Restart anyway
           </button>
         </div>
       </div>

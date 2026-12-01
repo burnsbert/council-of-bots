@@ -157,12 +157,17 @@ export async function startServer({
     const activeChannels = channels.get(
       "SELECT COUNT(DISTINCT channelId) AS n FROM agents WHERE leftAt IS NULL",
     ).n;
-    const busy = !!(
-      participants.live.size ||
-      channelSessions.live.size ||
+    // Setup and in-flight changes block every restart; running agents and
+    // active rooms or channels only block one the person hasn't confirmed.
+    const settling = !!(
       channelSessions.starting.size ||
       teamPlanner.active ||
       mutations > ownMutation
+    );
+    const busy = !!(
+      participants.live.size ||
+      channelSessions.live.size ||
+      settling
     );
     return {
       instance,
@@ -175,6 +180,7 @@ export async function startServer({
         !activeRooms &&
         !activeChannels &&
         !busy,
+      forceAllowed: !stopping && !restartPending && !settling,
     };
   };
   const json = (res, status, data) => {
@@ -291,10 +297,13 @@ export async function startServer({
       if (path === "/api/restart" && req.method === "POST") {
         if (!isBrowser && !isControl) fail(401, "Authentication required");
         const status = serverStatus(1);
-        if (!status.restartAllowed)
+        const force = body.force === true;
+        if (!status.restartAllowed && !(force && status.forceAllowed))
           fail(
             409,
-            "Restart unavailable while rooms, work channels, or setup tasks are active",
+            force
+              ? "Restart unavailable while setup or another change is in progress; try again in a moment"
+              : "Restart unavailable while rooms, work channels, or setup tasks are active",
           );
         restartPending = true;
         json(res, 202, { ok: true, instance });

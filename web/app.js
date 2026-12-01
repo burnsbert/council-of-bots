@@ -3727,6 +3727,19 @@ safely(async () => {
 })();
 
 let restartingServer = false;
+// Why the sidebar's Restart Server can't run right now ("" when it can). The
+// sidebar button stays clickable so it can explain itself; browsers often hide
+// tooltips on disabled buttons.
+let restartBlockedReason = "Checking server status…";
+// Active conversations and channels when a restart needs confirming, or null.
+let restartNeedsConfirm = null;
+function setSidebarRestart(reason, hint = "") {
+  restartBlockedReason = reason;
+  const side = $("restart-server-side");
+  side.classList.toggle("unavailable", !!reason);
+  side.setAttribute("aria-disabled", reason ? "true" : "false");
+  side.title = reason || hint || "Restart the local server to load an update";
+}
 async function refreshServerStatus() {
   if (restartingServer) return;
   const button = $("restart-server"),
@@ -3734,26 +3747,64 @@ async function refreshServerStatus() {
   try {
     const status = await api("/server-status");
     if (restartingServer) return;
-    button.disabled = !status.restartAllowed;
+    const confirmFirst = !status.restartAllowed && !!status.forceAllowed;
+    restartNeedsConfirm = confirmFirst
+      ? { rooms: status.activeRooms, channels: status.activeChannels }
+      : null;
+    button.disabled = !status.restartAllowed && !confirmFirst;
     note.textContent = status.restartAllowed
       ? "Server is ready. Restart when you need to load an update."
-      : status.activeRooms || status.activeChannels
-        ? `Restart unavailable: ${status.activeRooms} active conversation${status.activeRooms === 1 ? "" : "s"}, ${status.activeChannels} active work channel${status.activeChannels === 1 ? "" : "s"}. Disconnect agents first.`
+      : confirmFirst
+        ? `${activeWorkSummary(status.activeRooms, status.activeChannels)} Restarting stops their agents, so you'll be asked to confirm.`
         : "Restart unavailable while setup or another operation is in progress.";
     button.title = note.textContent;
+    setSidebarRestart(
+      button.disabled ? note.textContent : "",
+      confirmFirst ? note.textContent : "",
+    );
   } catch {
     if (restartingServer) return;
     button.disabled = true;
     note.textContent = "Server status unavailable. Restart is disabled.";
+    setSidebarRestart(note.textContent);
   }
 }
-$("restart-server").onclick = async () => {
+function activeWorkSummary(rooms, channels) {
+  const parts = [
+    rooms && `${rooms} active conversation${rooms === 1 ? "" : "s"}`,
+    channels && `${channels} active work channel${channels === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  return parts.length ? `You have ${parts.join(" and ")}.` : "Agents are running.";
+}
+// Both Restart buttons come here: restart now, or warn first when
+// conversations or work channels are active.
+function requestRestart() {
+  if (restartingServer) return;
+  if (restartBlockedReason) return toast(restartBlockedReason);
+  if (!restartNeedsConfirm) {
+    toast("Restarting server. This page will reconnect automatically…");
+    return void restartServer(false);
+  }
+  const { rooms, channels } = restartNeedsConfirm;
+  $("restart-confirm-summary").textContent = activeWorkSummary(rooms, channels);
+  $("restart-confirm-rooms").hidden = !rooms;
+  $("restart-confirm-channels").hidden = !channels;
+  $("restart-confirm-dialog").showModal();
+}
+$("cancel-restart").onclick = () => $("restart-confirm-dialog").close();
+$("confirm-restart").onclick = () => {
+  $("restart-confirm-dialog").close();
+  toast("Restarting server. This page will reconnect automatically…");
+  void restartServer(true);
+};
+async function restartServer(force = false) {
   restartingServer = true;
   $("restart-server").disabled = true;
+  $("restart-server-side").disabled = true;
   $("server-status").textContent =
     "Restarting server. This page will reconnect automatically…";
   try {
-    const old = await api("/restart", {});
+    const old = await api("/restart", force ? { force: true } : {});
     for (let attempt = 0; attempt < 30; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       try {
@@ -3776,10 +3827,13 @@ $("restart-server").onclick = async () => {
     );
   } catch (error) {
     restartingServer = false;
+    $("restart-server-side").disabled = false;
     $("server-status").textContent = error.message;
     toast(error.message);
   }
-};
+}
+$("restart-server").onclick = requestRestart;
+$("restart-server-side").onclick = requestRestart;
 let channelNameDraft = {}, channelNameDefaults = {}, channelNamePlatforms = [];
 function renderChannelNameFields() {
   const platform = $("channel-names-platform").value;

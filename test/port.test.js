@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
+import http from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -68,4 +69,63 @@ test("installer suggests an unused port, validates overrides, and saves settings
     ).stdout.trim(),
     "12346",
   );
+});
+
+test("reruns keep the saved port when it is free or held by Council itself", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "council-port-keep-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const quiet = () => {
+    const output = new PassThrough();
+    let text = "";
+    output.on("data", (b) => (text += b));
+    return { output, text: () => text };
+  };
+  const listen = (service) =>
+    new Promise((resolve) => {
+      const server = http.createServer((req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ service, version: 1 }));
+      });
+      server.listen(0, "127.0.0.1", () => resolve(server));
+    });
+  const close = (server) =>
+    new Promise((r) => {
+      server.close(r);
+      server.closeAllConnections();
+    });
+
+  // Free saved port: kept without asking on a --yes rerun.
+  const free = await suggestPort(40000);
+  saveSettings(root, { port: free });
+  let out = quiet();
+  assert.equal(await chooseInstallPort(root, { keepSaved: true, output: out.output }), free);
+  assert.match(out.text(), new RegExp(`Keeping local server port ${free}`));
+
+  // Saved port held by a running Council server (our own): still kept, both
+  // on a --yes rerun and as the interactive default.
+  const council = await listen("council-of-bots");
+  t.after(() => close(council));
+  const held = council.address().port;
+  saveSettings(root, { port: held });
+  out = quiet();
+  assert.equal(await chooseInstallPort(root, { keepSaved: true, output: out.output }), held);
+  const input = new PassThrough();
+  input.isTTY = true;
+  out = quiet();
+  out.output.on("data", (b) => {
+    if (String(b).includes("Local server port")) queueMicrotask(() => input.write("\n"));
+  });
+  assert.equal(await chooseInstallPort(root, { input, output: out.output }), held);
+  assert.match(out.text(), new RegExp(`Local server port \\[${held}\\]`));
+  assert.equal(await chooseInstallPort(root, { args: ["--port", String(held)], output: quiet().output }), held);
+
+  // Saved port taken by something else: falls back to a new suggestion.
+  const other = await listen("some-other-app");
+  t.after(() => close(other));
+  const taken = other.address().port;
+  saveSettings(root, { port: taken });
+  out = quiet();
+  const fallback = await chooseInstallPort(root, { keepSaved: true, output: out.output });
+  assert.notEqual(fallback, taken);
+  assert.doesNotMatch(out.text(), /Keeping/);
 });

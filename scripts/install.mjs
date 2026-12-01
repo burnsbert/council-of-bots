@@ -18,7 +18,9 @@ import {
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = new Set(process.argv.slice(2));
-const skipPath = args.has("--no-path") || args.has("--no-link");
+// --no-link keeps its old meaning: no commands at all (tests use it).
+const skipCommands = args.has("--no-link");
+const skipPath = skipCommands || args.has("--no-path");
 const skipInstall = args.has("--no-install");
 // install.sh passes the Node.js it chose: on macOS and Linux process.execPath
 // can be a versioned path (Homebrew's Cellar) that disappears on upgrade. On
@@ -88,7 +90,7 @@ if (args.has("--add-path")) {
 }
 portArgument(process.argv.slice(2));
 // Installs from before .council/bin existed get the commands on a rerun.
-if (isInstalled(root, "") && existsSync(command)) {
+if (isInstalled(root, "") && (skipCommands || existsSync(command))) {
   if (!(await confirmReinstall({ yes: args.has("--yes") || args.has("-y") }))) {
     console.log("Installation left unchanged. Launch with: council");
     process.exit(0);
@@ -133,10 +135,15 @@ if (!seeded.copied.length && !seeded.updated.length && !seeded.retired.length) {
   );
 }
 
-console.log("\n3/3 Creating the council command...");
-writeCommands(root, node);
-console.log(`Created ${command}`);
-const onPath = !skipPath && (await offerPath(bin));
+let onPath = false;
+if (skipCommands) {
+  console.log("\n3/3 Skipping the council command (--no-link).");
+} else {
+  console.log("\n3/3 Creating the council command...");
+  writeCommands(root, node);
+  console.log(`Created ${command}`);
+  onPath = !skipPath && (await offerPath(bin));
+}
 
 saveSettings(home, { port: selectedPort });
 console.log(

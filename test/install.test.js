@@ -331,7 +331,7 @@ test("installer exits before changes on repeat runs and preserves personas on ex
   const run = (...args) =>
     exec(
       process.execPath,
-      [join(root, "scripts/install.mjs"), "--no-install", "--no-link", ...args],
+      [join(root, "scripts/install.mjs"), "--no-install", "--no-path", ...args],
       {
         env: {
           ...process.env,

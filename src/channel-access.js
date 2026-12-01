@@ -7,13 +7,22 @@ import { loopbackUrl } from "./notification-adapters.js";
 
 const cli = fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url));
 const uuid = /^[a-f0-9-]{36}$/i;
+// Windows PowerShell 5.1 started from PowerShell 7 inherits 7's module path
+// and can fail or stall loading its own modules, so leave that path out.
+export function windowsPowerShellEnv(env = process.env) {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => key.toLowerCase() !== "psmodulepath"),
+  );
+}
 function protect(value, decrypt = false) {
   if (process.platform !== "win32") return Promise.resolve(value);
   const code = `Add-Type -AssemblyName System.Security; $v=[Console]::In.ReadToEnd(); ` + (decrypt
     ? `[Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($v),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))`
     : `[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($v),$null,[Security.Cryptography.DataProtectionScope]::CurrentUser))`);
+  // A cold Windows PowerShell start, especially with antivirus scanning it,
+  // can take well over 10 seconds on slower machines.
   return new Promise((resolve, reject) => {
-    const child = execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", code], { windowsHide: true, timeout: 10000, maxBuffer: 32768 }, (error, stdout) => {
+    const child = execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", code], { windowsHide: true, env: windowsPowerShellEnv(), timeout: 30000, maxBuffer: 32768 }, (error, stdout) => {
       if (error) reject(new Error("Could not access the OS-protected session credential")); else resolve(stdout.trim());
     });
     child.stdin.on("error", () => {}); child.stdin.end(value);

@@ -7,7 +7,14 @@ import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startServer } from "../src/server.js";
-import { channelRequest, ChannelAccess } from "../src/channel-access.js";
+import { channelRequest, ChannelAccess, windowsPowerShellEnv } from "../src/channel-access.js";
+
+test("Windows PowerShell gets the environment without PowerShell 7's module path", () => {
+  // Windows PowerShell 5.1 started from PowerShell 7 inherits 7's module
+  // path and can fail or stall loading its own modules.
+  const env = windowsPowerShellEnv({ Path: "C:\\Windows", PSModulePath: "C:\\pwsh7", psmodulepath: "x", HOME: "h" });
+  assert.deepEqual(env, { Path: "C:\\Windows", HOME: "h" });
+});
 
 test("deleting access waits for in-flight writes and prevents recreating a deleted member's file", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "council-access-delete-"));

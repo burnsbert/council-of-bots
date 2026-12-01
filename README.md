@@ -28,19 +28,19 @@ The invitation's `127.0.0.1` URL works on the computer running Council of Bots. 
 
 ## Install and run
 
-Requires **Node.js 22.13 or newer**, on Windows, macOS, or Linux. Node 24 is recommended. No database installation or frontend build is required. Each agent CLI uses its own account or provider credentials. Node 22 may print an experimental SQLite warning to stderr.
+Works on macOS, Windows and Linux, and you don't need to set up Node.js first. The installer downloads Council's own copy of Node.js 24 (about 50 MB, checked against the checksums in `scripts/node-runtime.txt`) into `.council/node` inside the clone, so the Node.js on your PATH is never changed, and switching it later with nvm or Homebrew can't break Council. Where no download is available (offline, or a platform other than x64 or ARM64 macOS, Windows or Linux), it uses your own Node.js 22.13 or newer instead; set `COUNCIL_NODE` to a Node.js path to choose one yourself. No database installation or frontend build is required. Each agent CLI uses its own account or provider credentials.
 
-The installer suggests an unused local port and lets you enter another. Use `./install.sh --port 4500` or `.\install.ps1 --port 4500` to select one explicitly (`--yes` also confirms a reinstall). Noninteractive installation uses the suggested port when `--port` is omitted. The choice is stored in `settings.json` in the user's Council of Bots data directory, never in the repository. `COUNCIL_PORT` / `CONVERSO_PORT` override the saved setting; without either, existing installations retain the default of 4317 until configured. Restart an already running server from the CLI (`./restart-server.sh`, `.\restart-server.ps1`, or `council-of-bots restart`) to apply a changed port; the web UI's **Restart server** button intentionally reconnects on the current port.
+The installer suggests an unused local port and lets you enter another. Use `./install.sh --port 4500` or `.\install.cmd --port 4500` to select one explicitly (`--yes` also confirms a reinstall). Noninteractive installation uses the suggested port when `--port` is omitted. The choice is stored in `settings.json` in the user's Council of Bots data directory, never in the repository. `COUNCIL_PORT` / `CONVERSO_PORT` override the saved setting; without either, existing installations retain the default of 4317 until configured. Restart an already running server from the CLI (`./restart-server.sh`, `.\restart-server.cmd`, or `council-of-bots restart`) to apply a changed port; the web UI's **Restart server** button intentionally reconnects on the current port.
 
-After pulling UI or server changes, restart the daemon with `./restart-server.sh` or `.\restart-server.ps1` (which do not open a browser window), then reload the page. The daemon serves a consistent snapshot of its frontend assets so newer HTML cannot be mixed with an older running API/router.
+After pulling UI or server changes, restart the daemon with `./restart-server.sh` or `.\restart-server.cmd` (which do not open a browser window), then reload the page. The daemon serves a consistent snapshot of its frontend assets so newer HTML cannot be mixed with an older running API/router.
 
 Clone the repository and run the top-level script for your platform:
 
-| Action  | macOS & Linux         | Windows (PowerShell)   |
-| ------- | --------------------- | ---------------------- |
-| Start   | `./start.sh`          | `.\start.ps1`          |
-| Install | `./install.sh`        | `.\install.ps1`        |
-| Restart | `./restart-server.sh` | `.\restart-server.ps1` |
+| Action  | macOS & Linux         | Windows (PowerShell or cmd) |
+| ------- | --------------------- | --------------------------- |
+| Start   | `./start.sh`          | `.\start.cmd`               |
+| Install | `./install.sh`        | `.\install.cmd`             |
+| Restart | `./restart-server.sh` | `.\restart-server.cmd`      |
 
 **macOS / Linux:**
 
@@ -50,19 +50,26 @@ cd council-of-bots
 ./start.sh
 ```
 
-**Windows (PowerShell):**
+**Windows (PowerShell or cmd):**
 
 ```powershell
 git clone https://github.com/burnsbert/council-of-bots.git
 cd council-of-bots
-.\start.ps1
+.\start.cmd
 ```
 
-`start.sh` / `start.ps1` installs dependencies and seeds personas if not yet installed, starts the server if it is not already running, and opens the web UI in your default browser. `restart-server.sh` / `restart-server.ps1` cleanly stops and restarts the local server. `install.sh` / `install.ps1` installs without launching.
+The `.cmd` files run the matching `.ps1` scripts without changing PowerShell's execution policy. If your policy already allows local scripts, `.\start.ps1` and the others work the same way.
 
-The installer verifies Node.js `>= 22.13`, installs dependencies (`npm ci`), copies the default persona templates from `persona-templates/` into `personas/` inside your Council of Bots data directory (without overwriting edits), and links the global CLI commands. (You can also run `node scripts/install.mjs` directly on any OS.)
+`start.sh` / `start.cmd` installs dependencies and seeds personas if not yet installed (including the `council` command after you pull this version of the installer), starts the server if it is not already running, and opens the web UI in your default browser. `restart-server.sh` / `restart-server.cmd` cleanly stops and restarts the local server. `install.sh` / `install.cmd` installs without launching.
 
-If already installed, it asks whether to rerun the installation; Enter or `n` leaves it unchanged. Use `--yes` (or `-y`) to rerun without prompting, including in automation. Confirmed reruns also replace old CLI launchers from `@burnsbert/converso` when upgrading to the renamed package. Unrelated global commands are never force-overwritten.
+The installer gets Council's Node.js, installs dependencies with that Node.js's own npm (`npm ci`), copies the default persona templates from `persona-templates/` into `personas/` inside your Council of Bots data directory (without overwriting edits), and creates the `council`, `council-of-bots` and `converso` commands in `.council/bin`. It then asks before adding that folder to your PATH:
+
+- macOS and Linux: it adds three marked lines to the startup file of your login shell (`~/.zshrc` for zsh; `~/.bashrc` on Linux or `~/.bash_profile` on macOS for bash). Other shells get the folder to add yourself.
+- Windows: it adds the folder to your user PATH (never the system PATH), keeping entries such as `%USERPROFILE%\bin` as they are.
+
+Open a new terminal afterwards for `council` to work. Rerun with `--add-path` to add it later (no prompt), `--remove-path` to undo it exactly, or `--no-path` to skip the question. Nothing else on your machine is changed: no global npm packages, no changes to your own Node.js.
+
+If already installed, it asks whether to rerun the installation; Enter or `n` leaves it unchanged. Use `--yes` (or `-y`) to rerun without prompting, including in automation. After `git pull`, rerun the installer (or just `./start.sh`) so dependencies and Council's Node.js stay current. Installs made with earlier versions, which used `npm link`, get the new commands on their next rerun; the old `npm link` command can usually stay, since the `.council/bin` folder is added ahead of npm's global folder.
 
 ### Launch the UI
 
@@ -72,7 +79,7 @@ To start the server (if it is not already running) and open the web UI in your d
 council
 ```
 
-(`council-of-bots`, `council launch`, `council open`, and `npm run launch` all do the same thing.) Keep this checkout in place while using `npm link`. If your npm global prefix needs administrator access, launch with `npm run launch` or `node bin/council-of-bots.js`, or configure a user-owned npm prefix.
+(`council-of-bots`, `council launch` and `council open` all do the same thing.) The commands run this checkout, so keep it in place; if you move it, run the installer again. Without PATH changes, run the command by its full path, for example `~/src/council-of-bots/.council/bin/council`.
 
 ```sh
 council-of-bots start

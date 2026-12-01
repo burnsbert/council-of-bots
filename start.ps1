@@ -1,15 +1,14 @@
 #!/usr/bin/env pwsh
 $ErrorActionPreference = "Stop"
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-  Write-Error "Node.js (>= 22.13.0) is required but was not found on PATH. Install it from https://nodejs.org/ and re-run this script."
-  exit 1
-}
-
-& node -e 'const [M=0,m=0]=process.versions.node.split(`.`).map(Number);if(M<22||(M===22&&m<13)){console.error(`Error: Node.js >= 22.13.0 is required (detected ${process.version}).`);process.exit(1)}'
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+. (Join-Path $PSScriptRoot "scripts\ensure-node.ps1")
+try { $node = Find-CouncilNode $PSScriptRoot } catch { Write-Host $_.Exception.Message -ForegroundColor Red; exit 1 }
 
 $needsInstall = -not (Test-Path (Join-Path $PSScriptRoot "node_modules\.package-lock.json"))
+# Missing command, or one made for a different Node.js (an earlier fallback).
+$command = Join-Path $PSScriptRoot ".council\bin\council"
+if (-not (Test-Path (Join-Path $PSScriptRoot ".council\bin\council.cmd")) -or -not (Test-Path $command) -or
+    -not (Get-Content -LiteralPath $command -Raw).ToLowerInvariant().Contains($node.Replace('\', '/').ToLowerInvariant())) { $needsInstall = $true }
 if (-not $needsInstall) {
   $pkg = Get-Content (Join-Path $PSScriptRoot "package.json") -Raw | ConvertFrom-Json
   if ($pkg.dependencies) {
@@ -24,13 +23,9 @@ if (-not $needsInstall) {
 }
 
 if ($needsInstall) {
-  if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-    Write-Error "npm is required to install dependencies but was not found on PATH."
-    exit 1
-  }
-  & node (Join-Path $PSScriptRoot "scripts\install.mjs") --yes
+  & $node (Join-Path $PSScriptRoot "scripts\install.mjs") --yes
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-& node (Join-Path $PSScriptRoot "bin\council-of-bots.js") launch @args
+& $node (Join-Path $PSScriptRoot "bin\council-of-bots.js") launch @args
 exit $LASTEXITCODE

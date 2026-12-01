@@ -1,5 +1,7 @@
 * text=auto
 *.sh text eol=lf
+*.cmd text eol=crlf
+scripts/node-runtime.txt text eol=lf
 *.js text eol=lf
 *.mjs text eol=lf
 *.cjs text eol=lf

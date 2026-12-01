@@ -1,22 +1,30 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { seedPersonas } from "../src/persona.js";
 import { home } from "../src/config.js";
 import { saveSettings } from "../src/settings.js";
 import { chooseInstallPort, portArgument } from "./install-port.mjs";
 import {
+  commandDir,
   confirmReinstall,
   isInstalled,
-  removeLegacyLaunchers,
+  offerPath,
+  removeFromPath,
+  writeCommands,
 } from "./install-support.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = new Set(process.argv.slice(2));
-const skipLink = args.has("--no-link");
+const skipPath = args.has("--no-path") || args.has("--no-link");
 const skipInstall = args.has("--no-install");
+// install.sh passes the Node.js it chose. process.execPath can be a versioned
+// path (Homebrew's Cellar) that disappears on upgrade.
+const node = process.env.COUNCIL_NODE || process.execPath;
+const bin = commandDir(root);
+const command = join(bin, process.platform === "win32" ? "council.cmd" : "council");
 
 function parseNodeVersion(version) {
   const [major = 0, minor = 0, patch = 0] = version
@@ -39,10 +47,19 @@ function checkNodeVersion() {
 
 function runNpm(npmArgs, capture = false) {
   const isWin = process.platform === "win32";
+  // Use the npm that ships with this Node.js, not whichever is first on PATH,
+  // and let it trust certificates added to the OS (corporate proxies). Its
+  // "update npm globally" notice would be wrong advice for Council's own copy.
+  const env = { ...process.env, npm_config_update_notifier: "false" };
+  const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+  env[pathKey] = `${dirname(node)}${delimiter}${env[pathKey] ?? ""}`;
+  if (process.allowedNodeEnvironmentFlags.has("--use-system-ca"))
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --use-system-ca`.trim();
   const options = {
     cwd: root,
     stdio: capture ? "pipe" : "inherit",
     encoding: "utf8",
+    env,
   };
   const result = isWin
     ? spawnSync(
@@ -57,12 +74,19 @@ function runNpm(npmArgs, capture = false) {
 }
 
 checkNodeVersion();
+if (args.has("--remove-path")) {
+  removeFromPath(bin);
+  process.exit(0);
+}
+if (args.has("--add-path")) {
+  writeCommands(root, node);
+  process.exit((await offerPath(bin, { add: true })) ? 0 : 1);
+}
 portArgument(process.argv.slice(2));
-const globalPrefix = skipLink ? "" : runNpm(["prefix", "--global"], true);
-const prefix = isAbsolute(globalPrefix) ? globalPrefix : "";
-if (isInstalled(root, prefix)) {
+// Installs from before .council/bin existed get the commands on a rerun.
+if (isInstalled(root, "") && existsSync(command)) {
   if (!(await confirmReinstall({ yes: args.has("--yes") || args.has("-y") }))) {
-    console.log("Installation left unchanged. Launch with: npm run launch");
+    console.log("Installation left unchanged. Launch with: council");
     process.exit(0);
   }
 }
@@ -105,33 +129,10 @@ if (!seeded.copied.length && !seeded.updated.length && !seeded.retired.length) {
   );
 }
 
-let linked = false;
-if (!skipLink) {
-  console.log(
-    "\n3/3 Linking global CLI commands (council, council-of-bots)...",
-  );
-  const removed = removeLegacyLaunchers(prefix);
-  if (removed.length)
-    console.log(
-      "Replacing legacy Converso CLI launchers with Council of Bots launchers.",
-    );
-  const linkCode = runNpm(["link"]);
-  if (linkCode === 0) {
-    linked = true;
-  } else {
-    console.warn(
-      "\nCould not link global CLI commands. See the npm error above for the cause.",
-    );
-    console.warn(
-      "You can still launch Council of Bots from this directory with: npm run launch",
-    );
-    console.warn(
-      "Or configure a user-owned npm prefix and re-run the installer.",
-    );
-  }
-} else {
-  console.log("\n3/3 Skipping global link (--no-link).");
-}
+console.log("\n3/3 Creating the council command...");
+writeCommands(root, node);
+console.log(`Created ${command}`);
+const onPath = !skipPath && (await offerPath(bin));
 
 saveSettings(home, { port: selectedPort });
 console.log(
@@ -142,7 +143,7 @@ console.log(
   "If the server is already running, restart it to use the saved port.",
 );
 console.log(
-  linked
-    ? "Launch the server and open the UI anytime with:\n\n  council\n\n(or: council-of-bots)"
-    : "Launch the server and open the UI from this folder with:\n\n  npm run launch\n\n(or: node bin/council-of-bots.js)",
+  onPath
+    ? "Launch the server and open the UI from a new terminal with:\n\n  council\n\n(or: council-of-bots)"
+    : `Launch the server and open the UI with:\n\n  ${command}`,
 );

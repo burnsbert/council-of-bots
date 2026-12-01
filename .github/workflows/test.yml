@@ -20,3 +20,67 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm pack --dry-run
+
+  install:
+    # A real install on a machine whose Node.js (20) is too old for Council:
+    # the installer must fetch its own Node.js and leave the user's alone.
+    name: install from Node 20 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm, macos-latest, macos-15-intel, ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install, run and undo (macOS, Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          node -v | grep '^v20\.'
+          ./install.sh --yes --no-path --port 4599
+          pinned=$(sed -n 's/.*  node-\(v[0-9.]*\)-.*/\1/p' scripts/node-runtime.txt | head -n 1)
+          test "$(.council/node/bin/node -v)" = "$pinned"
+          # The command works with no Node.js on PATH at all.
+          env -i HOME="$HOME" PATH=/usr/bin:/bin .council/bin/council --version
+          .council/bin/council start
+          .council/bin/council status
+          .council/bin/council stop
+          node -v | grep '^v20\.'
+          # A second run reuses the downloaded Node.js.
+          ./install.sh --yes --no-path --port 4599 2>&1 | tee second.log
+          if grep -q "Downloading Node.js" second.log; then exit 1; fi
+          if [ "$RUNNER_OS" = macOS ]; then sh=zsh; else sh=bash; fi
+          SHELL=/bin/$sh ./install.sh --add-path
+          $sh -ic 'council --version'
+          ./install.sh --remove-path
+          if $sh -ic 'command -v council'; then exit 1; fi
+      - name: Install, run and undo (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Check($what) { if ($LASTEXITCODE -ne 0) { throw "$what failed ($LASTEXITCODE)" } }
+          if (-not ((node -v) -like 'v20.*')) { throw 'expected Node.js 20 on PATH' }
+          # Started from PowerShell 7, like many users, to cover its module path leaking into 5.1.
+          .\install.cmd --yes --no-path --port 4599; Check 'install.cmd'
+          .\.council\bin\council.cmd --version; Check 'council.cmd'
+          $bash = "$env:ProgramFiles\Git\bin\bash.exe"
+          if (Test-Path $bash) { & $bash -c './.council/bin/council --version'; Check 'Git Bash council' }
+          .\.council\bin\council.cmd start; Check 'start'
+          .\.council\bin\council.cmd status; Check 'status'
+          .\.council\bin\council.cmd stop; Check 'stop'
+          if (-not ((node -v) -like 'v20.*')) { throw 'the Node.js on PATH changed' }
+          .\install.cmd --add-path; Check 'add-path'
+          $bin = Join-Path $PWD '.council\bin'
+          $raw = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          if (($raw -split ';')[0] -ne $bin) { throw "user PATH does not start with $bin : $raw" }
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          cmd /c council --version; Check 'council from the new user PATH'
+          .\install.cmd --remove-path; Check 'remove-path'
+          $raw = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+          if (($raw -split ';') -contains $bin) { throw "still on user PATH: $raw" }

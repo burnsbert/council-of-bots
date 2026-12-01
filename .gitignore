@@ -1,4 +1,5 @@
 node_modules/
+.council/
 .council-of-bots/
 .converso/
 test-results/

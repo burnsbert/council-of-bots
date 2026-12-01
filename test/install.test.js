@@ -16,12 +16,19 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  addPathBlock,
   confirmReinstall,
+  hasPathBlock,
   isInstalled,
-  removeLegacyLaunchers,
+  offerPath,
+  pathBlock,
+  removeFromPath,
+  removePathBlock,
+  shellStartupFile,
+  windowsUserPath,
 } from "../scripts/install-support.mjs";
 
 const exec = promisify(execFile);
@@ -94,59 +101,152 @@ test("non-interactive reruns decline unless --yes was given", async () => {
   output.destroy();
 });
 
-test("legacy Windows shims are removed without touching unrelated commands or package files", (t) => {
-  const prefix = temporary(t);
-  put(
-    join(prefix, "converso.cmd"),
-    '@ECHO off\n"%dp0%\\node_modules\\@burnsbert\\converso\\bin\\converso.js" %*',
-  );
-  put(
-    join(prefix, "converso.ps1"),
-    '& node "$basedir/node_modules/@burnsbert/converso/bin/converso.js" $args',
-  );
-  put(
-    join(prefix, "converso"),
-    'exec node "$basedir/node_modules/@burnsbert/converso/bin/converso.js" "$@"',
-  );
-  put(join(prefix, "council.cmd"), "unrelated command");
-  const legacyPackage = join(
-    prefix,
-    "node_modules",
-    "@burnsbert",
-    "converso",
-    "package.json",
-  );
-  put(legacyPackage);
-  assert.equal(removeLegacyLaunchers(prefix, "win32").length, 3);
-  assert.ok(existsSync(legacyPackage));
-  assert.equal(
-    readFileSync(join(prefix, "council.cmd"), "utf8"),
-    "unrelated command",
-  );
-  assert.deepEqual(removeLegacyLaunchers(prefix, "win32"), []);
-  for (const name of ["converso", "converso.cmd", "converso.ps1"])
-    put(join(prefix, name), "unrelated command");
-  assert.deepEqual(removeLegacyLaunchers(prefix, "win32"), []);
-  assert.equal(
-    readFileSync(join(prefix, "converso.cmd"), "utf8"),
-    "unrelated command",
-  );
+function collect() {
+  const output = new PassThrough();
+  let text = "";
+  output.on("data", (chunk) => {
+    text += chunk;
+  });
+  return { output, text: () => text };
+}
+
+test("PATH block is added once and removed without touching the rest of the file", (t) => {
+  const home = temporary(t);
+  const file = join(home, ".zshrc");
+  const original = "export A=1\n\n\n# end of my config";
+  put(file, original);
+  addPathBlock(file, "/opt/c/.council/bin");
+  const added = readFileSync(file, "utf8");
+  assert.ok(added.startsWith(original + "\n\n"));
+  assert.ok(added.endsWith(pathBlock("/opt/c/.council/bin")));
+  assert.ok(hasPathBlock(file, "/opt/c/.council/bin"));
+  addPathBlock(file, "/opt/c/.council/bin");
+  assert.equal(readFileSync(file, "utf8"), added);
+  // A moved clone replaces the old block instead of adding a second one.
+  addPathBlock(file, "/new/.council/bin");
+  assert.equal(readFileSync(file, "utf8").split(">>> council-of-bots >>>").length, 2);
+  assert.equal(hasPathBlock(file, "/opt/c/.council/bin"), false);
+  assert.equal(removePathBlock(file), true);
+  assert.equal(readFileSync(file, "utf8"), original + "\n");
+  assert.equal(removePathBlock(file), false);
+
+  // A block the user broke (no end marker) is left alone.
+  const broken = "a\n# >>> council-of-bots >>>\nexport PATH=x\nb\n";
+  put(file, broken);
+  assert.equal(removePathBlock(file), false);
+  assert.equal(readFileSync(file, "utf8"), broken);
+
+  // A file the installer created is emptied, not left with stray lines.
+  const created = join(home, ".bashrc");
+  addPathBlock(created, "/opt/c/.council/bin");
+  removePathBlock(created);
+  assert.equal(readFileSync(created, "utf8"), "");
+});
+
+test("startup file follows the login shell and what macOS bash reads", (t) => {
+  const home = temporary(t);
+  const pick = (shell, platform, zdotdir) =>
+    shellStartupFile({ shell, home, platform, zdotdir });
+  assert.equal(pick("/bin/zsh", "darwin"), join(home, ".zshrc"));
+  assert.equal(pick("/usr/bin/zsh", "linux", join(home, "z")), join(home, "z", ".zshrc"));
+  assert.equal(pick("/bin/bash", "linux"), join(home, ".bashrc"));
+  assert.equal(pick("/bin/bash", "darwin"), join(home, ".bash_profile"));
+  put(join(home, ".profile"), "");
+  assert.equal(pick("/bin/bash", "darwin"), join(home, ".profile"));
+  put(join(home, ".bash_login"), "");
+  assert.equal(pick("/bin/bash", "darwin"), join(home, ".bash_login"));
+  assert.equal(pick("/usr/local/bin/fish", "darwin"), null);
+  assert.equal(pick("", "darwin"), join(home, ".zshrc"));
 });
 
 test(
-  "POSIX cleanup recognizes even dangling legacy links and preserves other links",
+  "PATH block works in sh for folders with quotes, dollars and spaces",
   { skip: process.platform === "win32" },
-  (t) => {
-    const prefix = temporary(t);
-    mkdirSync(join(prefix, "bin"));
-    const path = join(prefix, "bin", "converso");
-    symlinkSync(
-      "../lib/node_modules/@burnsbert/converso/bin/converso.js",
-      path,
-    );
-    assert.deepEqual(removeLegacyLaunchers(prefix, "linux"), [path]);
-    symlinkSync("../other-command.js", path);
-    assert.deepEqual(removeLegacyLaunchers(prefix, "linux"), []);
+  async (t) => {
+    const home = temporary(t);
+    const dir = join(home, `it's "a" $HOME \\ \`x\` dir`, ".council", "bin");
+    const file = join(home, ".profile");
+    addPathBlock(file, dir);
+    const { stdout } = await exec("sh", ["-c", '. "$1"; printf %s "$PATH"', "sh", file]);
+    assert.ok(stdout.startsWith(dir + ":"), stdout);
+  },
+);
+
+test("PATH offer asks first, respects no, and needs a terminal or --add-path", async (t) => {
+  const home = temporary(t);
+  const startupFile = join(home, ".zshrc");
+  const dir = "/opt/c/.council/bin";
+  const base = { platform: "darwin", startupFile };
+
+  let out = collect();
+  assert.equal(await offerPath(dir, { ...base, input: new PassThrough(), output: out.output }), false);
+  assert.match(out.text(), /--add-path/);
+  assert.equal(existsSync(startupFile), false);
+
+  for (const [answer, expected] of [["n", false], ["no", false], ["", true]]) {
+    rmSync(startupFile, { force: true });
+    const input = new PassThrough();
+    input.isTTY = true;
+    out = collect();
+    const pending = offerPath(dir, { ...base, input, output: out.output });
+    input.write(answer + "\n");
+    assert.equal(await pending, expected);
+    assert.match(out.text(), /--remove-path\. \[Y\/n\]/);
+    assert.equal(hasPathBlock(startupFile, dir), expected);
+    input.destroy();
+  }
+
+  out = collect();
+  assert.equal(await offerPath(dir, { ...base, output: out.output }), true);
+  assert.match(out.text(), /already in/);
+
+  out = collect();
+  assert.equal(await offerPath(dir, { platform: "linux", startupFile: null, output: out.output }), false);
+  assert.match(out.text(), /add this folder to PATH yourself/);
+
+  out = collect();
+  removeFromPath(dir, { platform: "darwin", home, zdotdir: home, output: out.output });
+  assert.equal(hasPathBlock(startupFile, dir), false);
+  assert.match(out.text(), /Removed/);
+});
+
+test(
+  "Windows user PATH keeps unexpanded entries and is restored afterwards",
+  // Changes the real user PATH, so it only runs on CI machines.
+  { skip: process.platform !== "win32" || !process.env.CI },
+  async (t) => {
+    const dir = temporary(t);
+    const ps = async (code) => {
+      const file = join(dir, `${Math.random().toString(36).slice(2)}.ps1`);
+      writeFileSync(file, code);
+      const env = { ...process.env };
+      for (const key of Object.keys(env))
+        if (key.toLowerCase() === "psmodulepath") delete env[key];
+      return (
+        await exec("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env })
+      ).stdout.trim();
+    };
+    const read =
+      "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'); " +
+      "$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); $k.GetValueKind('Path')";
+    const write = (value) =>
+      ps(
+        "$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); " +
+          `$k.SetValue('Path', '${value.replaceAll("'", "''")}', 'ExpandString')`,
+      );
+    const [original] = (await ps(read)).split(/\r?\n/);
+    t.after(() => write(original));
+    await write("%USERPROFILE%\\tools;C:\\Other");
+    const bin = join(dir, ".council", "bin");
+    assert.equal(windowsUserPath("check", bin), "absent");
+    assert.equal(windowsUserPath("add", bin), "added");
+    assert.equal(windowsUserPath("check", bin + "\\"), "present");
+    const [raw, kind] = (await ps(read)).split(/\r?\n/);
+    assert.equal(raw, `${bin};%USERPROFILE%\\tools;C:\\Other`);
+    assert.equal(kind, "ExpandString");
+    assert.equal(windowsUserPath("remove", bin), "removed");
+    assert.equal((await ps(read)).split(/\r?\n/)[0], "%USERPROFILE%\\tools;C:\\Other");
+    assert.equal(windowsUserPath("remove", bin), "absent");
   },
 );
 
@@ -196,99 +296,63 @@ test("installer exits before changes on repeat runs and preserves personas on ex
 });
 
 test(
-  "confirmed reinstall migrates legacy commands and can link again using an isolated npm prefix",
-  { timeout: 60000 },
+  "installer creates council commands that run the CLI on the chosen Node",
+  { timeout: 30000 },
   async (t) => {
     const root = temporary(t);
-    const prefix = temporary(t);
     for (const path of [
       "scripts",
       "src/persona.js",
       "src/config.js",
       "src/settings.js",
-    "src/channel-names.js",
+      "src/channel-names.js",
       "persona-templates",
     ]) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       cpSync(join(source, path), join(root, path), { recursive: true });
     }
-    put(
-      join(root, "package.json"),
-      JSON.stringify({
-        name: "@burnsbert/council-of-bots",
-        version: "0.0.0",
-        type: "module",
-        bin: {
-          council: "bin/council-of-bots.js",
-          "council-of-bots": "bin/council-of-bots.js",
-          converso: "bin/council-of-bots.js",
-        },
-      }),
-    );
+    put(join(root, "package.json"), '{"type":"module"}');
     put(
       join(root, "bin", "council-of-bots.js"),
-      '#!/usr/bin/env node\nconsole.log("fixture CLI");\n',
+      'console.log("fixture CLI", process.version, process.argv.slice(2).join(","));\n',
     );
-    const modules =
-      process.platform === "win32"
-        ? join(prefix, "node_modules")
-        : join(prefix, "lib", "node_modules");
-    put(join(modules, "@burnsbert", "converso", "package.json"));
-    if (process.platform === "win32") {
-      put(
-        join(prefix, "converso.cmd"),
-        '@ECHO off\n"%dp0%\\node_modules\\@burnsbert\\converso\\bin\\converso.js" %*',
-      );
-      put(
-        join(prefix, "converso.ps1"),
-        '& node "$basedir/node_modules/@burnsbert/converso/bin/converso.js" $args',
-      );
-      put(
-        join(prefix, "converso"),
-        'exec node "$basedir/node_modules/@burnsbert/converso/bin/converso.js" "$@"',
-      );
-    } else {
-      mkdirSync(join(prefix, "bin"));
-      symlinkSync(
-        "../lib/node_modules/@burnsbert/converso/bin/converso.js",
-        join(prefix, "bin", "converso"),
-      );
-    }
-    const run = () =>
-      exec(
-        process.execPath,
-        [join(root, "scripts/install.mjs"), "--yes", "--no-install"],
-        {
-          env: {
-            ...process.env,
-            npm_config_prefix: prefix,
-            npm_config_cache: join(root, "npm-cache"),
-            npm_config_audit: "false",
-            npm_config_fund: "false",
-            npm_config_update_notifier: "false",
-            COUNCIL_PERSONAS_DIR: join(root, "personas"),
-            COUNCIL_HOME: join(root, "data"),
-          },
-          timeout: 25000,
+    const result = await exec(
+      process.execPath,
+      [join(root, "scripts/install.mjs"), "--yes", "--no-install", "--no-path"],
+      {
+        env: {
+          ...process.env,
+          COUNCIL_HOME: join(root, "data"),
+          COUNCIL_PERSONAS_DIR: join(root, "personas"),
         },
-      );
-    const migrated = await run();
-    assert.match(migrated.stdout, /Replacing legacy Converso/);
-    assert.doesNotMatch(migrated.stderr, /EEXIST|Could not link/);
-    assert.match(migrated.stdout, /Launch the server and open the UI anytime/);
-    const repeated = await run();
-    assert.doesNotMatch(repeated.stderr, /EEXIST|Could not link/);
-    assert.match(repeated.stdout, /Launch the server and open the UI anytime/);
-    const cli = await exec(process.execPath, [
-      join(
-        modules,
-        "@burnsbert",
-        "council-of-bots",
-        "bin",
-        "council-of-bots.js",
+        timeout: 25000,
+      },
+    );
+    assert.match(result.stdout, /3\/3 Creating the council command/);
+    const bin = join(root, ".council", "bin");
+    const expected = `fixture CLI ${process.version} a b,c`;
+    if (process.platform === "win32") {
+      for (const name of ["council", "council-of-bots", "converso"]) {
+        assert.ok(existsSync(join(bin, `${name}.cmd`)));
+        assert.ok(existsSync(join(bin, name)));
+      }
+      const cli = await exec(process.env.ComSpec || "cmd.exe", ["/d", "/c", join(bin, "council.cmd"), "a b,c"]);
+      assert.equal(cli.stdout.trim().replace(/"/g, ""), expected);
+    } else {
+      for (const name of ["council", "council-of-bots", "converso"])
+        accessSync(join(bin, name), constants.X_OK);
+      // Runs from another folder with a PATH that has no Node.js at all.
+      const cli = await exec(join(bin, "council"), ["a b,c"], {
+        cwd: tmpdir(),
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      assert.equal(cli.stdout.trim(), expected);
+    }
+    assert.ok(
+      result.stdout.includes(
+        join(bin, process.platform === "win32" ? "council.cmd" : "council"),
       ),
-    ]);
-    assert.equal(cli.stdout.trim(), "fixture CLI");
+    );
   },
 );
 
@@ -314,6 +378,7 @@ test("macOS and Linux shell scripts use LF endings, bash 3.2-safe argument forwa
   for (const name of ["install.sh", "start.sh", "restart-server.sh"])
     await exec("bash", ["-n", join(source, name)], { timeout: 10000 });
   const root = temporary(t);
+  put(join(root, "scripts", "ensure-node.sh"), readFileSync(join(source, "scripts", "ensure-node.sh")));
   for (const name of ["install.sh", "start.sh", "restart-server.sh"])
     cpSync(join(source, name), join(root, name));
   put(
@@ -330,9 +395,12 @@ test("macOS and Linux shell scripts use LF endings, bash 3.2-safe argument forwa
     `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 appendFileSync(${JSON.stringify(log)}, "install:" + process.argv.slice(2).join(",") + "\\n");
+writeFileSync(join(${JSON.stringify(root)}, "chosen-node.txt"), process.env.COUNCIL_NODE);
 mkdirSync(join(${JSON.stringify(root)}, "node_modules", "dep-a"), { recursive: true });
+mkdirSync(join(${JSON.stringify(root)}, ".council", "bin"), { recursive: true });
 writeFileSync(join(${JSON.stringify(root)}, "node_modules", ".package-lock.json"), "{}");
 writeFileSync(join(${JSON.stringify(root)}, "node_modules", "dep-a", "package.json"), "{}");
+writeFileSync(join(${JSON.stringify(root)}, ".council", "bin", "council"), "");
 `,
   );
   put(
@@ -341,22 +409,39 @@ writeFileSync(join(${JSON.stringify(root)}, "node_modules", "dep-a", "package.js
 appendFileSync(${JSON.stringify(log)}, "cli:" + process.argv.slice(2).join(",") + "\\n");
 `,
   );
+  // The fixture has no scripts/node-runtime.txt, so nothing is downloaded and
+  // the scripts fall back to the Node.js on PATH.
+  const env = { ...process.env, PATH: `${dirname(process.execPath)}${delimiter}${process.env.PATH}` };
+  delete env.COUNCIL_NODE;
+  const run = (name, args = []) => exec(join(root, name), args, { env, timeout: 15000 });
   // Zero-arg install.sh works under set -u.
-  await exec(join(root, "install.sh"), [], { timeout: 15000 });
+  const installed = await run("install.sh");
+  assert.match(installed.stderr, /Using the Node\.js on your PATH/);
+  assert.equal(readFileSync(join(root, "chosen-node.txt"), "utf8"), join(dirname(process.execPath), "node"));
   // Already installed -> start.sh skips install and launches.
-  await exec(join(root, "start.sh"), ["--no-open"], { timeout: 15000 });
+  await run("start.sh", ["--no-open"]);
   // Missing dependency -> start.sh runs install before launching.
   rmSync(join(root, "node_modules", "dep-a"), { recursive: true, force: true });
-  await exec(join(root, "start.sh"), ["--no-open"], { timeout: 15000 });
+  await run("start.sh", ["--no-open"]);
+  // Missing council command (an install from before .council/bin) -> install.
+  rmSync(join(root, ".council", "bin", "council"));
+  await run("start.sh", ["--no-open"]);
   // Zero-arg restart-server.sh invokes restart.
-  await exec(join(root, "restart-server.sh"), [], { timeout: 15000 });
+  await run("restart-server.sh");
   assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
     "install:",
     "cli:launch,--no-open",
     "install:--yes",
     "cli:launch,--no-open",
+    "install:--yes",
+    "cli:launch,--no-open",
     "cli:restart",
   ]);
+  // A COUNCIL_NODE that can't run Council stops with a clear message.
+  await assert.rejects(
+    exec(join(root, "install.sh"), [], { env: { ...env, COUNCIL_NODE: join(root, "missing-node") } }),
+    (error) => /COUNCIL_NODE .* is not Node\.js 22\.13 or newer/.test(error.stderr),
+  );
 });
 
 test(
@@ -364,8 +449,8 @@ test(
   { skip: process.platform !== "win32" },
   async (t) => {
     const root = temporary(t);
-    for (const name of ["install.ps1", "start.ps1", "restart-server.ps1"])
-      cpSync(join(source, name), join(root, name));
+    for (const name of ["install.ps1", "start.ps1", "restart-server.ps1", "scripts/ensure-node.ps1"])
+      put(join(root, name), readFileSync(join(source, name)));
     put(
       join(root, "package.json"),
       JSON.stringify({
@@ -381,6 +466,8 @@ test(
 import { join } from "node:path";
 appendFileSync(${JSON.stringify(log)}, "install:" + process.argv.slice(2).join(",") + "\\n");
 mkdirSync(join(${JSON.stringify(root)}, "node_modules", "@scope", "dep-a"), { recursive: true });
+mkdirSync(join(${JSON.stringify(root)}, ".council", "bin"), { recursive: true });
+writeFileSync(join(${JSON.stringify(root)}, ".council", "bin", "council.cmd"), "");
 writeFileSync(join(${JSON.stringify(root)}, "node_modules", ".package-lock.json"), "{}");
 writeFileSync(join(${JSON.stringify(root)}, "node_modules", "@scope", "dep-a", "package.json"), "{}");
 `,
@@ -391,11 +478,17 @@ writeFileSync(join(${JSON.stringify(root)}, "node_modules", "@scope", "dep-a", "
 appendFileSync(${JSON.stringify(log)}, "cli:" + process.argv.slice(2).join(",") + "\\n");
 `,
     );
+    // The fixture has no scripts\\node-runtime.txt, so nothing is downloaded
+    // and the scripts fall back to the Node.js on PATH.
+    const env = { ...process.env };
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH");
+    env[pathKey] = `${dirname(process.execPath)}${delimiter}${env[pathKey]}`;
+    delete env.COUNCIL_NODE;
     const runPs = (script, ...args) =>
       exec(
         "powershell.exe",
         ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, ...args],
-        { timeout: 15000 },
+        { env, timeout: 15000 },
       );
     await runPs(join(root, "install.ps1"));
     await runPs(join(root, "start.ps1"), "--no-open");

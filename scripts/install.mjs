@@ -99,6 +99,7 @@ if (isInstalled(root, "") && (skipCommands || existsSync(command))) {
 console.log(`Installing Council of Bots from ${root}`);
 const selectedPort = await chooseInstallPort(home, {
   args: process.argv.slice(2),
+  keepSaved: args.has("--yes") || args.has("-y"),
 });
 
 if (!skipInstall) {

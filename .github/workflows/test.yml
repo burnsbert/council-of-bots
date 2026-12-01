@@ -59,6 +59,22 @@ jobs:
           $sh -ic 'council --version'
           ./install.sh --remove-path
           if $sh -ic 'command -v council'; then exit 1; fi
+          # Update: serve this checkout as the online repository, publish a
+          # version 9.9.9 there, and update to it while the server runs.
+          git switch -q -c ci-update
+          git clone -q --bare . "$RUNNER_TEMP/origin.git"
+          git remote add ci-origin "$RUNNER_TEMP/origin.git"
+          git fetch -q ci-origin
+          git branch -q -u ci-origin/ci-update
+          git clone -q -b ci-update "$RUNNER_TEMP/origin.git" "$RUNNER_TEMP/publish"
+          (cd "$RUNNER_TEMP/publish" && node -e 'const fs=require("fs");for(const f of ["package.json","package-lock.json"]){const j=JSON.parse(fs.readFileSync(f,"utf8"));j.version="9.9.9";if(j.packages&&j.packages[""])j.packages[""].version="9.9.9";fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n")}' && git -c user.name=ci -c user.email=ci@example.com commit -qam "Version 9.9.9" && git push -q origin ci-update)
+          .council/bin/council start
+          ./update.sh --yes
+          test "$(.council/bin/council --version)" = 9.9.9
+          .council/bin/council status | grep -q "running at http://127.0.0.1:4599"
+          ./update.sh --yes > again.log
+          grep -q "already up to date" again.log
+          .council/bin/council stop
       - name: Install, run and undo (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -90,3 +106,28 @@ jobs:
           .\install.cmd --remove-path; Check 'remove-path'
           $raw = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')
           if (($raw -split ';') -contains $bin) { throw "still on user PATH: $raw" }
+          # Update while running (see the macOS/Linux step), through update.cmd.
+          git switch -q -c ci-update
+          git clone -q --bare . "$env:RUNNER_TEMP\origin.git"
+          git remote add ci-origin "$env:RUNNER_TEMP\origin.git"
+          git fetch -q ci-origin
+          git branch -q -u ci-origin/ci-update
+          git clone -q -b ci-update "$env:RUNNER_TEMP\origin.git" "$env:RUNNER_TEMP\publish"
+          Set-Content -Path "$env:RUNNER_TEMP\bump.cjs" -Value 'const fs=require("fs");for(const f of ["package.json","package-lock.json"]){const j=JSON.parse(fs.readFileSync(f,"utf8"));j.version="9.9.9";if(j.packages&&j.packages[""])j.packages[""].version="9.9.9";fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n")}'
+          Push-Location "$env:RUNNER_TEMP\publish"
+          node "$env:RUNNER_TEMP\bump.cjs"; Check 'version bump'
+          git -c user.name=ci -c user.email=ci@example.com commit -qam "Version 9.9.9"; Check 'commit'
+          git push -q origin ci-update; Check 'push'
+          Pop-Location
+          .\.council\bin\council.cmd start; Check 'start before update'
+          .\update.cmd --yes; Check 'update.cmd'
+          if ((.\.council\bin\council.cmd --version) -ne '9.9.9') { throw 'version was not updated' }
+          if (-not ((.\.council\bin\council.cmd status) -match 'running at http://127.0.0.1:4599')) { throw 'not running again on the saved port' }
+          .\.council\bin\council.cmd stop; Check 'stop after update'
+          # A bad option must come back as exit code 2 through update.cmd. Clear
+          # it afterwards so this deliberate failure doesn't fail the step.
+          $PSNativeCommandUseErrorActionPreference = $false
+          .\update.cmd --bogus
+          $code = $LASTEXITCODE
+          if ($code -ne 2) { throw "update.cmd passed on exit code $code, expected 2" }
+          $global:LASTEXITCODE = 0

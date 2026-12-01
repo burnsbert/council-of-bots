@@ -90,36 +90,36 @@ Open a new terminal after adding the PATH for `council` to work there. Without i
 
 ### Update
 
-Run these from the `council-of-bots` folder.
+Run the update script from the `council-of-bots` folder.
 
 **macOS / Linux**
 
 ```sh
-git pull
-council stop
-./install.sh --yes
-council
+./update.sh
 ```
 
 **Windows** (PowerShell or Command Prompt)
 
 ```powershell
+.\update.cmd
+```
+
+It checks for a new version. If there is one, it pulls it, reinstalls without asking (keeping your port and PATH choice), and restarts Council of Bots if it was running. Because a restart ends agents in active conversations, it asks before updating a running Council of Bots; add `--yes` to skip that question. If your copy has local changes that conflict with the update, or commits that aren't online, it stops without changing anything.
+
+**Updating from v0.5.0 or earlier,** which don't have the update script yet, takes one manual round:
+
+```sh
 git pull
 council stop
-.\install.cmd --yes
+./install.sh --yes      # Windows: .\install.cmd --yes
 council
 ```
 
-1. `council stop` stops the server so the installer can keep your current port; while the server runs, the installer sees that port as busy and suggests another. Stopping ends agents in active conversations, as a restart does. If `council` isn't recognized or fails, carry on: the command from an older install may not work until this install finishes.
-2. The installer updates Council's Node.js and the dependencies. Press **Enter** to keep the suggested port, and answer **Y** to the PATH question if you haven't added it before. After adding it, open a new terminal before the next step.
-3. `council` starts the updated server and opens the UI. If it isn't recognized yet, use `./start.sh` (Windows: `.\start.cmd`) instead.
-4. When updating from an older version, invite your Claude Code sessions to their work channels again, so their alerts switch to the attached helper (see [Direct alerts for work channels](#direct-alerts-for-work-channels)).
-
-Installs from versions that used `npm link` get the new commands on their next install. The old command can usually stay, because `.council/bin` comes ahead of npm's global folder on PATH.
+Use `./update.sh` (or `.\update.cmd`) from then on. When updating from a version before v0.5.0, also invite your Claude Code sessions to their work channels again, so their alerts switch to the attached helper (see [Direct alerts for work channels](#direct-alerts-for-work-channels)). Installs from versions that used `npm link` get the new commands on their next install; the old command can usually stay, because `.council/bin` comes ahead of npm's global folder on PATH.
 
 ### Port
 
-The installer suggests a free local port. Your choice is saved in `settings.json` in your data folder, never in the repository. `COUNCIL_PORT` (or `CONVERSO_PORT`) overrides it, and installs from before this setting existed keep the default, 4317. To apply a new port, restart from the command line (`council restart` or the restart script); the **Restart Server** button keeps the current port.
+The installer suggests a free local port. Your choice is saved in `settings.json` in your data folder, never in the repository, and later installs and updates keep it. `COUNCIL_PORT` (or `CONVERSO_PORT`) overrides it, and installs from before this setting existed keep the default, 4317. To apply a new port, restart from the command line (`council restart` or the restart script); the **Restart Server** button keeps the current port.
 
 ### Uninstall
 

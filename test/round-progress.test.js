@@ -79,19 +79,55 @@ test("paused, finished, quiet, archived, and empty rooms do not look like active
     state({ exhausted: true, completed: 5, total: 5, phase: "bidding" }),
   );
   assert.equal(complete.title, "Round 5 of 5");
-  assert.equal(complete.phase, "Complete");
-  assert.equal(
-    roundProgress(
-      state({ exhausted: true, completed: 2, total: 5, stoppedEarly: "quiet" }),
-    ).title,
-    "Settled after round 2",
+  assert.equal(complete.phase, "Your turn");
+  const quiet = roundProgress(
+    state({ exhausted: true, completed: 2, total: 5, stoppedEarly: "quiet" }),
   );
+  assert.equal(quiet.title, "Settled after round 2");
+  assert.equal(quiet.phase, "Your turn");
   assert.equal(
     roundProgress(state({}, { room: { archived: true, roundBudget: 5 } }))
       .phase,
     "Archived",
   );
   assert.equal(roundProgress(state({})).title, "Not started");
+});
+
+test("stopped conversations say they are waiting for you and name the button", () => {
+  const paused = roundProgress(state({ paused: true, completed: 2, total: 5 }));
+  assert.equal(paused.tone, "attention");
+  assert.match(paused.detail, /waiting for you/i);
+  assert.match(paused.detail, /Resume/);
+  for (const rounds of [
+    { exhausted: true, completed: 5, total: 5 },
+    { exhausted: true, completed: 2, total: 5, stoppedEarly: "quiet" },
+    { exhausted: true, completed: 5, total: 5, summary: { status: "failed" } },
+  ]) {
+    const done = roundProgress(state(rounds));
+    assert.equal(done.tone, "attention");
+    assert.match(done.detail, /Continue/);
+    assert.match(done.detail, /message|reply|follow-up/i);
+  }
+  // Still working: not waiting for you.
+  for (const rounds of [
+    { exhausted: true, completed: 5, total: 5, summary: { status: "pending", name: "Alex" } },
+    { active: true, phase: "speaking", completed: 1, total: 5, currentMemberId: "alex" },
+  ])
+    assert.notEqual(roundProgress(state(rounds)).tone, "attention");
+});
+
+test("a finished summary reads as a resolution and says how to challenge, expand or continue", () => {
+  for (const extra of [{}, { stoppedEarly: "quiet" }]) {
+    const resolved = roundProgress(
+      state({ exhausted: true, completed: 3, total: 5, summary: { status: "complete" }, ...extra }),
+    );
+    assert.equal(resolved.title, "Resolution reached");
+    assert.equal(resolved.phase, "Your turn");
+    assert.equal(resolved.tone, "attention");
+    assert.match(resolved.detail, /Challenge/);
+    assert.match(resolved.detail, /expand/i);
+    assert.match(resolved.detail, /continue/i);
+  }
 });
 
 test("wrap-up progress distinguishes writing, ready, and failed summaries", () => {
@@ -106,10 +142,6 @@ test("wrap-up progress distinguishes writing, ready, and failed summaries", () =
       state({ ...rounds, summary: { status: "pending", name: "Alex" } }),
     ).phase,
     "Summarizing",
-  );
-  assert.match(
-    roundProgress(state({ ...rounds, summary: { status: "complete" } })).detail,
-    /Summary ready/,
   );
   assert.match(
     roundProgress(state({ ...rounds, summary: { status: "failed" } })).detail,

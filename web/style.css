@@ -274,14 +274,16 @@ button.danger:hover:not(:disabled) {
 }
 
 button.resume-action {
-  color: var(--accent);
-  background: var(--tint);
-  border-color: var(--tint-border);
+  color: var(--accent-ink);
+  background: var(--accent-bg);
+  border-color: transparent;
+  font-weight: 600;
 }
 
 button.resume-action:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-bg) 85%, var(--text));
+  border-color: transparent;
+  color: var(--accent-ink);
 }
 
 .icon-btn {
@@ -879,27 +881,38 @@ kbd {
   background: var(--rail);
   border-bottom: 1px solid var(--line-strong);
 }
+/* A wrap-up summary is the conversation's resolution: a card that stands
+   apart from ordinary messages, with the next steps spelled out. */
 .summary-message .message-content {
-  border-left: 3px solid var(--accent);
-  padding-left: 16px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--tint);
+  padding: 14px 16px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent);
 }
 .summary-label {
-  color: var(--accent);
-  background: var(--tint);
+  color: var(--accent-ink);
+  background: var(--accent-bg);
   border-radius: 5px;
-  padding: 3px 7px;
-  font-size: 11px;
-  font-weight: 600;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  font-weight: 700;
 }
 .summary-followup {
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--tint-border);
+}
+.summary-followup-title {
+  display: block;
+  font-size: 13.5px;
+  color: var(--text);
+  margin-bottom: 3px;
 }
 .summary-followup p {
-  font-size: 12px;
-  color: var(--muted);
-  margin: 0 0 9px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  margin: 0 0 10px;
 }
 .summary-followup-actions {
   display: flex;
@@ -907,8 +920,22 @@ kbd {
   gap: 7px;
 }
 .summary-followup-actions button {
-  font-size: 12px;
-  padding: 5px 9px;
+  font-size: 12.5px;
+  padding: 6px 11px;
+}
+.summary-followup-actions .followup-primary,
+.summary-followup-actions .followup-continue {
+  font-weight: 600;
+}
+.summary-followup-actions .followup-primary {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.summary-followup-actions .followup-continue {
+  margin-left: auto;
+  color: var(--accent-ink);
+  background: var(--accent-bg);
+  border-color: transparent;
 }
 .round-overview-heading,
 .round-overview-detail {
@@ -937,15 +964,20 @@ kbd {
   font-size: 12px;
   font-weight: 600;
 }
-.round-overview[data-tone="active"] .round-phase,
-.round-overview[data-tone="paused"] .round-phase {
+.round-overview[data-tone="active"] .round-phase {
   color: var(--accent);
   background: var(--tint);
   border-color: var(--tint-border);
 }
-.round-overview[data-tone="complete"] .round-phase {
-  color: var(--green);
-  background: var(--green-soft);
+/* Stopped until the person acts: a filled badge and a stronger next step. */
+.round-overview[data-tone="attention"] .round-phase {
+  color: var(--accent-ink);
+  background: var(--accent-bg);
+  border-color: transparent;
+}
+.round-overview[data-tone="attention"] #round-activity {
+  color: var(--text);
+  font-weight: 550;
 }
 .round-overview-detail {
   margin-top: 7px;
@@ -1383,9 +1415,11 @@ kbd {
     border-color 0.15s ease;
 }
 
-.round-bar.round-exhausted {
+.round-bar.round-waiting {
+  padding: 10px 12px;
   background: var(--tint);
-  border-color: var(--tint-border);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--text);
 }
 
@@ -1417,15 +1451,35 @@ kbd {
   flex-shrink: 0;
 }
 
-.round-bar.round-exhausted .round-indicator {
+.round-bar.round-waiting .round-indicator {
+  width: 9px;
+  height: 9px;
   background: var(--accent);
+  animation: waiting-pulse 1.8s ease-out infinite;
+}
+
+@keyframes waiting-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .round-bar.round-waiting .round-indicator {
+    animation: none;
+  }
 }
 
 .round-bar.round-running .round-indicator {
   background: var(--green);
 }
 
-.round-bar.round-exhausted #round-status {
+.round-bar.round-waiting #round-status {
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
 }
@@ -1506,10 +1560,23 @@ kbd {
   font-weight: 600;
 }
 
-.round-bar.round-exhausted .continue-button:not(:disabled) {
+.round-bar.round-waiting .continue-button:not(:disabled) {
+  padding: 7px 14px;
+  font-size: 13px;
   background: var(--accent-bg);
   border-color: transparent;
   color: var(--accent-ink);
+}
+
+/* Paused: the only useful control here is Resume. */
+.resume-round,
+.round-bar.round-paused .round-presets,
+.round-bar.round-paused .rounds-input,
+.round-bar.round-paused #continue-round {
+  display: none;
+}
+.round-bar.round-paused .resume-round {
+  display: inline-flex;
 }
 
 /* Composer */

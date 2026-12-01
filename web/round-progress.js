@@ -22,9 +22,10 @@ export function roundProgress(state) {
     ((state.participants || []).some((p) => p.status === "paused") &&
       !(state.members || []).some((m) => !m.leftAt))
   ) {
+    // "attention": stopped until the person clicks something.
     phase = "Paused";
-    detail = "Resume the conversation to continue.";
-    tone = "paused";
+    detail = "Waiting for you. Click Resume to continue.";
+    tone = "attention";
   } else if (r.phase === "preparing") {
     if (!completed && !r.roundId) title = "Round 0";
     phase = "Preparing";
@@ -48,20 +49,22 @@ export function roundProgress(state) {
       r.stoppedEarly === "quiet"
         ? `Settled after round ${completed}`
         : `Round ${completed} of ${total}`;
-    phase = "Complete";
+    phase = "Your turn";
     detail =
       r.stoppedEarly === "quiet"
-        ? "All agents passed. Continue or send a new prompt."
-        : "All rounds complete. Continue or send a new prompt.";
-    tone = "complete";
+        ? "Everyone passed. Continue for more rounds, or send a message."
+        : "All rounds are done. Continue for more rounds, or send a message.";
+    tone = "attention";
     if (r.summary?.status === "pending") {
       phase = "Summarizing";
       detail = `${r.summary.name} is writing the wrap-up summary`;
       tone = "active";
     } else if (r.summary?.status === "complete") {
-      detail = "Summary ready. Ask a question, request changes, or reconsider.";
+      title = "Resolution reached";
+      detail = "Challenge it, expand on it, or continue the discussion.";
     } else if (r.summary?.status === "failed") {
-      detail = "Summary unavailable. Send a follow-up to continue.";
+      detail =
+        "Summary unavailable. Continue for more rounds, or send a follow-up.";
     }
   } else if (r.active && r.phase === "speaking") {
     phase = "Typing";

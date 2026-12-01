@@ -1,10 +1,12 @@
 # Agent names
 
-Agents get their first names from **Name Lists**: lists of ten first names. Names are session identifiers, not personas.
+Agents get their first names from **Name Lists**: lists of twelve first names. Names are session identifiers, not personas.
 
 ## Work channels
 
-Each active membership occupies one of ten slots, A through J. The orchestrator counts toward the ten-agent maximum. A new member takes the first free slot and the name in that position of its platform's list: slot C takes the third name. A departing agent frees its slot, and remaining members keep theirs.
+Each active membership occupies one of twelve slots, A through L. A new member takes the first free slot and the name in that position of its platform's list: slot C takes the third name. A departing agent frees its slot, and remaining members keep theirs.
+
+The orchestrator doesn't hold a slot, so a channel can have twelve agents plus the orchestrator. An agent that becomes the orchestrator gives up its slot and its name, and goes by the orchestrator's name: Orchestrator unless you change it in **Settings**. The next agent to join takes the freed slot and its name. An invited agent that stops orchestrating takes the first free slot and that slot's name; if all twelve slots are taken, remove an agent first. A launched orchestrator leaves the channel when it stops orchestrating. The orchestrator's name can't be changed per channel, and no other agent can use it.
 
 Existing memberships keep their names. A human can still override a name. Automatic names follow platform corrections within the same slot; manual names do not change.
 
@@ -18,7 +20,7 @@ Open **Name Lists** in the sidebar to search, create, edit, duplicate and delete
 
 - Each platform has a default list, such as Codex Default. Default lists can be edited or reset to their original names, but not deleted. Their names start with their slot's letter (Alice in slot A), but other lists don't need to.
 - Themed lists come with Council of Bots. Deleted themes can be restored, and edited ones reset.
-- A list needs a title and exactly ten different first names made of letters, apostrophes or hyphens. Names from the bundled default persona library are reserved.
+- A list needs a title and exactly twelve different first names made of letters, apostrophes or hyphens. Names from the bundled default persona library are reserved.
 - Built-in lists you haven't edited pick up changes made in later versions of Council of Bots.
 
 Your edits and lists are saved in `name-lists.json` in your data folder.
@@ -27,6 +29,4 @@ Your edits and lists are saved in `name-lists.json` in your data folder.
 
 Open **Settings**, then **Agent names**. Choose a platform, then its name list. Saving applies to new members immediately; existing agents keep their names.
 
-A list can serve one platform at a time, and the lists in use can't share a name, so a name always shows its platform. Council of Bots refuses a choice or an edit that would break this, and names the clashing name. Deleting a list a platform uses puts that platform back on its default list.
-
-Earlier versions edited each platform's list in Settings. A list customized there becomes an edit of that platform's default list when you update.
+A list can serve one platform at a time, and the lists in use can't share a name, so a name always shows its platform. They also can't include the orchestrator's name. Council of Bots refuses a choice or an edit that would break this, and names the clashing name. Deleting a list a platform uses puts that platform back on its default list.

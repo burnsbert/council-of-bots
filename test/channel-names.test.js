@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Channels } from "../src/channels.js";
 import { ChannelSessions } from "../src/channel-sessions.js";
-import { channelNames, channelNamePlatform, channelSlotName, MAX_CHANNEL_AGENTS, validateChannelNames, resolveChannelNames } from "../src/channel-names.js";
+import { channelNames, channelNamePlatform, channelSlotName, MAX_CHANNEL_AGENTS } from "../src/channel-names.js";
 import { invitationPlatforms } from "../src/notification-instructions.js";
-import { readSettings } from "../src/settings.js";
+import { readSettings, saveSettings } from "../src/settings.js";
 import { resetNameList, resolveNameLists, updateNameList } from "../src/name-lists.js";
 import { startServer } from "../src/server.js";
 
@@ -22,7 +23,7 @@ function fixture(t) {
   } };
 }
 
-test("every invitation platform has ten distinct A-J names without default persona collisions", () => {
+test("every invitation platform has twelve distinct A-L names without default persona collisions", () => {
   const personaNames = readdirSync(new URL("../persona-templates/", import.meta.url))
     .filter((f) => f.endsWith(".md"))
     .map((f) => readFileSync(new URL(`../persona-templates/${f}`, import.meta.url), "utf8").match(/^name:\s*["']?([^\r\n"']+)/m)?.[1].trim().toLowerCase());
@@ -42,25 +43,30 @@ test("every invitation platform has ten distinct A-J names without default perso
       used.add(name.toLowerCase());
     });
   }
-  assert.equal(used.size, 120);
+  assert.equal(used.size, 144);
   assert.equal(channelSlotName("unknown platform", 0), "Annabel");
   assert.equal(channelSlotName("constructor", 0), "Annabel");
   assert.equal(channelSlotName("GitHub Copilot CLI", 2), "Colin");
   assert.equal(channelSlotName("Claude Code", 2), "Chloe");
-  assert.throws(() => channelSlotName("codex", 10));
+  assert.equal(channelSlotName("codex", 11), "Lydia");
+  assert.throws(() => channelSlotName("codex", 12));
 });
 
-test("slot is channel-wide, platform supplies name, and ten active agents include the orchestrator", (t) => {
+test("slot is channel-wide, platform supplies name, and twelve agents fit besides the orchestrator", (t) => {
   const { c, id, add } = fixture(t);
-  const a = add("codex", {}, true);
-  c.orchestrator(id, a.id);
-  const b = add("antigravity_cli"), third = add("cursor_ide");
+  const a = add("codex"), b = add("antigravity_cli"), third = add("cursor_ide");
   assert.equal(a.name, "Alex"); assert.equal(a.slotLetter, "A");
   assert.equal(b.name, "Bethany"); assert.equal(b.slotLetter, "B");
   assert.equal(third.name, "Cedric"); assert.equal(third.slotLetter, "C");
-  for (let i = 3; i < 10; i++) add();
-  assert.equal(c.snapshot(id).channel.maxAgents, 10);
-  for (const managed of [false, true]) assert.throws(() => add("claude", {}, managed), (e) => e.status === 409 && /10 active agents/.test(e.message));
+  c.orchestrator(id, b.id);
+  assert.equal(add().name, "Bianca");
+  for (let i = 4; i < 13; i++) add();
+  const agents = c.snapshot(id).agents;
+  assert.equal(c.snapshot(id).channel.maxAgents, 12);
+  assert.equal(agents.length, 13);
+  assert.deepEqual(agents.filter((a) => a.slotLetter).map((a) => a.slotLetter).join(""), "ABCDEFGHIJKL");
+  assert.equal(agents.find((a) => a.slotLetter === "L").name, "Lydia");
+  for (const managed of [false, true]) assert.throws(() => add("claude", {}, managed), (e) => e.status === 409 && /12 agents plus the orchestrator/.test(e.message));
   const second = c.create({ title: "Independent capacity" }).channel.id;
   assert.equal(c.join(second, { invite: c.channel(second).invite, engine: "claude" }).self.name, "Alice");
 });
@@ -110,9 +116,11 @@ test("legacy members receive stable slots without being renamed; removed agents 
   assert.equal(f.add("claude").name, "Chloe");
 });
 
-test("managed launches reject full channels before discovery and recheck after asynchronous discovery", async (t) => {
+test("a launched orchestrator needs no slot, but the invited orchestrator it replaces does, before and after discovery", async (t) => {
   const { c, root, id, add } = fixture(t);
-  for (let i = 0; i < 9; i++) add();
+  const invited = add();
+  c.orchestrator(id, invited.id);
+  for (let i = 0; i < 11; i++) add();
   let resolve, discovered = 0, started = 0;
   const sessions = new ChannelSessions(c, { root, catalog: { resolve: () => {
     discovered++;
@@ -122,24 +130,68 @@ test("managed launches reject full channels before discovery and recheck after a
     const pending = sessions.launch(id, { engine: "claude" });
     add();
     resolve({ engine: { label: "Claude Code" }, model: {} });
-    await assert.rejects(pending, (e) => e.status === 409 && /10 active/.test(e.message));
+    await assert.rejects(pending, (e) => e.status === 409 && /All 12 slots are taken, so Orchestrator can't stop orchestrating/.test(e.message));
     await assert.rejects(sessions.launch(id, { engine: "claude" }), (e) => e.status === 409);
     assert.equal(discovered, 1); assert.equal(started, 0); assert.equal(sessions.live.size, 0);
   } finally { await sessions.close(); }
 });
 
-test("custom lists validate slot initials, first names, reserved names and cross-platform uniqueness", () => {
-  const custom = resolveChannelNames();
-  custom.codex[0] = "Alfred";
-  assert.equal(validateChannelNames(custom).codex[0], "Alfred");
-  assert.equal(channelNames.codex[0], "Alex");
-  for (const invalid of [null, [], "names", { constructor: [] }, { codex: ["Alfred"] }])
-    assert.throws(() => validateChannelNames(invalid));
-  for (const [name, message] of [["Bob", /begin with A/], ["Ada", /reserved/], ["Alice", /already used/], ["A Name", /first name/], ["A".repeat(41), /40/]]) {
-    const invalid = resolveChannelNames(); invalid.codex[0] = name;
-    assert.throws(() => validateChannelNames(invalid), message);
-  }
-  assert.equal(validateChannelNames({ codex: custom.codex }).claude[0], "Alice");
+test("the orchestrator gives up its slot and goes by the orchestrator name; leaving the role takes a free slot", (t) => {
+  const f = fixture(t), { c, id, add } = f;
+  const pick = (agentId) => { const a = f.c.agent(id, agentId); return { name: a.name, slot: a.slot }; };
+  const a = add("codex"), b = add("claude"), third = add("codex");
+  c.orchestrator(id, b.id);
+  assert.deepEqual(pick(b.id), { name: "Orchestrator", slot: null });
+  const renamed = c.history(id, null).events.filter((e) => e.type === "agent.renamed").at(-1).payload;
+  assert.deepEqual({ oldName: renamed.oldName, name: renamed.name }, { oldName: "Benjamin", name: "Orchestrator" });
+  assert.match(renamed.instruction, /Benjamin is now the orchestrator and goes by Orchestrator/);
+  // The next agent takes the freed slot and its name.
+  const next = add("claude");
+  assert.deepEqual(pick(next.id), { name: "Benjamin", slot: 1 });
+  assert.equal(c.resolveRecipient(id, "Orchestrator"), b.id);
+  // No one else can take the name, and it can't be changed per channel.
+  assert.throws(() => add("codex", { name: "orchestrator" }), (e) => e.status === 400);
+  assert.throws(() => c.rename(id, a.id, "Orchestrator"), (e) => e.status === 400);
+  assert.throws(() => c.rename(id, b.id, "Bob"), (e) => e.status === 409 && /set in Settings/.test(e.message));
+  assert.equal(c.rename(id, b.id, "Orchestrator").name, "Orchestrator");
+  assert.equal(c.updateIdentity(id, b.id, { engine: "codex" }).name, "Orchestrator");
+  // Moving the role: the former orchestrator takes the first free slot, the
+  // one the new orchestrator left, and that slot's name for its platform.
+  c.orchestrator(id, a.id);
+  assert.deepEqual(pick(a.id), { name: "Orchestrator", slot: null });
+  assert.deepEqual(pick(b.id), { name: "Alex", slot: 0 }); // b's platform is now Codex.
+  // Leaving the role needs a free slot.
+  const fillers = Array.from({ length: 9 }, () => add());
+  assert.throws(() => c.orchestrator(id, null), (e) => e.status === 409 && /All 12 slots are taken, so Orchestrator can't stop orchestrating/.test(e.message));
+  assert.equal(c.channel(id).orchestratorId, a.id);
+  assert.deepEqual(pick(a.id), { name: "Orchestrator", slot: null });
+  c.leave(id, fillers[4].id);
+  c.orchestrator(id, null);
+  assert.deepEqual(pick(a.id), { name: fillers[4].name, slot: fillers[4].slot });
+  f.restart();
+  assert.deepEqual(pick(a.id), { name: fillers[4].name, slot: fillers[4].slot });
+  assert.equal(f.c.channel(id).orchestratorId, null);
+});
+
+test("orchestrators assigned before this version give up their slots, and ten-slot databases allow twelve", (t) => {
+  const f = fixture(t), { c, id, add, root } = f;
+  const a = add("codex"), b = add("claude");
+  // An orchestrator from an earlier version kept its slot and name.
+  c.run("UPDATE channels SET orchestratorId=? WHERE id=?", b.id, id);
+  const db = new DatabaseSync(join(root, "channels.sqlite"));
+  db.exec(`DROP INDEX agents_active_slot;
+    ALTER TABLE agents RENAME COLUMN slot TO newSlot;
+    ALTER TABLE agents ADD COLUMN slot INTEGER CHECK(slot >= 0 AND slot < 10);
+    UPDATE agents SET slot=newSlot;
+    ALTER TABLE agents DROP COLUMN newSlot;`);
+  assert.throws(() => db.exec("UPDATE agents SET slot=11 WHERE slot=0"));
+  db.close();
+  f.restart();
+  assert.deepEqual([f.c.agent(id, a.id).slot, f.c.agent(id, b.id).slot, f.c.agent(id, b.id).name], [0, null, "Orchestrator"]);
+  assert.ok(f.c.history(id, null).events.some((e) => e.type === "agent.renamed" && e.payload.oldName === "Benjamin"));
+  for (let i = 0; i < 11; i++) f.add();
+  assert.equal(f.c.snapshot(id).agents.find((agent) => agent.slotLetter === "L").name, "Lydia");
+  assert.throws(() => f.add(), (e) => e.status === 409);
 });
 
 test("edited name lists affect new memberships immediately without renaming existing automatic or manual names", (t) => {
@@ -213,4 +265,52 @@ test("human address preference defaults, persists, and reaches existing and invi
   assert.equal((await call("/api/settings")).data.humanName, "Captain");
   assert.equal(app.channels.snapshot(id).humanName, "Captain");
   assert.equal((await call("/api/settings", { humanName: "" })).data.humanName, "Human");
+});
+
+test("Settings name the orchestrator, refuse names in use, and rename current orchestrators", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "council-orchestrator-name-"));
+  let app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
+  t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const put = async (body, token = app.control) => {
+    const response = await fetch(app.url + "/api/settings", {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json() };
+  };
+  const c = app.channels, id = c.create({ title: "Conducted" }).channel.id;
+  const enter = (extra = {}) => c.join(id, { engine: "codex", invite: c.channel(id).invite, ...extra });
+  const worker = enter(), lead = enter();
+  c.orchestrator(id, lead.self.id);
+  assert.equal(c.agent(id, lead.self.id).name, "Orchestrator");
+  assert.equal((await put({ orchestratorName: "Conductor" }, worker.token)).status, 401);
+  const saved = await put({ orchestratorName: " Conductor " });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.orchestratorName, "Conductor");
+  assert.equal(c.agent(id, lead.self.id).name, "Conductor");
+  assert.ok(c.history(id, c.agent(id, worker.self.id)).events.some((e) => e.type === "agent.renamed" && e.payload.name === "Conductor"));
+  assert.equal(c.resolveRecipient(id, "conductor"), lead.self.id);
+  assert.throws(() => enter({ name: "Conductor" }), (e) => e.status === 409 && /orchestrator's name/.test(e.message));
+  // Refused: a name from a list in use, an agent's name, or not a first name.
+  c.rename(id, worker.self.id, "Maestro");
+  for (const [orchestratorName, status, message] of [
+    ["Alex", 409, /Alex is in the names for Codex/],
+    ["maestro", 409, /maestro is already an agent's name in Conducted/],
+    ["Two words", 400, /first name/],
+    ["Ada", 400, /reserved/],
+  ]) {
+    const refused = await put({ orchestratorName, orchestratorGuidance: "Must not save" });
+    assert.equal(refused.status, status, orchestratorName);
+    assert.match(refused.data.error, message);
+    assert.equal(readSettings(root).orchestratorName, "Conductor");
+    assert.equal(readSettings(root).orchestratorGuidance, undefined);
+  }
+  // A list pick in the same request is checked against the new name.
+  assert.equal((await put({ orchestratorName: "Kirk", nameLists: { claude: "star-trek" } })).status, 409);
+  await app.close();
+  app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
+  assert.equal(app.channels.agent(id, lead.self.id).name, "Conductor");
+  assert.equal((await put({ orchestratorName: "" })).data.orchestratorName, "Orchestrator");
+  assert.equal(app.channels.agent(id, lead.self.id).name, "Orchestrator");
 });

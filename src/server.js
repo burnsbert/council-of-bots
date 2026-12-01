@@ -10,14 +10,14 @@ import { TeamPlanner } from "./team-planner.js";
 import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { channelHttp } from "./channel-http.js";
-import { readSettings, saveSettings, validateHumanName, humanAddress } from "./settings.js";
+import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, orchestratorName, humanAddress } from "./settings.js";
 import {
   assignedLists,
+  checkOrchestratorName,
   createNameList,
   deleteNameList,
   deletedThemeCount,
   listNameLists,
-  migrateLegacyNames,
   normalizeAssignments,
   resetNameList,
   restoreNameLists,
@@ -121,7 +121,6 @@ export async function startServer({
     });
   let store;
   try {
-    migrateLegacyNames(root);
     store = new Store(root, storeOptions);
   } catch (e) {
     authority.close();
@@ -287,9 +286,21 @@ export async function startServer({
           }
           if (Object.hasOwn(body, "channelNames"))
             fail(400, "Name lists are now edited in the Name Lists library. Reload this page.");
-          if (Object.hasOwn(body, "nameLists")) patch.nameLists = normalizeAssignments(body.nameLists, listNameLists(root));
+          const previousOrchestrator = orchestratorName(root);
+          if (Object.hasOwn(body, "orchestratorName")) {
+            try { patch.orchestratorName = validateOrchestratorName(body.orchestratorName); }
+            catch (error) { fail(400, error.message); }
+          }
+          const orchestrator = patch.orchestratorName ?? previousOrchestrator;
+          if (Object.hasOwn(body, "nameLists")) patch.nameLists = normalizeAssignments(body.nameLists, listNameLists(root), orchestrator);
+          else if (orchestrator !== previousOrchestrator) checkOrchestratorName(root, orchestrator);
+          if (orchestrator !== previousOrchestrator) {
+            const channel = channels.orchestratorNameInUse(orchestrator);
+            if (channel) fail(409, `${orchestrator} is already an agent's name in ${channel}. Choose another name for the orchestrator.`);
+          }
           if (!Object.keys(patch).length) fail(400, "No supported settings supplied");
           saveSettings(root, patch);
+          if (orchestrator !== previousOrchestrator) channels.renameOrchestrators();
           if (patch.humanName !== undefined && patch.humanName !== previousHumanName) {
             for (const channel of channels.all("SELECT id FROM channels WHERE archived=0 AND endedAt IS NULL"))
               channels.event(channel.id, "human.address-changed", { ...humanAddress(root), oldName: previousHumanName }, "human");
@@ -300,6 +311,7 @@ export async function startServer({
           orchestratorGuidance: settings.orchestratorGuidance || "",
           defaultOrchestratorGuidance,
           humanName: settings.humanName || "Human",
+          orchestratorName: settings.orchestratorName || "Orchestrator",
           nameLists: assignedLists(root),
           lists: listNameLists(root).map(({ id, title, names, kind }) => ({ id, title, names, kind })),
           namePlatforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),

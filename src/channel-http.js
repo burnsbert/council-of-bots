@@ -274,7 +274,7 @@ export async function channelHttp({
         if (current.leftAt) fail(409, "Agent has left");
         const identity = channels.identity(body, current);
         const name =
-          body.name === undefined
+          body.name === undefined || (typeof body.name === "string" && body.name.trim() === current.name)
             ? current.name
             : channels.validName(id, body.name, current.id);
         if (name !== current.name) channels.rename(id, current.id, name);

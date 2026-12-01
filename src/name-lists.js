@@ -1,13 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { MAX_CHANNEL_AGENTS, channelNamePlatform, channelNames, isReservedName } from "./channel-names.js";
 import { nameListThemes, platformLabels } from "./name-list-themes.js";
-import { readSettings, saveSettings } from "./settings.js";
+import { orchestratorName, readSettings, saveSettings } from "./settings.js";
 
-// Name Lists: the library of ten-name lists agents are named from. Each
+// Name Lists: the library of twelve-name lists agents are named from. Each
 // platform uses one list: its own default list unless Settings picks another.
-// Work-channel slots A-J take the list's names in order. A conversation agent
+// Work-channel slots A-L take the list's names in order. A conversation agent
 // with no persona and no chosen name takes the first free name from the list
 // Settings picked for its platform, and keeps the usual random names otherwise.
 //
@@ -97,7 +97,7 @@ export function assignedLists(root, lists = listNameLists(root)) {
   return Object.fromEntries(Object.keys(channelNames).map((platform) => [platform, picked[platform] || defaultListId(platform)]));
 }
 
-// Each platform's ten names, for work-channel slots A-J.
+// Each platform's twelve names, for work-channel slots A-L.
 export function resolveNameLists(root) {
   const lists = listNameLists(root);
   const byId = new Map(lists.map((list) => [list.id, list]));
@@ -119,14 +119,14 @@ export function conversationNames(root, engine) {
 }
 
 function validateList(input, lists, id) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) throw listError(400, "Send a title and ten names");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw listError(400, "Send a title and twelve names");
   const title = typeof input.title === "string" ? input.title.trim() : "";
   if (!title || title.length > 60 || /[\x00-\x1f\x7f]/.test(title))
     throw listError(400, "Give the list a title of up to 60 characters");
   if (lists.some((list) => list.id !== id && key(list.title) === key(title)))
     throw listError(409, `There is already a list called ${title}`);
   if (!Array.isArray(input.names) || input.names.length !== MAX_CHANNEL_AGENTS)
-    throw listError(400, "A name list needs exactly ten names");
+    throw listError(400, "A name list needs exactly twelve names");
   const seen = new Set();
   const names = input.names.map((raw, slot) => {
     const name = typeof raw === "string" ? raw.trim() : "";
@@ -142,8 +142,9 @@ function validateList(input, lists, id) {
 }
 
 // Platforms can't share a list, and the lists in use can't share a name, so
-// an agent's name always shows its platform.
-function checkAssignments(picked, lists) {
+// an agent's name always shows its platform. None of them can use the
+// orchestrator's name either.
+function checkAssignments(picked, lists, orchestrator) {
   const byId = new Map(lists.map((list) => [list.id, list]));
   const owners = new Map(), names = new Map();
   for (const platform of Object.keys(channelNames)) {
@@ -159,11 +160,20 @@ function checkAssignments(picked, lists) {
       names.set(key(name), platform);
     }
   }
+  const taken = orchestrator && names.get(key(orchestrator));
+  if (taken)
+    throw listError(409, `${orchestrator} is in the names for ${platformLabels[taken]}. The orchestrator's name must be different.`);
+}
+
+// Checks a new orchestrator name against the lists platforms use.
+export function checkOrchestratorName(root, name) {
+  const lists = listNameLists(root);
+  checkAssignments(pickedLists(root, lists), lists, name);
 }
 
 // Validates the lists picked in Settings and returns them as { platform: id },
 // leaving out platforms that use their own default list.
-export function normalizeAssignments(input, lists) {
+export function normalizeAssignments(input, lists, orchestrator) {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw listError(400, "Name lists must map platforms to list IDs");
   const ids = new Set(lists.map((list) => list.id)), picked = {};
@@ -173,7 +183,7 @@ export function normalizeAssignments(input, lists) {
     if (typeof id !== "string" || !ids.has(id)) throw listError(400, `${platformLabels[platform]}: unknown name list`);
     picked[platform] = id;
   }
-  checkAssignments(picked, lists);
+  checkAssignments(picked, lists, orchestrator);
   return picked;
 }
 
@@ -195,7 +205,7 @@ export function updateNameList(root, id, input) {
   const library = readLibrary(root), lists = listNameLists(root);
   const current = existing(lists, id), next = validateList(input, lists, id);
   const after = lists.map((list) => (list.id === id ? { ...list, ...next } : list));
-  checkAssignments(pickedLists(root, after), after);
+  checkAssignments(pickedLists(root, after), after, orchestratorName(root));
   if (!current.builtIn) library.custom = library.custom.map((list) => (list.id === id ? { id, ...next } : list));
   else {
     const original = builtIn.get(id);
@@ -214,7 +224,7 @@ export function resetNameList(root, id) {
   if (!current.builtIn) throw listError(409, "Only built-in lists can be reset");
   const original = builtIn.get(id);
   const after = lists.map((list) => (list.id === id ? { ...list, title: original.title, names: [...original.names] } : list));
-  checkAssignments(pickedLists(root, after), after);
+  checkAssignments(pickedLists(root, after), after, orchestratorName(root));
   delete library.edited[id];
   writeLibrary(root, library);
   return listNameLists(root).find((list) => list.id === id);
@@ -230,7 +240,7 @@ export function deleteNameList(root, id) {
   const picked = pickedLists(root, lists);
   const freed = Object.keys(picked).filter((platform) => picked[platform] === id);
   for (const platform of freed) delete picked[platform];
-  checkAssignments(picked, after);
+  checkAssignments(picked, after, orchestratorName(root));
   if (current.builtIn) {
     library.deleted.push(id);
     delete library.edited[id];
@@ -251,17 +261,4 @@ export function restoreNameLists(root) {
 
 export function deletedThemeCount(root) {
   return readLibrary(root).deleted.length;
-}
-
-// Before Name Lists, each platform's list was edited in Settings
-// (settings.channelNames). Carry customized lists over once as edits of that
-// platform's default list.
-export function migrateLegacyNames(root) {
-  if (existsSync(libraryFile(root))) return;
-  const legacy = readSettings(root).channelNames || {};
-  const edited = {};
-  for (const [platform, names] of Object.entries(legacy))
-    if (names.some((name, slot) => name !== channelNames[platform][slot]))
-      edited[defaultListId(platform)] = { title: `${platformLabels[platform]} Default`, names: [...names] };
-  if (Object.keys(edited).length) writeLibrary(root, { edited, deleted: [], custom: [] });
 }

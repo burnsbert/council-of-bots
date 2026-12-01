@@ -82,7 +82,7 @@ export function createChannelUI({
     <dialog id="channel-access-dialog" class="channel-dialog" aria-labelledby="channel-access-heading"><h2 id="channel-access-heading">Restore existing session access</h2><p class="channel-help">Paste this into the same agent session. Its membership and task ownership stay intact. This prompt contains a local protected-file path, not a membership token.</p><textarea id="channel-access-prompt" rows="8" readonly aria-label="Session recovery prompt"></textarea><div class="channel-dialog-actions"><button type="button" data-close="channel-access-dialog">Close</button><button type="button" id="channel-access-copy" class="primary">Copy recovery prompt</button></div></dialog>
     <dialog id="channel-invite-dialog" class="channel-dialog" aria-labelledby="channel-invite-heading"><h2 id="channel-invite-heading">Invite existing agents</h2><ol class="invite-steps"><li>Open the agent session you want to add, in its own app or CLI. An existing session works.</li><li>Copy the prompt below and paste it into that session.</li></ol><p id="channel-invite-error" role="alert" hidden></p><label for="channel-invite-prompt">Ready-to-paste prompt</label><textarea id="channel-invite-prompt" rows="5" readonly></textarea><p class="channel-help">The instructions link in this prompt grants channel membership. It works on this computer; remote sessions need a separately configured trusted connection. Human sees all DMs.</p><details><summary>General fallback instructions</summary><pre id="channel-invite-instructions"></pre></details><div class="channel-dialog-actions"><button type="button" data-close="channel-invite-dialog">Close</button><button id="channel-copy-prompt" class="primary" type="button">Copy prompt</button></div></dialog>
     <dialog id="channel-rename-dialog" class="channel-dialog" aria-labelledby="channel-rename-heading"><form id="channel-rename-form"><h2 id="channel-rename-heading">Edit agent identity</h2><p class="channel-help">The agent receives a rename event and its current name with its next inbox check. Its identity and existing DMs stay intact.</p><label for="channel-new-name">First name</label><input id="channel-new-name" maxlength="40" required><label for="channel-identity-engine">Platform</label><input id="channel-identity-engine" maxlength="100" required><label for="channel-identity-model">Model</label><input id="channel-identity-model" maxlength="200" placeholder="Unknown"><label for="channel-identity-effort">Thinking level</label><input id="channel-identity-effort" maxlength="100" placeholder="Unknown"><label for="channel-identity-session">Platform session name or ID <small>(optional)</small></label><input id="channel-identity-session" maxlength="200"><p id="channel-rename-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-rename-dialog">Cancel</button><button type="submit" class="primary">Save identity</button></div></form></dialog>
-    <dialog id="channel-launch-dialog" class="channel-dialog" aria-labelledby="channel-launch-heading"><form id="channel-launch-form"><h2 id="channel-launch-heading">Launch an orchestrator</h2><p class="channel-help">Creates one coordinator using an installed CLI and its account. It coordinates through the channel when you send direction or it receives a DM. No persona, temperament, rounds, or continuous inference. Coordination guidance can be customized in workspace Settings.</p><label for="channel-launch-name">First name <small>(optional)</small></label><input id="channel-launch-name" maxlength="40" placeholder="Automatic platform name for the free slot"><label for="channel-launch-engine">Tool</label><select id="channel-launch-engine" required></select><label for="channel-launch-model">Model</label><select id="channel-launch-model" required></select><label for="channel-launch-effort">Thinking level</label><select id="channel-launch-effort"></select><p id="channel-launch-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-launch-dialog">Cancel</button><button type="submit" id="channel-launch-submit" class="primary">Launch orchestrator</button></div></form></dialog>
+    <dialog id="channel-launch-dialog" class="channel-dialog" aria-labelledby="channel-launch-heading"><form id="channel-launch-form"><h2 id="channel-launch-heading">Launch an orchestrator</h2><p class="channel-help">Creates one coordinator using an installed CLI and its account. It coordinates through the channel when you send direction or it receives a DM. No persona, temperament, rounds, or continuous inference. Its name and coordination guidance can be customized in workspace Settings.</p><label for="channel-launch-engine">Tool</label><select id="channel-launch-engine" required></select><label for="channel-launch-model">Model</label><select id="channel-launch-model" required></select><label for="channel-launch-effort">Thinking level</label><select id="channel-launch-effort"></select><p id="channel-launch-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-launch-dialog">Cancel</button><button type="submit" id="channel-launch-submit" class="primary">Launch orchestrator</button></div></form></dialog>
     <dialog id="channel-confirm-dialog" class="channel-dialog" aria-labelledby="channel-confirm-heading"><h2 id="channel-confirm-heading"></h2><p id="channel-confirm-description"></p><div class="channel-dialog-actions"><button type="button" data-close="channel-confirm-dialog">Cancel</button><button id="channel-confirm-action" type="button" class="danger">Confirm</button></div></dialog>`;
   document.body.append(dialogs);
   let menuChannel = null, channelTitleId = null, quickRename = null;
@@ -274,9 +274,12 @@ export function createChannelUI({
     $("channel-project-path").textContent = channel.projectPath
       ? `Project: ${channel.projectPath}`
       : "";
-    const maxAgents = channel.maxAgents || 10, full = active.length >= maxAgents;
-    $("channel-agent-count").textContent = `${active.length}/${maxAgents}`;
-    $("channel-agent-count").title = `Up to ${maxAgents} active agents, including the orchestrator`;
+    // The orchestrator holds no slot, so it doesn't count toward the limit.
+    const maxAgents = channel.maxAgents || 12,
+      slotted = active.filter((a) => a.id !== channel.orchestratorId).length,
+      full = slotted >= maxAgents;
+    $("channel-agent-count").textContent = `${slotted}/${maxAgents}`;
+    $("channel-agent-count").title = `Up to ${maxAgents} agents plus the orchestrator`;
     $("channel-invite").textContent = full ? `Channel full (${maxAgents}/${maxAgents})` : "Invite existing agents";
     $("channel-invite").title = full ? "Remove an agent to free a slot before inviting another." : "Invite sessions you have already opened in their own platforms";
     $("channel-end").disabled = channel.endedAt != null;
@@ -286,7 +289,7 @@ export function createChannelUI({
     $("channel-invite").disabled = !!channel.archived || full;
     $("channel-invite-welcome").hidden = !!channel.archived || channel.endedAt != null || active.some((a) => a.id !== channel.orchestratorId);
     $("channel-launch").disabled =
-      !!channel.archived || full ||
+      !!channel.archived ||
       active.some(
         (a) => a.managed && ["starting", "idle", "working"].includes(a.runtime),
       );
@@ -344,7 +347,8 @@ export function createChannelUI({
       const name = node("span", undefined, "channel-agent-name");
       name.append(node("strong", a.name));
       title.append(name);
-      if (!a.leftAt && !channel.archived) {
+      // The orchestrator's name is set in Settings.
+      if (!a.leftAt && !channel.archived && a.id !== channel.orchestratorId) {
         const rename = node("button", undefined, "channel-quick-rename");
         rename.type = "button";
         rename.setAttribute("aria-label", `Rename ${a.name}`);
@@ -396,6 +400,8 @@ export function createChannelUI({
         rename.onclick = () => {
           renameId = a.id;
           $("channel-new-name").value = a.name;
+          $("channel-new-name").readOnly = a.id === channel.orchestratorId;
+          $("channel-new-name").title = a.id === channel.orchestratorId ? "The orchestrator's name is set in Settings" : "";
           for (const [field, id] of [
             ["engine", "engine"],
             ["model", "model"],
@@ -720,9 +726,6 @@ export function createChannelUI({
         engine: $("channel-launch-engine").value,
         model: $("channel-launch-model").value,
         effort: $("channel-launch-effort").value,
-        ...($("channel-launch-name").value.trim()
-          ? { name: $("channel-launch-name").value.trim() }
-          : {}),
       });
       $("channel-launch-dialog").close();
       await refresh();

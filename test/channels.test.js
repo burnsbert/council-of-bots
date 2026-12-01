@@ -373,7 +373,6 @@ test("channels are separate hubs with invitation instructions and durable first-
     ).status,
     403,
   );
-  await f.call(`/api/channels/${id}/orchestrator`, { agentId: alice.self.id });
   await f.call(`/api/channels/${id}/agents/${alice.self.id}/rename`, {
     name: "Lucy",
   });
@@ -383,11 +382,20 @@ test("channels are separate hubs with invitation instructions and durable first-
     alice.token,
   );
   assert.equal(inbox.data.self.name, "Lucy");
-  assert.ok(inbox.data.events.some((e) => e.type === "agent.renamed"));
-  assert.equal(inbox.data.orchestratorId, alice.self.id);
+  assert.ok(inbox.data.events.some((e) => e.type === "agent.renamed" && e.payload.name === "Lucy"));
+  // The orchestrator goes by the name set in Settings.
+  await f.call(`/api/channels/${id}/orchestrator`, { agentId: alice.self.id });
+  const promoted = await f.call(`/api/channels/${id}/history`, undefined, alice.token);
+  assert.equal(promoted.data.self.name, "Orchestrator");
+  assert.equal(promoted.data.orchestratorId, alice.self.id);
+  assert.equal((await f.call(`/api/channels/${id}/agents/${alice.self.id}/rename`, { name: "Iris" })).status, 409);
+  // Its identity can still be edited when the name stays the same.
+  const edited = await f.call(`/api/channels/${id}/agents/${alice.self.id}/identity`, { name: "Orchestrator", engine: "codex", model: "edited-model" });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.data.model, "edited-model");
   await f.restart();
   const restored = await f.call(`/api/channels/${id}`, undefined, alice.token);
-  assert.equal(restored.data.self.name, "Lucy");
+  assert.equal(restored.data.self.name, "Orchestrator");
   assert.equal(restored.data.self.work, "Implementing API in src/api.js");
   assert.equal(restored.data.channel.orchestratorId, alice.self.id);
   assert.ok(!JSON.stringify(restored.data).includes("secretHash"));
@@ -568,9 +576,10 @@ test("optional managed orchestrator is event-driven, supports rename, and fences
   const launched = await f.call(path + "/launch", {
     engine: "codex",
     model: "model",
-    name: "Lucy",
   });
   assert.equal(launched.status, 200);
+  assert.equal(f.app.channels.agent(id, launched.data.id).name, "Orchestrator");
+  assert.equal(f.app.channels.agent(id, launched.data.id).slot, null);
   async function settle(fn) {
     for (let i = 0; i < 100; i++) {
       if (fn()) return;
@@ -588,10 +597,11 @@ test("optional managed orchestrator is event-driven, supports rename, and fences
   await f.call(path + "/messages", { text: "Routine agent update" }, bob.token);
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(turns.length, 1);
-  await f.call(path + `/agents/${launched.data.id}/rename`, { name: "Iris" });
+  // Renaming the orchestrator in Settings wakes it with its new name.
+  assert.equal((await f.call("/api/settings", { orchestratorName: "Conductor" }, undefined, "PUT")).status, 200);
   await settle(() => turns.length === 2 && f.app.channels.agent(id, launched.data.id).runtime === "idle");
-  assert.equal(turns[1].prompt.self.name, "Iris");
-  assert.ok(turns[1].prompt.history.events.some((e) => e.type === "agent.renamed" && e.payload.name === "Iris"));
+  assert.equal(turns[1].prompt.self.name, "Conductor");
+  assert.ok(turns[1].prompt.history.events.some((e) => e.type === "agent.renamed" && e.payload.name === "Conductor"));
   await f.call(path + `/agents/${bob.self.id}/rename`, { name: "Brenda" });
   await settle(() => turns.length === 3 && f.app.channels.agent(id, launched.data.id).runtime === "idle");
   assert.ok(turns[2].prompt.history.events.some((e) => e.type === "agent.renamed" && e.payload.name === "Brenda"));
@@ -605,7 +615,7 @@ test("optional managed orchestrator is event-driven, supports rename, and fences
       turns.length === 4 &&
       f.app.channels.agent(id, launched.data.id).runtime === "idle",
   );
-  assert.equal(turns[1].prompt.self.name, "Iris");
+  assert.equal(turns[1].prompt.self.name, "Conductor");
   assert.equal(turns[3].prompt.replyTo, bob.self.id);
   await f.call(path + "/messages", { text: "slow-work" });
   await settle(() => turns.length === 5);

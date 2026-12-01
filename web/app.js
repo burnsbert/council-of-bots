@@ -3947,7 +3947,7 @@ function openNameListEditor(list = null, { copy = false } = {}) {
   $("name-list-editor-heading").textContent = editingNameListId ? `Edit ${list.title}` : copy ? `Copy of ${list.title}` : "Create a name list";
   $("save-name-list").textContent = editingNameListId ? "Save changes" : "Create list";
   $("name-list-title").value = !list ? "" : copy ? `${list.title} copy` : list.title;
-  $("name-list-slots").replaceChildren(...(list?.names || Array(10).fill("")).map((name, slot) => {
+  $("name-list-slots").replaceChildren(...(list?.names || Array(12).fill("")).map((name, slot) => {
     const letter = String.fromCharCode(65 + slot);
     const label = document.createElement("label");
     const input = document.createElement("input");
@@ -4036,6 +4036,7 @@ $("channel-names-reset-all").onclick = () => {
 $("workspace-settings").onclick = safely(async () => {
   const settings = await api("/settings");
   $("human-name").value = settings.humanName || "Human";
+  $("orchestrator-name").value = settings.orchestratorName || "Orchestrator";
   nameListDraft = { ...settings.nameLists };
   settingsNameLists = settings.lists;
   channelNamePlatforms = settings.namePlatforms;
@@ -4058,7 +4059,7 @@ $("workspace-settings-form").onsubmit = async (event) => {
   try {
     await api(
       "/settings",
-      { humanName: $("human-name").value, orchestratorGuidance: $("orchestrator-guidance").value, nameLists: nameListDraft },
+      { humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value, orchestratorGuidance: $("orchestrator-guidance").value, nameLists: nameListDraft },
       true,
       "PUT",
     );

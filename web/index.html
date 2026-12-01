@@ -1679,7 +1679,7 @@
               <h2 id="name-lists-title">Name Lists</h2>
               <span id="name-list-count" class="capacity-pill"></span>
             </div>
-            <p class="dialog-intro">Lists of ten first names for agents. Each platform uses its default list unless you pick another in Settings.</p>
+            <p class="dialog-intro">Lists of twelve first names for agents. Each platform uses its default list unless you pick another in Settings.</p>
           </div>
           <button type="button" id="close-name-lists" class="icon-btn" aria-label="Close name lists"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg></button>
         </div>
@@ -1718,7 +1718,7 @@
             <p id="name-list-edit-error" class="form-error" role="alert" hidden></p>
           </div>
           <div class="dialog-actions">
-            <small>Work-channel slots A through J take these names in order. Use first names: letters, apostrophes or hyphens.</small>
+            <small>Work-channel slots A through L take these names in order. Use first names: letters, apostrophes or hyphens.</small>
             <button type="button" id="cancel-name-list-edit" class="secondary">Cancel</button>
             <button id="save-name-list" class="primary" type="submit">Create list</button>
           </div>
@@ -1810,9 +1810,12 @@
         <label for="human-name">How agents address you</label>
         <input id="human-name" maxlength="80" placeholder="Human" aria-describedby="human-name-help">
         <p id="human-name-help" class="channel-help">Your preferred name or form of address. Defaults to Human. Saving informs agents in active work channels; conversation agents receive it in their next context.</p>
+        <label for="orchestrator-name">Orchestrator's name</label>
+        <input id="orchestrator-name" maxlength="40" placeholder="Orchestrator" aria-describedby="orchestrator-name-help">
+        <p id="orchestrator-name-help" class="channel-help">The name a work channel's orchestrator goes by. Defaults to Orchestrator. The orchestrator gives up its slot, so the channel can still have 12 other agents. Saving renames current orchestrators.</p>
         <section aria-labelledby="channel-names-heading" class="channel-name-settings">
           <h3 id="channel-names-heading">Agent names</h3>
-          <p id="channel-names-help" class="channel-help">Pick the name list each platform uses. Work-channel slots A through J take its names in order. A list other than the platform's default also names that platform's conversation agents that have no persona. Saving applies to new members immediately; existing agents keep their names. Create and edit lists in Name Lists.</p>
+          <p id="channel-names-help" class="channel-help">Pick the name list each platform uses. Work-channel slots A through L take its names in order. A list other than the platform's default also names that platform's conversation agents that have no persona. Saving applies to new members immediately; existing agents keep their names. Create and edit lists in Name Lists.</p>
           <label for="channel-names-platform">Platform</label>
           <select id="channel-names-platform" aria-describedby="channel-names-help"></select>
           <label for="channel-names-list">Name list</label>

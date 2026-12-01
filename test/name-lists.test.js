@@ -11,7 +11,7 @@ import {
   deleteNameList,
   deletedThemeCount,
   listNameLists,
-  migrateLegacyNames,
+  checkOrchestratorName,
   normalizeAssignments,
   resetNameList,
   resolveNameLists,
@@ -34,7 +34,7 @@ const tempRoot = (t, prefix) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 };
-const crew = ["Kirk", "Ripley", "Dallas", "Lambert", "Parker", "Brett", "Ash", "Kane", "Jonesy", "Mother"];
+const crew = ["Kirk", "Ripley", "Dallas", "Lambert", "Parker", "Brett", "Ash", "Kane", "Jonesy", "Mother", "Hicks", "Bishop"];
 const trek = builtInLists.find((list) => list.id === "star-trek");
 
 test("built-in lists: a default per platform plus themes, with every name distinct", () => {
@@ -53,7 +53,7 @@ test("built-in lists: a default per platform plus themes, with every name distin
   assert.ok(personaNames.length >= 28 && personaNames.every(Boolean));
   const used = new Set([...personaNames, "human", "everyone", "orchestrator"]);
   for (const list of builtInLists) {
-    assert.equal(list.names.length, 10, list.title);
+    assert.equal(list.names.length, 12, list.title);
     for (const name of list.names) {
       assert.match(name, /^\p{L}[\p{L}\p{M}'-]*$/u, `${list.title}: ${name}`);
       assert.ok(!used.has(key(name)), `${list.title}: ${name} is used elsewhere`);
@@ -74,11 +74,11 @@ test("the library creates, edits, resets, deletes and restores lists, and keeps 
     [{ title: "", names: crew }, 400, /title/],
     [{ title: "x".repeat(61), names: crew }, 400, /title/],
     [{ title: "st*r tr*k", names: crew }, 409, /already a list called/],
-    [{ title: "Short", names: crew.slice(0, 9) }, 400, /exactly ten/],
+    [{ title: "Short", names: crew.slice(0, 11) }, 400, /exactly twelve/],
     [{ title: "Spaces", names: ["A Name", ...crew.slice(1)] }, 400, /Slot A: use a first name/],
-    [{ title: "Reserved", names: [...crew.slice(0, 9), "Ada"] }, 400, /Slot J: Ada is reserved/],
-    [{ title: "Twice", names: [...crew.slice(0, 9), "kirk"] }, 400, /Slot J: kirk is already in this list/],
-    [null, 400, /title and ten names/],
+    [{ title: "Reserved", names: [...crew.slice(0, 11), "Ada"] }, 400, /Slot L: Ada is reserved/],
+    [{ title: "Twice", names: [...crew.slice(0, 11), "kirk"] }, 400, /Slot L: kirk is already in this list/],
+    [null, 400, /title and twelve names/],
   ]) assert.throws(() => createNameList(root, input), (e) => e.status === status && message.test(e.message));
 
   // Editing a built-in list records an edit; editing it back drops the edit.
@@ -142,6 +142,27 @@ test("Settings picks one list per platform, and lists in use never share a name"
   assert.deepEqual(readSettings(root).nameLists, { codex: "greek-gods" });
 });
 
+test("the lists in use can't include the orchestrator's name", (t) => {
+  const root = tempRoot(t, "council-list-orchestrator-");
+  const lists = () => listNameLists(root);
+  saveSettings(root, { nameLists: { codex: "star-trek" } });
+  assert.throws(() => checkOrchestratorName(root, "spock"), (e) => e.status === 409 && /spock is in the names for Codex/.test(e.message));
+  checkOrchestratorName(root, "Gandalf");
+  assert.throws(() => normalizeAssignments({ claude: "lord-of-the-rings" }, lists(), "Gandalf"), (e) => e.status === 409 && /Gandalf/.test(e.message));
+  saveSettings(root, { orchestratorName: "Gandalf" });
+  // Edits, resets and deletes that would bring the name into use are refused.
+  const claude = [...channelNames.claude];
+  claude[3] = "Gandalf";
+  assert.throws(() => updateNameList(root, "claude-default", { title: "Claude Code Default", names: claude }), (e) => e.status === 409 && /Gandalf is in the names for Claude Code/.test(e.message));
+  assert.equal(updateNameList(root, "lord-of-the-rings", { title: "LOTR", names: builtInLists.find((l) => l.id === "lord-of-the-rings").names }).title, "LOTR");
+  saveSettings(root, { orchestratorName: "Alex", nameLists: { codex: "star-trek" } });
+  assert.throws(() => deleteNameList(root, "star-trek"), (e) => e.status === 409 && /Alex is in the names for Codex/.test(e.message));
+  saveSettings(root, { orchestratorName: "Conductor", nameLists: {} });
+  updateNameList(root, "codex-default", { title: "Codex Default", names: ["Zed", ...channelNames.codex.slice(1)] });
+  saveSettings(root, { orchestratorName: "Alex" });
+  assert.throws(() => resetNameList(root, "codex-default"), (e) => e.status === 409 && /Alex is in the names for Codex/.test(e.message));
+});
+
 test("work channels name new members from their platform's list by slot", (t) => {
   const root = tempRoot(t, "council-list-channel-");
   let c = new Channels(root, { identityResolver: { resolve: () => ({}) } });
@@ -187,25 +208,22 @@ test("conversation agents without a persona or name use the list Settings picked
   assert.equal(join({ engine: "Claude Code", name: "" }).name, "Kirk");
 });
 
-test("settings refuse malformed list picks, and legacy Settings lists move into the default lists once", (t) => {
+test("settings refuse malformed list picks and orchestrator names", (t) => {
   const root = tempRoot(t, "council-list-file-");
+  for (const orchestratorName of [null, 7, "Two words", "x".repeat(41), "Ada", "human", "Everyone"])
+    assert.throws(() => saveSettings(root, { orchestratorName }), /orchestrator/);
+  assert.equal(saveSettings(root, { orchestratorName: "  Conductor " }).orchestratorName, "Conductor");
+  assert.equal(saveSettings(root, { orchestratorName: "" }).orchestratorName, "Orchestrator");
+  assert.equal(saveSettings(root, { orchestratorName: "orchestrator" }).orchestratorName, "orchestrator");
+  // Names customized in Settings before Name Lists are dropped.
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ channelNames: { codex: ["Alfred"] }, humanName: "Captain" }));
+  assert.deepEqual(readSettings(root), { humanName: "Captain" });
+  saveSettings(root, {});
+  assert.ok(!readFileSync(join(root, "settings.json"), "utf8").includes("Alfred"));
   for (const nameLists of [[], { nowhere: "star-trek" }, { codex: 7 }])
     assert.throws(() => saveSettings(root, { nameLists }), /nameLists must map platforms/);
   writeFileSync(join(root, "settings.json"), JSON.stringify({ nameLists: { codex: ["star-trek"] } }));
   assert.throws(() => readSettings(root), /Invalid Council of Bots settings: nameLists must map platforms/);
-
-  const legacy = structuredClone(channelNames);
-  legacy.codex[0] = "Alfred";
-  writeFileSync(join(root, "settings.json"), JSON.stringify({ channelNames: legacy }));
-  migrateLegacyNames(root);
-  const lists = listNameLists(root);
-  const codex = lists.find((list) => list.id === "codex-default");
-  assert.deepEqual({ title: codex.title, first: codex.names[0], edited: codex.edited }, { title: "Codex Default", first: "Alfred", edited: true });
-  assert.equal(lists.find((list) => list.id === "claude-default").edited, false);
-  // Only once: later resets stick.
-  resetNameList(root, "codex-default");
-  migrateLegacyNames(root);
-  assert.equal(resolveNameLists(root).codex[0], "Alex");
 });
 
 test("Name Lists and Settings APIs are human-only, report usage and save atomically", async (t) => {
@@ -236,8 +254,9 @@ test("Name Lists and Settings APIs are human-only, report usage and save atomica
   assert.equal(first.deletedThemes, 0);
   assert.deepEqual(first.lists.find((l) => l.id === "codex-default").usedBy, ["codex"]);
   assert.deepEqual(first.lists.find((l) => l.id === "star-trek").usedBy, []);
-  // Legacy Settings lists were carried over when the server started.
-  assert.equal(first.lists.find((l) => l.id === "grok-default").names[0], "Agatha");
+  // Names customized in Settings before Name Lists are ignored.
+  const grok = first.lists.find((l) => l.id === "grok-default");
+  assert.deepEqual({ name: grok.names[0], edited: grok.edited }, { name: channelNames.grok[0], edited: false });
 
   const created = await call("/api/name-lists", "POST", { title: "Nostromo", names: crew });
   assert.equal(created.status, 201);
@@ -276,5 +295,6 @@ test("Name Lists and Settings APIs are human-only, report usage and save atomica
   app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
   const after = (await call("/api/name-lists")).data;
   assert.ok(after.lists.some((l) => l.id === id && l.title === "Sulaco"));
-  assert.equal(after.lists.find((l) => l.id === "grok-default").names[0], "Agatha");
+  assert.equal(after.lists.find((l) => l.id === "grok-default").names[0], channelNames.grok[0]);
+  assert.equal(app.channels.join(channel, { engine: "grok", invite: app.channels.channel(channel).invite }).self.name, channelNames.grok[1]);
 });

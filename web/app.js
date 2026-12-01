@@ -834,13 +834,19 @@ function renderState() {
   const isExhausted =
     !state.room.archived && !isRunning && !!active.length && !!rounds.exhausted;
   const roundBar = $("round-bar");
-  roundBar.classList.toggle("round-exhausted", isExhausted);
   roundBar.classList.toggle("round-running", !state.room.archived && isRunning);
+  // Stopped until the person clicks Resume or Continue (or sends a message).
+  const isWaiting =
+    canResume || (isExhausted && rounds.summary?.status !== "pending");
+  roundBar.classList.toggle("round-paused", canResume);
+  roundBar.classList.toggle("round-waiting", isWaiting);
+  $("resume-round").disabled = pauseBtn.disabled;
 
   if (state.room.archived)
     $("round-status").textContent = "Conversation archived · history saved";
   else if (canResume)
-    $("round-status").textContent = "Paused · click Resume to continue.";
+    $("round-status").textContent =
+      "Paused — nothing happens until you resume.";
   else if (rounds.phase === "preparing") {
     const pending = (rounds.preparation || []).filter(
       (p) => p.status === "pending",
@@ -871,11 +877,15 @@ function renderState() {
       `${rounds.summary.name} is writing the wrap-up summary`;
   } else if (isExhausted) {
     $("round-status").textContent =
+      rounds.summary?.status === "complete"
+        ? "Resolution reached — challenge it, expand on it, or continue."
+        : `${
       rounds.stoppedEarly === "quiet"
-        ? `Settled after ${rounds.completed}/${rounds.total} rounds (all passed).`
+        ? `Your turn — everyone passed after ${rounds.completed} of ${rounds.total} rounds.`
         : rounds.total > 1
-          ? `All ${rounds.total} rounds complete — waiting for you.`
-          : "Round complete — continue or reply below.";
+          ? `Your turn — all ${rounds.total} rounds are done.`
+          : "Your turn — the round is done."
+    } Continue for more, or send a message.`;
   } else {
     const budget = state.room.roundBudget || DEFAULT_ROUND_BUDGET;
     const budgetLabel = `${budget}-round budget`;
@@ -1199,7 +1209,7 @@ function addEvent(e, forceScroll = false) {
     meta.append(time, copyBtn);
     if (e.payload.kind === "summary") {
       m.classList.add("summary-message");
-      meta.append(node("span", "Discussion summary", "summary-label"));
+      meta.append(node("span", "✓ Resolution", "summary-label"));
     }
 
     const body = node("div", undefined, "message-body");
@@ -1209,18 +1219,20 @@ function addEvent(e, forceScroll = false) {
     if (e.payload.kind === "summary") {
       const followup = node("div", undefined, "summary-followup");
       followup.append(
+        node("strong", "What next?", "summary-followup-title"),
         node(
           "p",
-          "Question the summary, request changes, or ask the council to reconsider.",
+          "Challenge the conclusion, expand on it, or continue the discussion. Each button starts a message for you to finish.",
         ),
       );
       const actions = node("div", undefined, "summary-followup-actions");
-      for (const [label, draft] of [
-        ["Ask a question", "About this summary: "],
+      for (const [label, draft, primary] of [
+        ["Challenge it", "Please reconsider this conclusion: ", true],
+        ["Expand on it", "Please go deeper on this: ", true],
         ["Request changes", "Please revise the proposed plan: "],
-        ["Reconsider", "Please reconsider this conclusion: "],
+        ["Ask a question", "About this summary: "],
       ]) {
-        const button = node("button", label);
+        const button = node("button", label, primary ? "followup-primary" : "");
         button.type = "button";
         button.onclick = () => {
           if ($("message").disabled)
@@ -1231,6 +1243,20 @@ function addEvent(e, forceScroll = false) {
         };
         actions.append(button);
       }
+      // Continue runs more rounds, exactly like the button above the composer.
+      const more = node("button", "Continue the discussion", "followup-continue");
+      more.type = "button";
+      more.onclick = () => {
+        if (!$("continue-round").disabled) return $("continue-round").click();
+        toast(
+          state?.room.archived
+            ? "Reopen this conversation to continue."
+            : state?.rounds?.paused
+              ? "Resume the conversation first."
+              : "The council is already working.",
+        );
+      };
+      actions.append(more);
       followup.append(actions);
       content.append(followup);
     }
@@ -2253,6 +2279,9 @@ $("pause-room").onclick = safely(async () => {
     renderState();
   }
 });
+
+// The same action as the header button, placed where the person is looking.
+$("resume-round").onclick = () => $("pause-room").click();
 
 $("shutdown-room").onclick = safely(async () => {
   if (!state || !roomId) return;

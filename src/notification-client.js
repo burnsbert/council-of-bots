@@ -143,7 +143,49 @@ export async function runNotificationWorker(
   }
 }
 
-export async function startNotificationHelper(input, { environment = process.env, hosted = false } = {}) {
+const startedState = (target) => ({
+  enabled: target.engine !== "claude_desktop",
+  state: target.engine === "claude_desktop" ? "verifying" : "ready",
+  engine: target.engine,
+  sessionId: target.sessionId,
+});
+const registrationError =
+  "Could not register notifications. Check membership, platform and exact session ID.";
+
+// Listens in this process, which the agent starts as a background task of its
+// own session. Claude Code delivers inbox messages from its own descendants
+// without an approval prompt, even in sessions that skip permission prompts;
+// a detached listener is reparented away from the session and gets held.
+async function runAttached(input, announce) {
+  let registered = false;
+  try {
+    await runNotificationWorker(input, {
+      ready: () => {
+        registered = true;
+        announce({ ...startedState(input.target), attached: true, pid: process.pid });
+      },
+    });
+  } catch (error) {
+    throw registered ? error : new Error(registrationError);
+  }
+  return {
+    state: "stopped",
+    attached: true,
+    engine: input.target.engine,
+    sessionId: input.target.sessionId,
+    note: "Alerts have stopped. Check your channel status before relying on them.",
+  };
+}
+
+export async function startNotificationHelper(
+  input,
+  {
+    environment = process.env,
+    hosted = false,
+    attached = false,
+    announce = (status) => console.log(JSON.stringify(status)),
+  } = {},
+) {
   input = {
     ...input,
     channelUrl: validateNotificationInput(input),
@@ -157,6 +199,7 @@ export async function startNotificationHelper(input, { environment = process.env
       "Install this platform's CLI before enabling direct notifications",
     );
   await checkNotificationTarget(input.target);
+  if (attached) return runAttached(input, announce);
   // Windows command tools may dispose their entire child process tree. Let
   // Council launch this listener outside the Antigravity command's lifetime.
   if (process.platform === "win32" && input.target.engine === "antigravity" && !hosted) {
@@ -199,19 +242,13 @@ export async function startNotificationHelper(input, { environment = process.env
     });
     child.disconnect();
     child.unref();
-    return {
-      enabled: input.target.engine !== "claude_desktop",
-      state: input.target.engine === "claude_desktop" ? "verifying" : "ready",
-      engine: input.target.engine,
-      sessionId: input.target.sessionId,
-      pid: child.pid,
-    };
+    return { ...startedState(input.target), pid: child.pid };
   } catch (error) {
     child.kill();
     throw error;
   }
 }
-export async function notificationCli() {
+export async function notificationCli(args = []) {
   let data = "";
   for await (const chunk of process.stdin) {
     data += chunk;
@@ -223,7 +260,8 @@ export async function notificationCli() {
   } catch {
     throw new Error("Provide notification settings as JSON through stdin");
   }
-  console.log(JSON.stringify(await startNotificationHelper(input)));
+  const attached = args.includes("--attached");
+  console.log(JSON.stringify(await startNotificationHelper(input, { attached })));
 }
 if (process.argv[1] === self && process.argv[2] === "--worker") {
   process.once("message", (input) => {
@@ -233,10 +271,7 @@ if (process.argv[1] === self && process.argv[2] === "--worker") {
       .then(() => process.exit(0))
       .catch(() => {
         if (process.connected)
-          process.send?.({
-            error:
-              "Could not register notifications. Check membership, platform and exact session ID.",
-          });
+          process.send?.({ error: registrationError });
         setTimeout(() => process.exit(1), 25);
       });
   });

@@ -206,7 +206,7 @@ export async function main() {
   }
   if (command === "notifications") {
     const { notificationCli } = await import("../src/notification-client.js");
-    return notificationCli();
+    return notificationCli(args);
   }
   if (command === "setup") return setup(args[0]);
   if (command === "seed-personas" || command === "seed-souls") {

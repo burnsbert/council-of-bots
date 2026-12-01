@@ -330,6 +330,7 @@ async function api(path, body, retry = true, method) {
     isMutation ||
     path.startsWith("/team-plans/") ||
     path.startsWith("/channels") ||
+    path.startsWith("/name-lists") ||
     path === "/server-status" ||
     path === "/settings";
   const r = await fetch("/api" + path, {
@@ -3721,6 +3722,7 @@ const channelUI = createChannelUI({
 safely(async () => {
   token = (await api("/bootstrap")).token;
   await loadPersonas();
+  loadNameLists().catch(() => {});
   await select();
   // Quietly detect installed local CLIs for the welcome status bar.
   loadEngines(false).catch(() => {});
@@ -3834,47 +3836,354 @@ async function restartServer(force = false) {
 }
 $("restart-server").onclick = requestRestart;
 $("restart-server-side").onclick = requestRestart;
-let channelNameDraft = {}, channelNameDefaults = {}, channelNamePlatforms = [];
-function renderChannelNameFields() {
-  const platform = $("channel-names-platform").value;
-  const names = channelNameDraft[platform];
-  $("channel-names-legend").textContent = `${channelNamePlatforms.find((p) => p.id === platform)?.label || platform} slots`;
-  const grid = $("channel-names-grid");
+// =========================================================
+// Name Lists library
+// =========================================================
+let nameLibrary = { lists: [], platforms: [], deletedThemes: 0 };
+let nameListFilter = "all", editingNameListId = null, confirmDeleteNameListId = null;
+function applyNameLibrary(data) {
+  nameLibrary = { lists: data.lists || [], platforms: data.platforms || [], deletedThemes: data.deletedThemes || 0 };
+  $("name-list-total").textContent = nameLibrary.lists.length;
+}
+async function loadNameLists() {
+  applyNameLibrary(await api("/name-lists"));
+}
+// Built-in IDs spell starred titles out, so "muppets" finds The M*ppets.
+const nameListMatches = (list, query) =>
+  `${list.title} ${list.builtIn ? list.id.replaceAll("-", " ") : ""} ${list.names.join(" ")}`.toLowerCase().includes(query);
+const listPlatformLabel = (id) => nameLibrary.platforms.find((p) => p.id === id)?.label || id;
+const nameListKind = (list) => (list.kind === "default" ? "Default" : list.builtIn ? "Theme" : "Your list");
+function renderNameListFilters() {
+  const count = (kind) => nameLibrary.lists.filter((list) => kind === "all" || list.kind === kind).length;
+  $("name-list-filters").replaceChildren(...[["all", "All"], ["default", "Defaults"], ["theme", "Themes"]].map(([id, label]) => {
+    const button = node("button", `${label} ${count(id)}`, "filter-pill" + (nameListFilter === id ? " active" : ""));
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(nameListFilter === id));
+    button.onclick = () => {
+      nameListFilter = id;
+      renderNameLists();
+    };
+    return button;
+  }));
+}
+// Runs a library change, then shows the library the server sends back.
+const nameListAction = (change, done) => safely(async () => {
+  const data = await change();
+  confirmDeleteNameListId = null;
+  applyNameLibrary(data);
+  renderNameLists();
+  if (done) toast(done(data));
+});
+function renderNameLists() {
+  renderNameListFilters();
+  $("restore-name-lists").hidden = !nameLibrary.deletedThemes;
+  $("restore-name-lists").textContent = `Restore deleted themes (${nameLibrary.deletedThemes})`;
+  const query = $("name-list-search").value.trim().toLowerCase();
+  const total = nameLibrary.lists.length;
+  const matches = nameLibrary.lists.filter((list) =>
+    (nameListFilter === "all" || list.kind === nameListFilter) && nameListMatches(list, query));
+  $("name-list-count").textContent = matches.length === total ? `${total} lists` : `${matches.length} of ${total}`;
+  const grid = $("name-list-grid");
   grid.replaceChildren();
-  names.forEach((name, slot) => {
+  for (const list of matches) {
+    const card = node("article", undefined, "persona-card name-list-card");
+    const top = node("div", undefined, "persona-card-top");
+    const head = node("div", undefined, "persona-card-head");
+    const heading = node("h3"), open = node("button", list.title, "name-list-open");
+    open.type = "button";
+    open.title = `View or edit ${list.title}`;
+    open.onclick = () => openNameListEditor(list);
+    heading.append(open);
+    head.append(heading, node("span", list.edited ? `${nameListKind(list)} · edited` : nameListKind(list), "persona-subtitle"));
+    top.append(head);
+    card.append(top);
+    // On its own row: platform labels can be long.
+    if (list.usedBy.length) {
+      const used = node("div", undefined, "name-list-used");
+      used.append(node("span", `Used for ${list.usedBy.map(listPlatformLabel).join(", ")}`, "temp-pill"));
+      card.append(used);
+    }
+    card.append(node("p", list.names.join(", "), "persona-excerpt name-list-names"));
+    const actions = node("div", undefined, "persona-card-actions");
+    const button = (text, cls, onclick) => {
+      const b = node("button", text, cls);
+      b.type = "button";
+      b.onclick = onclick;
+      actions.append(b);
+      return b;
+    };
+    if (confirmDeleteNameListId === list.id) {
+      if (list.usedBy.length)
+        actions.append(node("span", `${list.usedBy.map(listPlatformLabel).join(", ")} will go back to its default list.`, "aside-note"));
+      button("Confirm delete", "danger", nameListAction(
+        () => api(`/name-lists/${encodeURIComponent(list.id)}`, undefined, true, "DELETE"),
+        () => `Deleted ${list.title}.`,
+      ));
+      button("Keep", "text-button", () => {
+        confirmDeleteNameListId = null;
+        renderNameLists();
+      });
+    } else {
+      button("View/Edit", "ghost-btn", () => openNameListEditor(list));
+      button("Duplicate", "ghost-btn", () => openNameListEditor(list, { copy: true }));
+      if (list.builtIn && list.edited)
+        button("Reset", "ghost-btn", nameListAction(
+          () => api(`/name-lists/${encodeURIComponent(list.id)}/reset`, {}),
+          (data) => `${data.list.title} is back to its original names.`,
+        ));
+      if (list.kind !== "default")
+        button("Delete", "ghost-btn danger", () => {
+          confirmDeleteNameListId = list.id;
+          renderNameLists();
+        });
+    }
+    card.append(actions);
+    grid.append(card);
+  }
+  if (!grid.children.length) grid.append(node("p", "No name lists match that search.", "aside-note"));
+}
+function nameListEditError(message = "") {
+  $("name-list-edit-error").textContent = message;
+  $("name-list-edit-error").hidden = !message;
+}
+function showNameListsBrowse() {
+  editingNameListId = null;
+  confirmDeleteNameListId = null;
+  nameListEditError();
+  $("name-list-editor").hidden = true;
+  $("name-assign").hidden = true;
+  $("name-lists-browse").hidden = false;
+  $("name-list-tabs").hidden = false;
+  $("name-lists-tab").setAttribute("aria-pressed", "true");
+  $("name-assign-tab").setAttribute("aria-pressed", "false");
+  renderNameLists();
+}
+function openNameListEditor(list = null, { copy = false } = {}) {
+  editingNameListId = list && !copy ? list.id : null;
+  $("name-list-editor-heading").textContent = editingNameListId ? `Edit ${list.title}` : copy ? `Copy of ${list.title}` : "Create a name list";
+  $("save-name-list").textContent = editingNameListId ? "Save changes" : "Create list";
+  $("name-list-title").value = !list ? "" : copy ? `${list.title} copy` : list.title;
+  $("name-list-slots").replaceChildren(...(list?.names || Array(12).fill("")).map((name, slot) => {
     const letter = String.fromCharCode(65 + slot);
     const label = document.createElement("label");
-    label.htmlFor = `channel-slot-${letter}`;
-    label.textContent = `Slot ${letter}`;
     const input = document.createElement("input");
-    input.id = label.htmlFor;
     input.value = name;
-    input.required = true;
     input.maxLength = 40;
     input.autocomplete = "off";
-    input.oninput = () => { channelNameDraft[platform][slot] = input.value.trim(); };
-    label.append(input);
-    grid.append(label);
-  });
+    input.setAttribute("aria-label", `Slot ${letter}`);
+    label.append(node("span", letter), input);
+    return label;
+  }));
+  nameListEditError();
+  $("name-lists-browse").hidden = true;
+  $("name-list-tabs").hidden = true;
+  $("name-list-editor").hidden = false;
+  $("name-list-title").focus();
 }
-$("channel-names-platform").onchange = renderChannelNameFields;
-$("channel-names-reset-platform").onclick = () => {
-  const platform = $("channel-names-platform").value;
-  channelNameDraft[platform] = [...channelNameDefaults[platform]];
-  renderChannelNameFields();
+$("name-list-editor").onsubmit = async (event) => {
+  event.preventDefault();
+  const body = {
+    title: $("name-list-title").value,
+    names: [...$("name-list-slots").querySelectorAll("input")].map((input) => input.value),
+  };
+  $("save-name-list").disabled = true;
+  try {
+    const data = editingNameListId
+      ? await api(`/name-lists/${encodeURIComponent(editingNameListId)}`, body, true, "PUT")
+      : await api("/name-lists", body);
+    applyNameLibrary(data);
+    toast(`${editingNameListId ? "Saved" : "Created"} ${data.list.title}.`);
+    showNameListsBrowse();
+  } catch (error) {
+    nameListEditError(error.message);
+  } finally {
+    $("save-name-list").disabled = false;
+  }
 };
-$("channel-names-reset-all").onclick = () => {
-  channelNameDraft = structuredClone(channelNameDefaults);
-  renderChannelNameFields();
+$("name-lists").onclick = safely(async () => {
+  $("name-list-search").value = "";
+  nameListFilter = "all";
+  await loadNameLists();
+  resetAssignDraft();
+  showNameListsBrowse();
+  $("name-lists-dialog").showModal();
+  $("name-list-search").focus();
+});
+$("close-name-lists").onclick = () => $("name-lists-dialog").close();
+$("name-list-search").oninput = renderNameLists;
+$("new-name-list").onclick = () => openNameListEditor();
+$("back-to-name-lists").onclick = $("cancel-name-list-edit").onclick = showNameListsBrowse;
+$("restore-name-lists").onclick = nameListAction(
+  () => api("/name-lists/restore", {}),
+  (data) => `Restored ${data.restored} ${data.restored === 1 ? "theme" : "themes"}.`,
+);
+
+// Assign tab: the name list each platform uses. A list can serve one platform.
+// Changes stay in a draft until saved, so two platforms can swap lists.
+let assignDraft = {}, assignDirty = false;
+function resetAssignDraft() {
+  assignDraft = Object.fromEntries(nameLibrary.platforms.map((p) => [p.id, `${p.id}-default`]));
+  for (const list of nameLibrary.lists) for (const platform of list.usedBy) assignDraft[platform] = list.id;
+  assignDirty = false;
+}
+function assignError(message = "") {
+  $("name-assign-error").textContent = message;
+  $("name-assign-error").hidden = !message;
+}
+// A searchable list picker per platform. One is open at a time.
+let openListPicker = null;
+function closeListPicker({ focus = false } = {}) {
+  if (!openListPicker) return;
+  const { panel, button } = openListPicker;
+  openListPicker = null;
+  panel.hidden = true;
+  button.setAttribute("aria-expanded", "false");
+  if (focus) button.focus();
+}
+document.addEventListener("mousedown", (event) => {
+  if (openListPicker && !openListPicker.root.contains(event.target)) closeListPicker();
+});
+function listPicker(platform, label) {
+  const root = node("div", undefined, "list-picker");
+  const button = node("button", nameLibrary.lists.find((list) => list.id === assignDraft[platform])?.title || "", "list-picker-button");
+  button.type = "button";
+  button.id = `name-assign-${platform}`;
+  button.setAttribute("aria-haspopup", "listbox");
+  button.setAttribute("aria-expanded", "false");
+  const panel = node("div", undefined, "list-picker-panel");
+  panel.hidden = true;
+  const search = document.createElement("input");
+  search.type = "search";
+  search.placeholder = "Search by title or name…";
+  search.setAttribute("aria-label", `Search name lists for ${label}`);
+  const options = document.createElement("ul");
+  options.id = `${button.id}-options`;
+  options.setAttribute("role", "listbox");
+  options.setAttribute("aria-label", `Name lists for ${label}`);
+  search.setAttribute("aria-controls", options.id);
+  panel.append(search, options);
+  root.append(button, panel);
+  let choices = [], active = -1;
+  const choose = (list) => {
+    assignDraft[platform] = list.id;
+    assignDirty = true;
+    assignError();
+    closeListPicker();
+    renderNameAssign();
+    $(`name-assign-${platform}`).focus();
+  };
+  const highlight = (index) => {
+    active = index;
+    choices.forEach(({ item }, i) => item.classList.toggle("active", i === active));
+    const current = choices[active]?.item;
+    if (current) {
+      search.setAttribute("aria-activedescendant", current.id);
+      current.scrollIntoView({ block: "nearest" });
+    } else search.removeAttribute("aria-activedescendant");
+  };
+  const render = () => {
+    const query = search.value.trim().toLowerCase();
+    options.replaceChildren();
+    choices = [];
+    for (const [kind, heading] of [["default", "Defaults"], ["theme", "Themes"]]) {
+      const group = nameLibrary.lists.filter((list) => list.kind === kind && nameListMatches(list, query));
+      if (!group.length) continue;
+      const title = node("li", heading, "list-picker-heading");
+      title.setAttribute("role", "presentation");
+      options.append(title);
+      for (const list of group) {
+        // Platforms can share a list; say which others use it.
+        const others = Object.keys(assignDraft).filter((p) => p !== platform && assignDraft[p] === list.id);
+        const item = node("li", undefined, "list-picker-option");
+        item.id = `${button.id}-${list.id}`;
+        item.setAttribute("role", "option");
+        item.setAttribute("aria-selected", String(list.id === assignDraft[platform]));
+        item.append(node("span", list.title), node("small", others.length ? `Also used for ${others.map(listPlatformLabel).join(", ")}` : list.names.slice(0, 4).join(", ") + "…"));
+        item.onmousedown = (event) => event.preventDefault();
+        item.onclick = () => choose(list);
+        choices.push({ item, list });
+        options.append(item);
+      }
+    }
+    if (!options.children.length) options.append(node("li", "No name lists match that search.", "list-picker-empty"));
+    highlight(Math.max(0, choices.findIndex(({ list }) => list.id === assignDraft[platform])));
+  };
+  button.onclick = () => {
+    if (openListPicker?.root === root) return closeListPicker();
+    closeListPicker();
+    openListPicker = { root, panel, button };
+    panel.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    search.value = "";
+    render();
+    search.focus();
+  };
+  search.oninput = render;
+  search.onkeydown = (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (choices.length) highlight((active + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      if (choices[active]) choose(choices[active].list);
+    } else if (event.key === "Escape") {
+      // Close the picker, not the dialog.
+      event.preventDefault();
+      event.stopPropagation();
+      closeListPicker({ focus: true });
+    }
+  };
+  return root;
+}
+function renderNameAssign() {
+  closeListPicker();
+  $("name-assign-rows").replaceChildren(...nameLibrary.platforms.map(({ id: platform, label }) => {
+    if (!nameLibrary.lists.some((list) => list.id === assignDraft[platform])) assignDraft[platform] = `${platform}-default`;
+    const row = node("div", undefined, "name-assign-row");
+    const fieldLabel = node("label", label);
+    fieldLabel.htmlFor = `name-assign-${platform}`;
+    const names = nameLibrary.lists.find((list) => list.id === assignDraft[platform])?.names || [];
+    row.append(fieldLabel, listPicker(platform, label), node("p", names.join(", "), "name-assign-names"));
+    return row;
+  }));
+}
+function showNameAssign() {
+  confirmDeleteNameListId = null;
+  if (!assignDirty) resetAssignDraft();
+  assignError();
+  $("name-lists-browse").hidden = true;
+  $("name-list-editor").hidden = true;
+  $("name-assign").hidden = false;
+  $("name-lists-tab").setAttribute("aria-pressed", "false");
+  $("name-assign-tab").setAttribute("aria-pressed", "true");
+  renderNameAssign();
+}
+$("name-lists-tab").onclick = showNameListsBrowse;
+$("name-assign-tab").onclick = showNameAssign;
+$("name-assign-defaults").onclick = () => {
+  for (const platform of Object.keys(assignDraft)) assignDraft[platform] = `${platform}-default`;
+  assignDirty = true;
+  assignError();
+  renderNameAssign();
+};
+$("save-name-assign").onclick = async () => {
+  $("save-name-assign").disabled = true;
+  try {
+    await api("/settings", { nameLists: assignDraft }, true, "PUT");
+    await loadNameLists();
+    resetAssignDraft();
+    renderNameAssign();
+    toast("Name list assignments saved.");
+  } catch (error) {
+    assignError(error.message);
+  } finally {
+    $("save-name-assign").disabled = false;
+  }
 };
 $("workspace-settings").onclick = safely(async () => {
   const settings = await api("/settings");
   $("human-name").value = settings.humanName || "Human";
-  channelNameDraft = structuredClone(settings.channelNames);
-  channelNameDefaults = settings.defaultChannelNames;
-  channelNamePlatforms = settings.namePlatforms;
-  $("channel-names-platform").replaceChildren(...channelNamePlatforms.map((p) => new Option(p.label, p.id)));
-  renderChannelNameFields();
+  $("orchestrator-name").value = settings.orchestratorName || "Orchestrator";
   $("orchestrator-guidance").value = settings.orchestratorGuidance;
   $("orchestrator-default").textContent = settings.defaultOrchestratorGuidance;
   $("workspace-settings-error").hidden = true;
@@ -3892,7 +4201,7 @@ $("workspace-settings-form").onsubmit = async (event) => {
   try {
     await api(
       "/settings",
-      { humanName: $("human-name").value, orchestratorGuidance: $("orchestrator-guidance").value, channelNames: channelNameDraft },
+      { humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value, orchestratorGuidance: $("orchestrator-guidance").value },
       true,
       "PUT",
     );

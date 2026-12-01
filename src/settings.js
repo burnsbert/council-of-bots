@@ -7,12 +7,35 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { validateChannelNames } from "./channel-names.js";
+import { channelNames, isReservedName } from "./channel-names.js";
+
+// The Name Lists library checks the lists themselves; settings only holds
+// { platform: listId } for platforms that don't use their default list.
+function validateNameListChoices(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+    Object.entries(value).some(([platform, id]) => !Object.hasOwn(channelNames, platform) || typeof id !== "string"))
+    throw new Error("nameLists must map platforms to name list IDs");
+}
 
 export function validateHumanName(value) {
   if (typeof value !== "string" || value.trim().length > 80 || /[\x00-\x1f\x7f]/.test(value))
     throw new Error("How agents address you must be a single line of text up to 80 characters");
   return value.trim() || "Human";
+}
+
+// The orchestrator gives up its slot and goes by this name, so it must be a
+// valid first name that no other agent can take.
+export function validateOrchestratorName(value) {
+  const name = typeof value === "string" ? value.trim() : "";
+  if (typeof value !== "string" || name.length > 40 || (name && !/^\p{L}[\p{L}\p{M}'-]*$/u.test(name)))
+    throw new Error("The orchestrator's name must be a first name of up to 40 letters, apostrophes or hyphens");
+  if (name && name.toLowerCase() !== "orchestrator" && isReservedName(name))
+    throw new Error(`${name} is reserved; choose another name for the orchestrator`);
+  return name || "Orchestrator";
+}
+
+export function orchestratorName(root) {
+  return readSettings(root).orchestratorName || "Orchestrator";
 }
 
 export function humanAddress(root) {
@@ -45,8 +68,11 @@ export function readSettings(root) {
       throw new Error(
         "orchestratorGuidance must be text up to 16000 characters",
       );
-    if (settings.channelNames !== undefined) validateChannelNames(settings.channelNames);
+    // Names customized in Settings before Name Lists are discarded.
+    delete settings.channelNames;
+    if (settings.nameLists !== undefined) validateNameListChoices(settings.nameLists);
     if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
+    if (settings.orchestratorName !== undefined) settings.orchestratorName = validateOrchestratorName(settings.orchestratorName);
     return settings;
   } catch (e) {
     if (e.code === "ENOENT") return {};
@@ -55,8 +81,9 @@ export function readSettings(root) {
 }
 export function saveSettings(root, patch) {
   const settings = { ...readSettings(root), ...patch };
-  if (settings.channelNames !== undefined) validateChannelNames(settings.channelNames);
+  if (settings.nameLists !== undefined) validateNameListChoices(settings.nameLists);
   if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
+  if (settings.orchestratorName !== undefined) settings.orchestratorName = validateOrchestratorName(settings.orchestratorName);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const temp = join(root, `.settings-${randomUUID()}.tmp`);
   try {

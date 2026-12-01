@@ -10,8 +10,19 @@ import { TeamPlanner } from "./team-planner.js";
 import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { channelHttp } from "./channel-http.js";
-import { readSettings, saveSettings, validateHumanName, humanAddress } from "./settings.js";
-import { channelNames, resolveChannelNames, validateChannelNames } from "./channel-names.js";
+import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, orchestratorName, humanAddress } from "./settings.js";
+import {
+  assignedLists,
+  checkOrchestratorName,
+  createNameList,
+  deleteNameList,
+  deletedThemeCount,
+  listNameLists,
+  normalizeAssignments,
+  resetNameList,
+  restoreNameLists,
+  updateNameList,
+} from "./name-lists.js";
 import { invitationPlatforms } from "./notification-instructions.js";
 import { defaultOrchestratorGuidance } from "./orchestrator.js";
 import { restartProcess } from "./restart.js";
@@ -273,12 +284,23 @@ export async function startServer({
               fail(400, "Orchestrator guidance must be text up to 16000 characters");
             patch.orchestratorGuidance = body.orchestratorGuidance.trim();
           }
-          if (Object.hasOwn(body, "channelNames")) {
-            try { patch.channelNames = validateChannelNames(body.channelNames); }
+          if (Object.hasOwn(body, "channelNames"))
+            fail(400, "Name lists are now edited in the Name Lists library. Reload this page.");
+          const previousOrchestrator = orchestratorName(root);
+          if (Object.hasOwn(body, "orchestratorName")) {
+            try { patch.orchestratorName = validateOrchestratorName(body.orchestratorName); }
             catch (error) { fail(400, error.message); }
+          }
+          const orchestrator = patch.orchestratorName ?? previousOrchestrator;
+          if (Object.hasOwn(body, "nameLists")) patch.nameLists = normalizeAssignments(body.nameLists, listNameLists(root), orchestrator);
+          else if (orchestrator !== previousOrchestrator) checkOrchestratorName(root, orchestrator);
+          if (orchestrator !== previousOrchestrator) {
+            const channel = channels.orchestratorNameInUse(orchestrator);
+            if (channel) fail(409, `${orchestrator} is already an agent's name in ${channel}. Choose another name for the orchestrator.`);
           }
           if (!Object.keys(patch).length) fail(400, "No supported settings supplied");
           saveSettings(root, patch);
+          if (orchestrator !== previousOrchestrator) channels.renameOrchestrators();
           if (patch.humanName !== undefined && patch.humanName !== previousHumanName) {
             for (const channel of channels.all("SELECT id FROM channels WHERE archived=0 AND endedAt IS NULL"))
               channels.event(channel.id, "human.address-changed", { ...humanAddress(root), oldName: previousHumanName }, "human");
@@ -289,10 +311,31 @@ export async function startServer({
           orchestratorGuidance: settings.orchestratorGuidance || "",
           defaultOrchestratorGuidance,
           humanName: settings.humanName || "Human",
-          channelNames: resolveChannelNames(settings.channelNames),
-          defaultChannelNames: channelNames,
+          orchestratorName: settings.orchestratorName || "Orchestrator",
+          nameLists: assignedLists(root),
+          lists: listNameLists(root).map(({ id, title, names, kind }) => ({ id, title, names, kind })),
           namePlatforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
         });
+      }
+      if (path === "/api/name-lists" || path.startsWith("/api/name-lists/")) {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        const library = () => {
+          const lists = listNameLists(root), assigned = assignedLists(root, lists);
+          return {
+            lists: lists.map((list) => ({ ...list, usedBy: Object.keys(assigned).filter((p) => assigned[p] === list.id) })),
+            platforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
+            deletedThemes: deletedThemeCount(root),
+          };
+        };
+        const match = path.match(/^\/api\/name-lists\/([^/]+)(\/reset)?$/);
+        const id = match && decodeURIComponent(match[1]);
+        if (path === "/api/name-lists" && req.method === "GET") return json(res, 200, library());
+        if (path === "/api/name-lists" && req.method === "POST") return json(res, 201, { list: createNameList(root, body), ...library() });
+        if (path === "/api/name-lists/restore" && req.method === "POST") return json(res, 200, { ...restoreNameLists(root), ...library() });
+        if (match && match[2] && req.method === "POST") return json(res, 200, { list: resetNameList(root, id), ...library() });
+        if (match && !match[2] && req.method === "PUT") return json(res, 200, { list: updateNameList(root, id, body), ...library() });
+        if (match && !match[2] && req.method === "DELETE") return json(res, 200, { ...deleteNameList(root, id), ...library() });
+        fail(404, "Not found");
       }
       if (path === "/api/restart" && req.method === "POST") {
         if (!isBrowser && !isControl) fail(401, "Authentication required");

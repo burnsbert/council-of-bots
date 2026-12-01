@@ -171,7 +171,6 @@ test("managed prompt receipts exclude omitted messages and are recorded on accep
   await f.app.channelSessions.launch(channel, {
     engine: "codex",
     model: "fixture",
-    name: "Coordinator",
   });
   for (let i = 0; !accept && i < 100; i++)
     await new Promise((r) => setTimeout(r, 10));
@@ -180,7 +179,7 @@ test("managed prompt receipts exclude omitted messages and are recorded on accep
   accept();
   assert.equal(
     message(c.history(channel, null), human.id).seenBy[0].name,
-    "Coordinator",
+    "Orchestrator",
   );
   accept();
   finish();

@@ -2794,7 +2794,8 @@ dialog h2 {
   color: var(--accent);
 }
 
-#library-grid {
+#library-grid,
+#name-list-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 11px;
@@ -3074,7 +3075,8 @@ dialog h2 {
   .participant-columns {
     grid-template-columns: 1fr;
   }
-  #library-grid {
+  #library-grid,
+  #name-list-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -3126,7 +3128,8 @@ dialog h2 {
   .field-row-3 {
     grid-template-columns: 1fr;
   }
-  #library-grid {
+  #library-grid,
+  #name-list-grid {
     grid-template-columns: 1fr;
   }
 }

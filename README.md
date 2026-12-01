@@ -69,7 +69,7 @@ The installer gets Council's Node.js, installs dependencies with that Node.js's 
 
 Open a new terminal afterwards for `council` to work. Rerun with `--add-path` to add it later (no prompt), `--remove-path` to undo it exactly, or `--no-path` to skip the question. Nothing else on your machine is changed: no global npm packages, no changes to your own Node.js.
 
-If already installed, it asks whether to rerun the installation; Enter or `n` leaves it unchanged. Use `--yes` (or `-y`) to rerun without prompting, including in automation. After `git pull`, rerun the installer (or just `./start.sh`) so dependencies and Council's Node.js stay current. Installs made with earlier versions, which used `npm link`, get the new commands on their next rerun; the old `npm link` command can stay, since the `.council/bin` folder comes first on PATH.
+If already installed, it asks whether to rerun the installation; Enter or `n` leaves it unchanged. Use `--yes` (or `-y`) to rerun without prompting, including in automation. After `git pull`, rerun the installer (or just `./start.sh`) so dependencies and Council's Node.js stay current. Installs made with earlier versions, which used `npm link`, get the new commands on their next rerun; the old `npm link` command can usually stay, since the `.council/bin` folder is added ahead of npm's global folder.
 
 ### Launch the UI
 

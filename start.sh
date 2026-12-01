@@ -4,12 +4,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 . "$SCRIPT_DIR/scripts/ensure-node.sh"
+council_use_windows_script "$SCRIPT_DIR/start.ps1" ${1+"$@"}
 council_find_node "$SCRIPT_DIR" || exit 1
 NODE="$COUNCIL_NODE_BIN"
 
 needs_install() {
   [ ! -f "$SCRIPT_DIR/node_modules/.package-lock.json" ] && return 0
-  [ ! -f "$SCRIPT_DIR/.council/bin/council" ] && return 0
+  # Missing command, or one made for a different Node.js (an earlier fallback).
+  grep -qF "$NODE" "$SCRIPT_DIR/.council/bin/council" 2>/dev/null || return 0
   "$NODE" -e '
     const fs = require("node:fs");
     const path = require("node:path");

@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
 import {
+  chmodSync,
   cpSync,
   accessSync,
   constants,
@@ -159,6 +160,61 @@ test("startup file follows the login shell and what macOS bash reads", (t) => {
   assert.equal(pick("", "darwin"), join(home, ".zshrc"));
 });
 
+test("PATH block keeps bytes outside it and writes non-ASCII folders as UTF-8", (t) => {
+  const home = temporary(t);
+  const file = join(home, ".zshrc");
+  const original = Buffer.from([0x23, 0x20, 0xe9, 0xff, 0x0a]); // "# \xe9\xff\n", not UTF-8
+  writeFileSync(file, original);
+  const dir = "/Users/zoë/Жу/.council/bin";
+  addPathBlock(file, dir);
+  const added = readFileSync(file);
+  assert.deepEqual(added.subarray(0, original.length), original);
+  assert.ok(added.includes(Buffer.from(dir, "utf8")));
+  assert.ok(hasPathBlock(file, dir));
+  removePathBlock(file);
+  assert.deepEqual(readFileSync(file), original);
+});
+
+test(
+  "a PATH check that fails explains what to do instead of crashing the install",
+  // On Windows the check really runs; elsewhere powershell.exe is missing.
+  { skip: process.platform === "win32" },
+  async () => {
+    const out = collect();
+    assert.equal(await offerPath("C:\\c\\.council\\bin", { platform: "win32", output: out.output }), false);
+    assert.match(out.text(), /Could not read your user PATH[\s\S]*add this folder to PATH yourself/i);
+  },
+);
+
+test(
+  "macOS older than 13.5 skips the Node.js 24 download and uses the Node.js on PATH",
+  { skip: process.platform !== "darwin" },
+  async (t) => {
+    const root = temporary(t);
+    for (const name of ["ensure-node.sh", "node-runtime.txt"])
+      put(join(root, "scripts", name), readFileSync(join(source, "scripts", name)));
+    const fake = join(root, "fake-bin");
+    const calls = join(root, "curl-calls");
+    put(join(fake, "curl"), `#!/bin/sh\necho "$@" >> '${calls}'\nexit 22\n`);
+    put(join(fake, "sw_vers"), '#!/bin/sh\necho "$FAKE_MACOS"\n');
+    for (const name of ["curl", "sw_vers"]) chmodSync(join(fake, name), 0o755);
+    const env = { ...process.env, PATH: `${fake}:${dirname(process.execPath)}:/usr/bin:/bin` };
+    delete env.COUNCIL_NODE;
+    const find = (version) =>
+      exec("bash", ["-c", '. "$1/scripts/ensure-node.sh"; council_find_node "$1" && echo "$COUNCIL_NODE_BIN"', "bash", root], {
+        env: { ...env, FAKE_MACOS: version },
+      });
+    const pathNode = join(dirname(process.execPath), "node");
+    assert.equal((await find("12.7.6")).stdout.trim(), pathNode);
+    assert.equal((await find("13.4.1")).stdout.trim(), pathNode);
+    assert.equal(existsSync(calls), false);
+    // 13.5 and later try the download (the fake curl fails, so it falls back).
+    assert.equal((await find("13.5")).stdout.trim(), pathNode);
+    assert.match(readFileSync(calls, "utf8"), /nodejs\.org\/dist\/v24\./);
+    assert.equal(existsSync(join(root, ".council", "download")), false);
+  },
+);
+
 test(
   "PATH block works in sh for folders with quotes, dollars and spaces",
   { skip: process.platform === "win32" },
@@ -216,15 +272,22 @@ test(
   { skip: process.platform !== "win32" || !process.env.CI },
   async (t) => {
     const dir = temporary(t);
+    // Each script gets its own folder: the restore below runs after the
+    // test's temporary folder is already gone.
     const ps = async (code) => {
-      const file = join(dir, `${Math.random().toString(36).slice(2)}.ps1`);
-      writeFileSync(file, code);
-      const env = { ...process.env };
-      for (const key of Object.keys(env))
-        if (key.toLowerCase() === "psmodulepath") delete env[key];
-      return (
-        await exec("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env })
-      ).stdout.trim();
+      const scripts = mkdtempSync(join(tmpdir(), "council-ps-"));
+      try {
+        const file = join(scripts, "run.ps1");
+        writeFileSync(file, code);
+        const env = { ...process.env };
+        for (const key of Object.keys(env))
+          if (key.toLowerCase() === "psmodulepath") delete env[key];
+        return (
+          await exec("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env })
+        ).stdout.trim();
+      } finally {
+        rmSync(scripts, { recursive: true, force: true });
+      }
     };
     const read =
       "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'); " +
@@ -400,7 +463,7 @@ mkdirSync(join(${JSON.stringify(root)}, "node_modules", "dep-a"), { recursive: t
 mkdirSync(join(${JSON.stringify(root)}, ".council", "bin"), { recursive: true });
 writeFileSync(join(${JSON.stringify(root)}, "node_modules", ".package-lock.json"), "{}");
 writeFileSync(join(${JSON.stringify(root)}, "node_modules", "dep-a", "package.json"), "{}");
-writeFileSync(join(${JSON.stringify(root)}, ".council", "bin", "council"), "");
+writeFileSync(join(${JSON.stringify(root)}, ".council", "bin", "council"), "exec '" + process.env.COUNCIL_NODE + "' cli");
 `,
   );
   put(
@@ -423,8 +486,9 @@ appendFileSync(${JSON.stringify(log)}, "cli:" + process.argv.slice(2).join(",") 
   // Missing dependency -> start.sh runs install before launching.
   rmSync(join(root, "node_modules", "dep-a"), { recursive: true, force: true });
   await run("start.sh", ["--no-open"]);
-  // Missing council command (an install from before .council/bin) -> install.
-  rmSync(join(root, ".council", "bin", "council"));
+  // A council command made for another Node.js (an earlier fallback, or an
+  // install from before .council/bin) -> install again.
+  writeFileSync(join(root, ".council", "bin", "council"), "exec '/old/nvm/node' cli");
   await run("start.sh", ["--no-open"]);
   // Zero-arg restart-server.sh invokes restart.
   await run("restart-server.sh");
@@ -468,6 +532,7 @@ appendFileSync(${JSON.stringify(log)}, "install:" + process.argv.slice(2).join("
 mkdirSync(join(${JSON.stringify(root)}, "node_modules", "@scope", "dep-a"), { recursive: true });
 mkdirSync(join(${JSON.stringify(root)}, ".council", "bin"), { recursive: true });
 writeFileSync(join(${JSON.stringify(root)}, ".council", "bin", "council.cmd"), "");
+writeFileSync(join(${JSON.stringify(root)}, ".council", "bin", "council"), "exec '" + process.execPath.replaceAll("\\\\", "/") + "' cli");
 writeFileSync(join(${JSON.stringify(root)}, "node_modules", ".package-lock.json"), "{}");
 writeFileSync(join(${JSON.stringify(root)}, "node_modules", "@scope", "dep-a", "package.json"), "{}");
 `,

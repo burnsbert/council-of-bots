@@ -129,23 +129,29 @@ export function pathBlock(dir) {
   return `${begin}\nexport PATH="${quoted}:$PATH"\n${end}\n`;
 }
 
-const readText = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
+// Startup files are handled byte for byte (latin1), so text in any encoding
+// outside the block comes back unchanged. The block itself is UTF-8.
+const readText = (file) =>
+  existsSync(file) ? readFileSync(file, "latin1") : "";
+const writeText = (file, text) => writeFileSync(file, text, "latin1");
+const blockText = (dir) =>
+  Buffer.from(pathBlock(dir), "utf8").toString("latin1");
 
 export function hasPathBlock(file, dir) {
-  return readText(file).includes(pathBlock(dir));
+  return readText(file).includes(blockText(dir));
 }
 
 export function addPathBlock(file, dir) {
   const rest = stripBlocks(readText(file));
   const base = rest === "" ? "" : `${rest.endsWith("\n") ? rest : `${rest}\n`}\n`;
-  writeFileSync(file, base + pathBlock(dir));
+  writeText(file, base + blockText(dir));
 }
 
 export function removePathBlock(file) {
   const text = readText(file);
   const rest = stripBlocks(text);
   if (rest === text) return false;
-  writeFileSync(file, rest);
+  writeText(file, rest);
   return true;
 }
 
@@ -202,10 +208,16 @@ export async function offerPath(
     say(`Your shell isn't zsh or bash, so add this folder to PATH yourself:\n  ${dir}`);
     return false;
   }
-  const present =
-    platform === "win32"
-      ? windowsUserPath("check", dir) === "present"
-      : hasPathBlock(startupFile, dir);
+  let present;
+  try {
+    present =
+      platform === "win32"
+        ? windowsUserPath("check", dir) === "present"
+        : hasPathBlock(startupFile, dir);
+  } catch (error) {
+    say(`Could not read ${where} (${error.message}). Add this folder to PATH yourself:\n  ${dir}`);
+    return false;
+  }
   if (present) {
     say(`Council's command folder is already in ${where}.`);
     return true;

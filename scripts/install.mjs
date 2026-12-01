@@ -20,9 +20,13 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = new Set(process.argv.slice(2));
 const skipPath = args.has("--no-path") || args.has("--no-link");
 const skipInstall = args.has("--no-install");
-// install.sh passes the Node.js it chose. process.execPath can be a versioned
-// path (Homebrew's Cellar) that disappears on upgrade.
-const node = process.env.COUNCIL_NODE || process.execPath;
+// install.sh passes the Node.js it chose: on macOS and Linux process.execPath
+// can be a versioned path (Homebrew's Cellar) that disappears on upgrade. On
+// Windows process.execPath keeps the path Node.js was started by.
+const node =
+  process.platform === "win32"
+    ? process.execPath
+    : process.env.COUNCIL_NODE || process.execPath;
 const bin = commandDir(root);
 const command = join(bin, process.platform === "win32" ? "council.cmd" : "council");
 

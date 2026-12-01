@@ -14,6 +14,9 @@ council_node_works() {
 council_node_platform() {
   case "$(uname -s)" in
     Darwin)
+      # Node.js 24 needs macOS 13.5 or newer. Older Macs use their own Node.js.
+      sw_vers -productVersion 2>/dev/null |
+        awk -F. '{ exit !($1 > 13 || ($1 == 13 && $2 >= 5)) }' || return 0
       # A terminal running under Rosetta reports x86_64 on Apple silicon.
       if [ "$(sysctl -in hw.optional.arm64 2>/dev/null)" = 1 ]; then
         echo darwin-arm64
@@ -130,6 +133,18 @@ council_find_node() {
   fi
   echo "Error: Council of Bots needs Node.js 22.13 or newer." >&2
   echo "It could not download its own copy, and the Node.js on your PATH is missing or older." >&2
-  echo "Install Node.js 24 from https://nodejs.org/ and run this script again." >&2
+  echo "Install Node.js 22.13 or newer (24 recommended) from https://nodejs.org/ and run this script again." >&2
   return 1
+}
+
+# Git Bash, MSYS2 and Cygwin on Windows: run the PowerShell version of the
+# script instead, which sets up Council's Windows Node.js.
+council_use_windows_script() {
+  case "$(uname -s)" in
+    MINGW* | MSYS* | CYGWIN*) ;;
+    *) return 0 ;;
+  esac
+  local script=$1
+  shift
+  exec env -u PSModulePath powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$script")" ${1+"$@"}
 }

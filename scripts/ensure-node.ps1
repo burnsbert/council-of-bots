@@ -48,10 +48,14 @@ function Install-CouncilNode([string]$Root, $Asset) {
   Push-Location -LiteralPath $tmp
   try {
     $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    $downloaded = $false
     if (Test-Path -LiteralPath $curl) {
       & $curl -fL --progress-bar --retry 2 -o $Asset.File $url
-      if ($LASTEXITCODE -ne 0) { throw "The Node.js download failed." }
-    } else {
+      $downloaded = $LASTEXITCODE -eq 0
+    }
+    if (-not $downloaded) {
+      # PowerShell's own download follows the Windows proxy settings, which
+      # curl.exe ignores.
       $ProgressPreference = 'SilentlyContinue'
       Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $Asset.File -ErrorAction Stop
     }
@@ -82,6 +86,7 @@ function Install-CouncilNode([string]$Root, $Asset) {
   } catch {
     Write-Warning "Could not replace $dest. If the Council server is running, stop it and run this script again. ($($_.Exception.Message))"
     if (-not (Test-Path -LiteralPath $dest) -and (Test-Path -LiteralPath $old)) { Rename-Item -LiteralPath $old -NewName 'node' }
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     return $false
   }
   Remove-Item -LiteralPath $tmp, $old -Recurse -Force -ErrorAction SilentlyContinue
@@ -96,7 +101,9 @@ function Find-CouncilNode([string]$Root) {
   $own = Join-Path $Root '.council\node\node.exe'
   $asset = Get-CouncilNodeAsset $Root
   if ($asset) {
-    if ((Test-Path -LiteralPath $own) -and ((& $own -v) -eq $asset.Version)) { return $own }
+    $have = ''
+    if (Test-Path -LiteralPath $own) { try { $have = & $own -v } catch { $have = '' } }
+    if ($have -eq $asset.Version) { return $own }
     if (Install-CouncilNode $Root $asset) { return $own }
   }
   # An older copy from an earlier install still works while offline.
@@ -106,5 +113,5 @@ function Find-CouncilNode([string]$Root) {
     Write-Host "Using the Node.js on your PATH ($($system.Source))."
     return $system.Source
   }
-  throw "Council of Bots needs Node.js 22.13 or newer. It could not download its own copy, and the Node.js on your PATH is missing or older. Install Node.js 24 from https://nodejs.org/ and run this script again."
+  throw "Council of Bots needs Node.js 22.13 or newer. It could not download its own copy, and the Node.js on your PATH is missing or older. Install Node.js 22.13 or newer (24 recommended) from https://nodejs.org/ and run this script again."
 }

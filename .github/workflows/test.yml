@@ -75,6 +75,12 @@ jobs:
           .\.council\bin\council.cmd status; Check 'status'
           .\.council\bin\council.cmd stop; Check 'stop'
           if (-not ((node -v) -like 'v20.*')) { throw 'the Node.js on PATH changed' }
+          # Git Bash users who run the .sh scripts are handed to the PowerShell ones.
+          if (Test-Path $bash) {
+            & $bash -c './install.sh --yes --no-path --port 4599 2>&1 | tee second.log'; Check 'Git Bash install.sh'
+            if (Select-String -Path second.log -Pattern 'Downloading Node.js' -Quiet) { throw 'downloaded again' }
+            .\.council\bin\council.cmd --version; Check 'council.cmd after Git Bash install'
+          }
           .\install.cmd --add-path; Check 'add-path'
           $bin = Join-Path $PWD '.council\bin'
           $raw = (Get-Item HKCU:\Environment).GetValue('Path', '', 'DoNotExpandEnvironmentNames')

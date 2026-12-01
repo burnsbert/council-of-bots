@@ -124,5 +124,10 @@ jobs:
           if ((.\.council\bin\council.cmd --version) -ne '9.9.9') { throw 'version was not updated' }
           if (-not ((.\.council\bin\council.cmd status) -match 'running at http://127.0.0.1:4599')) { throw 'not running again on the saved port' }
           .\.council\bin\council.cmd stop; Check 'stop after update'
+          # A bad option must come back as exit code 2 through update.cmd. Clear
+          # it afterwards so this deliberate failure doesn't fail the step.
+          $PSNativeCommandUseErrorActionPreference = $false
           .\update.cmd --bogus
-          if ($LASTEXITCODE -ne 2) { throw "update.cmd passed on exit code $LASTEXITCODE, expected 2" }
+          $code = $LASTEXITCODE
+          if ($code -ne 2) { throw "update.cmd passed on exit code $code, expected 2" }
+          $global:LASTEXITCODE = 0

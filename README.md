@@ -28,21 +28,9 @@ The invitation's `127.0.0.1` URL works on the computer running Council of Bots. 
 
 ## Install and run
 
-Works on macOS, Windows and Linux, and you don't need to set up Node.js first. The installer downloads Council's own copy of Node.js 24 (about 50 MB, checked against the checksums in `scripts/node-runtime.txt`) into `.council/node` inside the clone, so the Node.js on your PATH is never changed, and switching it later with nvm or Homebrew can't break Council. Where no download is available (offline, or a platform other than x64 or ARM64 macOS, Windows or Linux), it uses your own Node.js 22.13 or newer instead; set `COUNCIL_NODE` to a Node.js path to choose one yourself. No database installation or frontend build is required. Each agent CLI uses its own account or provider credentials.
+Council of Bots runs on macOS, Windows and Linux. You don't need to install Node.js first.
 
-The installer suggests an unused local port and lets you enter another. Use `./install.sh --port 4500` or `.\install.cmd --port 4500` to select one explicitly (`--yes` also confirms a reinstall). Noninteractive installation uses the suggested port when `--port` is omitted. The choice is stored in `settings.json` in the user's Council of Bots data directory, never in the repository. `COUNCIL_PORT` / `CONVERSO_PORT` override the saved setting; without either, existing installations retain the default of 4317 until configured. Restart an already running server from the CLI (`./restart-server.sh`, `.\restart-server.cmd`, or `council-of-bots restart`) to apply a changed port; the web UI's **Restart server** button intentionally reconnects on the current port.
-
-After pulling UI or server changes, restart the daemon with `./restart-server.sh` or `.\restart-server.cmd` (which do not open a browser window), then reload the page. The daemon serves a consistent snapshot of its frontend assets so newer HTML cannot be mixed with an older running API/router.
-
-Clone the repository and run the top-level script for your platform:
-
-| Action  | macOS & Linux         | Windows (PowerShell or cmd) |
-| ------- | --------------------- | --------------------------- |
-| Start   | `./start.sh`          | `.\start.cmd`               |
-| Install | `./install.sh`        | `.\install.cmd`             |
-| Restart | `./restart-server.sh` | `.\restart-server.cmd`      |
-
-**macOS / Linux:**
+**macOS / Linux**
 
 ```sh
 git clone https://github.com/burnsbert/council-of-bots.git
@@ -50,7 +38,7 @@ cd council-of-bots
 ./start.sh
 ```
 
-**Windows (PowerShell or cmd):**
+**Windows** (PowerShell or Command Prompt)
 
 ```powershell
 git clone https://github.com/burnsbert/council-of-bots.git
@@ -58,30 +46,69 @@ cd council-of-bots
 .\start.cmd
 ```
 
-The `.cmd` files run the matching `.ps1` scripts without changing PowerShell's execution policy. If your policy already allows local scripts, `.\start.ps1` and the others work the same way.
+On the first run, `start` installs everything, starts the server and opens the web UI. The installer asks two questions: which local port to use, and whether to add the `council` command to your PATH.
 
-`start.sh` / `start.cmd` installs dependencies and seeds personas if not yet installed (including the `council` command after you pull this version of the installer), starts the server if it is not already running, and opens the web UI in your default browser. `restart-server.sh` / `restart-server.cmd` cleanly stops and restarts the local server. `install.sh` / `install.cmd` installs without launching.
+### What the installer does
 
-The installer gets Council's Node.js, installs dependencies with that Node.js's own npm (`npm ci`), copies the default persona templates from `persona-templates/` into `personas/` inside your Council of Bots data directory (without overwriting edits), and creates the `council`, `council-of-bots` and `converso` commands in `.council/bin`. It then asks before adding that folder to your PATH:
+- Downloads Council's own Node.js 24 (about 50 MB, checked against `scripts/node-runtime.txt`) into `.council/node` inside this folder. The Node.js on your PATH is never used or changed, so switching it later with nvm or Homebrew can't break Council.
+- Installs dependencies with that Node.js's own npm (`npm ci`).
+- Copies the default personas into your data folder without overwriting your edits.
+- Creates the `council`, `council-of-bots` and `converso` commands in `.council/bin`.
+- Asks before adding `.council/bin` to your PATH:
+  - macOS and Linux: three marked lines at the end of your shell's startup file (`~/.zshrc` for zsh; `~/.bashrc` on Linux or `~/.bash_profile` on macOS for bash). Other shells get the folder to add yourself.
+  - Windows: your user PATH, never the system PATH. Entries such as `%USERPROFILE%\bin` stay as they are.
 
-- macOS and Linux: it adds three marked lines to the startup file of your login shell (`~/.zshrc` for zsh; `~/.bashrc` on Linux or `~/.bash_profile` on macOS for bash). Other shells get the folder to add yourself.
-- Windows: it adds the folder to your user PATH (never the system PATH), keeping entries such as `%USERPROFILE%\bin` as they are.
+Nothing else on your computer changes: no global npm packages and no changes to your own Node.js. No database or frontend build is needed, and each agent CLI keeps using its own account.
 
-Open a new terminal afterwards for `council` to work. Rerun with `--add-path` to add it later (no prompt), `--remove-path` to undo it exactly, or `--no-path` to skip the question. Nothing else on your machine is changed: no global npm packages, no changes to your own Node.js.
+If Council can't use its own Node.js (offline, macOS older than 13.5, or a platform other than x64 or ARM64), it uses your Node.js 22.13 or newer instead. Set `COUNCIL_NODE` to a Node.js path to choose one yourself.
 
-If already installed, it asks whether to rerun the installation; Enter or `n` leaves it unchanged. Use `--yes` (or `-y`) to rerun without prompting, including in automation. After `git pull`, rerun the installer (or just `./start.sh`) so dependencies and Council's Node.js stay current. Installs made with earlier versions, which used `npm link`, get the new commands on their next rerun; the old `npm link` command can usually stay, since the `.council/bin` folder is added ahead of npm's global folder.
+### Scripts
 
-### Launch the UI
+| Action                               | macOS & Linux         | Windows                 |
+| ------------------------------------ | --------------------- | ----------------------- |
+| Install if needed and open the UI    | `./start.sh`          | `.\start.cmd`           |
+| Install (first time or again)        | `./install.sh`        | `.\install.cmd`         |
+| Restart the server without a browser | `./restart-server.sh` | `.\restart-server.cmd`  |
 
-To start the server (if it is not already running) and open the web UI in your default browser:
+The Windows `.cmd` files run the matching `.ps1` scripts without changing PowerShell's execution policy. If your policy already allows local scripts, the `.ps1` files work too.
+
+### Installer options
+
+| Option          | Effect                                                    |
+| --------------- | --------------------------------------------------------- |
+| `--port 4500`   | Use this port instead of the suggested free one.          |
+| `--yes`, `-y`   | Rerun an existing install without asking.                 |
+| `--no-path`     | Skip the PATH question.                                   |
+| `--add-path`    | Only add `.council/bin` to PATH, without asking.          |
+| `--remove-path` | Only undo the PATH change, exactly as it was made.        |
+
+Open a new terminal after adding the PATH for `council` to work there. Without it, run the command by its full path, for example `~/src/council-of-bots/.council/bin/council`.
+
+### Update
 
 ```sh
+git pull
+council stop
+./install.sh --yes      # Windows: .\install.cmd --yes
 council
 ```
 
-(`council-of-bots`, `council launch` and `council open` all do the same thing.) The commands run this checkout, so keep it in place; if you move it, run the installer again. Without PATH changes, run the command by its full path, for example `~/src/council-of-bots/.council/bin/council`.
+Stopping first lets the installer keep your current port; while the server runs, the installer sees that port as busy and suggests another. Stopping ends agents in active conversations, as a restart does. `council` then starts the updated server and opens the UI. Installs from versions that used `npm link` get the new commands on their next install. The old command can usually stay, because `.council/bin` comes ahead of npm's global folder on PATH.
+
+### Port
+
+The installer suggests a free local port. Your choice is saved in `settings.json` in your data folder, never in the repository. `COUNCIL_PORT` (or `CONVERSO_PORT`) overrides it, and installs from before this setting existed keep the default, 4317. To apply a new port, restart from the command line (`council restart` or the restart script); the **Restart Server** button keeps the current port.
+
+### Uninstall
+
+1. Undo the PATH change: `./install.sh --remove-path` (Windows: `.\install.cmd --remove-path`).
+2. Delete the `council-of-bots` folder.
+3. Optionally delete your data folder, `~/.council-of-bots`, which holds your conversations, channels and personas.
+
+### Commands
 
 ```sh
+council                        # start the server if needed and open the UI
 council-of-bots start
 council-of-bots restart
 council-of-bots status
@@ -91,6 +118,8 @@ council-of-bots personas
 council-of-bots seed-personas --restore
 council-of-bots stop
 ```
+
+`council-of-bots`, `council launch` and `council open` do the same as `council`. The commands run this folder's code, so keep it in place; if you move it, run the installer again.
 
 The default address is **http://127.0.0.1:4317**. `start` is idempotent; `open`, `create`, and MCP connections start the server when needed. `restart` stops managed processes, disconnects memberships, and releases claims; add teammates again to reconnect. The web page lists current and historic rooms and can create, pause/resume, shut down, and reopen rooms. Shut down stops managed teammates and ends/archives the chat when no external agents remain. If external agents are still connected, click **Shut down** again after they leave to archive the chat.
 
@@ -261,6 +290,8 @@ npm test
 npm pack --dry-run
 ```
 
+These need Node.js 22.13 or newer on your PATH. If yours is older, run the installer once and put Council's own Node.js first, for example `PATH="$PWD/.council/node/bin:$PATH" npm test` (Windows PowerShell: `$env:Path = "$PWD\.council\node;$env:Path"`).
+
 Tests use temporary data directories and ephemeral ports. They exercise actual HTTP and stdio MCP connections, same-platform concurrency, token fencing, expiry, history replay, notifications, artifact versions, persona identity, disconnect cleanup, restart recovery, multi-round scheduling, and browser-origin protections. CI runs on Windows, macOS, and Linux with Node 22.13 and 24. A configured CI matrix is not evidence that a remote run has passed; see [verification notes](https://github.com/burnsbert/council-of-bots/blob/main/VERIFICATION.md) for observed results and remaining platform/host checks.
 
 The server is loopback-only, validates Host and Origin, and requires tokens for mutations. It is designed for one trusted human and cooperating local processes, not remote or multi-user deployment. Do not expose it through a public proxy.
@@ -275,11 +306,11 @@ The home page offers two equal starting points: **Conversation rooms** to brains
 
 In **Settings**, the **Orchestrator guidance** field overrides the default coordination brief for newly launched or assigned orchestrators. Leave it blank (or clear it and save) to restore the default. Existing sessions retain their current instructions. The channel communication protocol still applies.
 
-**Restart server** reloads the local service and reconnects the page. It is disabled while a room or work channel has connected agents, or a setup task is running. Quiet work-channel members remain connected until they leave or the human removes them. Empty and historical hubs do not prevent a restart. Use **End work session** in a work channel to close all memberships, stop Council-managed coordination, and keep read-only history. The action cannot be reopened. Connected alert helpers send a final notice where possible and exit; other external agents learn it on their next channel check. External agent applications stay open, and unrelated work continues under their own instructions. Ending all active work sessions releases their restart block.
+**Restart Server** (at the bottom of the sidebar, and under **Workspace settings** on the home page) reloads the local service and reconnects the page. When conversations or work channels have connected agents, it warns first and lists what happens to them: agents in conversations are stopped and removed from them, with the history kept; agents in work channels keep their membership and their alerts reconnect; an orchestrator that Council launched is stopped. It stays unavailable while setup or another change is in progress. Quiet work-channel members remain connected until they leave or the human removes them. Use **End work session** in a work channel to close all memberships, stop Council-managed coordination, and keep read-only history. The action cannot be reopened. Connected alert helpers send a final notice where possible and exit; other external agents learn it on their next channel check. External agent applications stay open, and unrelated work continues under their own instructions. After every work session has ended, a restart no longer needs a warning for those channels.
 
-Conversation rooms show the current round and phase above the message history. The indicator stays visible while messages scroll; the progress bar counts completed rounds. **Alt+N** opens a new chat room and **Alt+W** opens a new work channel (Option on macOS).
+Conversation rooms show the current round and phase above the message history. The indicator stays visible while messages scroll; the progress bar counts completed rounds. When a conversation is waiting for you, because it is paused or has used its rounds, the banner shows **Paused** or **Your turn**, and the highlighted bar above the message box holds the button to press: **Resume conversation** or **Continue**. **Alt+N** opens a new chat room and **Alt+W** opens a new work channel (Option on macOS).
 
-When a discussion settles early or finishes its round budget, one agent writes a separate **Discussion summary** without using another discussion round. It records actual agreement, the proposed plan, and unresolved questions without treating silence as consensus. Managed agents produce it automatically; external agents receive an assignment in `round_state.summary` and submit through the usual stick and message tools. A human follow-up reopens discussion, and supersedes any unfinished summary. Summary action buttons prepare a follow-up draft for the human to edit and send.
+When a discussion settles early or finishes its round budget, one agent writes a separate wrap-up, shown as the conversation's **Resolution**, without using another discussion round. The banner then reads **Resolution reached**. It records actual agreement, the proposed plan, and unresolved questions without treating silence as consensus. Managed agents produce it automatically; external agents receive an assignment in `round_state.summary` and submit through the usual stick and message tools. A human follow-up reopens discussion, and supersedes any unfinished summary. Under the resolution, **Challenge it**, **Expand on it**, **Request changes** and **Ask a question** each start a follow-up draft for the human to finish and send, and **Continue the discussion** runs more rounds.
 
 ## License
 

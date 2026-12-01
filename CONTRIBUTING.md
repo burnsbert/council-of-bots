@@ -4,7 +4,7 @@ Thank you for contributing to Council of Bots.
 
 ## Prerequisites
 
-- **Node.js >= 22.13.0** (Node 24 LTS recommended) on Windows, macOS, or Linux.
+- **Node.js 22.13 or newer** (Node 24 recommended) on Windows, macOS, or Linux. If the Node.js on your PATH is older, run `./install.sh` (Windows: `.\install.cmd`) once and use the copy it downloads: `PATH="$PWD/.council/node/bin:$PATH" npm test` (Windows PowerShell: `$env:Path = "$PWD\.council\node;$env:Path"`).
 - No database server, native build toolchain, or frontend bundler is required.
 
 ## Setup and verification
@@ -26,7 +26,7 @@ Formatting uses Prettier (`npx prettier --check <files>`). Please format files y
 - `src/` — HTTP server, SQLite stores (`Store`, `Channels`), discussion coordinator, MCP bridges, CLI engine discovery, and native/ACP adapters
 - `web/` — Vanilla HTML/CSS/ESM browser interface (served directly by `src/server.js`)
 - `persona-templates/` — Bundled read-only default personas (copied into the user data directory on install/startup)
-- `scripts/` — Cross-platform installer and port selection scripts
+- `scripts/` — Cross-platform installer, the pinned Node.js download list (`node-runtime.txt`), PATH helpers, and port selection
 - `skills/` — Reusable agent skill installed by `council-of-bots setup <engine>`
 - `test/` & `fixtures/` — `node:test` integration tests and deterministic CLI/ACP fixtures
 

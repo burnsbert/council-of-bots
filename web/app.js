@@ -330,6 +330,7 @@ async function api(path, body, retry = true, method) {
     isMutation ||
     path.startsWith("/team-plans/") ||
     path.startsWith("/channels") ||
+    path.startsWith("/name-lists") ||
     path === "/server-status" ||
     path === "/settings";
   const r = await fetch("/api" + path, {
@@ -3721,6 +3722,7 @@ const channelUI = createChannelUI({
 safely(async () => {
   token = (await api("/bootstrap")).token;
   await loadPersonas();
+  loadNameLists().catch(() => {});
   await select();
   // Quietly detect installed local CLIs for the welcome status bar.
   loadEngines(false).catch(() => {});
@@ -3834,44 +3836,208 @@ async function restartServer(force = false) {
 }
 $("restart-server").onclick = requestRestart;
 $("restart-server-side").onclick = requestRestart;
-let channelNameDraft = {}, channelNameDefaults = {}, channelNamePlatforms = [];
-function renderChannelNameFields() {
-  const platform = $("channel-names-platform").value;
-  const names = channelNameDraft[platform];
-  $("channel-names-legend").textContent = `${channelNamePlatforms.find((p) => p.id === platform)?.label || platform} slots`;
-  const grid = $("channel-names-grid");
+// =========================================================
+// Name Lists library
+// =========================================================
+let nameLibrary = { lists: [], platforms: [], deletedThemes: 0 };
+let nameListFilter = "all", editingNameListId = null, confirmDeleteNameListId = null;
+function applyNameLibrary(data) {
+  nameLibrary = { lists: data.lists || [], platforms: data.platforms || [], deletedThemes: data.deletedThemes || 0 };
+  $("name-list-total").textContent = nameLibrary.lists.length;
+}
+async function loadNameLists() {
+  applyNameLibrary(await api("/name-lists"));
+}
+const listPlatformLabel = (id) => nameLibrary.platforms.find((p) => p.id === id)?.label || id;
+const nameListKind = (list) => (list.kind === "default" ? "Default" : list.builtIn ? "Theme" : "Your list");
+function renderNameListFilters() {
+  const count = (kind) => nameLibrary.lists.filter((list) => kind === "all" || list.kind === kind).length;
+  $("name-list-filters").replaceChildren(...[["all", "All"], ["default", "Defaults"], ["theme", "Themes"]].map(([id, label]) => {
+    const button = node("button", `${label} ${count(id)}`, "filter-pill" + (nameListFilter === id ? " active" : ""));
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(nameListFilter === id));
+    button.onclick = () => {
+      nameListFilter = id;
+      renderNameLists();
+    };
+    return button;
+  }));
+}
+// Runs a library change, then shows the library the server sends back.
+const nameListAction = (change, done) => safely(async () => {
+  const data = await change();
+  confirmDeleteNameListId = null;
+  applyNameLibrary(data);
+  renderNameLists();
+  if (done) toast(done(data));
+});
+function renderNameLists() {
+  renderNameListFilters();
+  $("restore-name-lists").hidden = !nameLibrary.deletedThemes;
+  $("restore-name-lists").textContent = `Restore deleted themes (${nameLibrary.deletedThemes})`;
+  const query = $("name-list-search").value.trim().toLowerCase();
+  const total = nameLibrary.lists.length;
+  const matches = nameLibrary.lists.filter((list) =>
+    (nameListFilter === "all" || list.kind === nameListFilter) &&
+    // Built-in IDs spell starred titles out, so "muppets" finds The M*ppets.
+    `${list.title} ${list.builtIn ? list.id.replaceAll("-", " ") : ""} ${list.names.join(" ")}`.toLowerCase().includes(query));
+  $("name-list-count").textContent = matches.length === total ? `${total} lists` : `${matches.length} of ${total}`;
+  const grid = $("name-list-grid");
   grid.replaceChildren();
-  names.forEach((name, slot) => {
+  for (const list of matches) {
+    const card = node("article", undefined, "persona-card name-list-card");
+    const top = node("div", undefined, "persona-card-top");
+    const head = node("div", undefined, "persona-card-head");
+    head.append(node("h3", list.title), node("span", list.edited ? `${nameListKind(list)} · edited` : nameListKind(list), "persona-subtitle"));
+    top.append(head);
+    if (list.usedBy.length) top.append(node("span", `Used for ${list.usedBy.map(listPlatformLabel).join(", ")}`, "temp-pill"));
+    card.append(top, node("p", list.names.join(", "), "persona-excerpt name-list-names"));
+    const actions = node("div", undefined, "persona-card-actions");
+    const button = (text, cls, onclick) => {
+      const b = node("button", text, cls);
+      b.type = "button";
+      b.onclick = onclick;
+      actions.append(b);
+      return b;
+    };
+    if (confirmDeleteNameListId === list.id) {
+      if (list.usedBy.length)
+        actions.append(node("span", `${list.usedBy.map(listPlatformLabel).join(", ")} will go back to its default list.`, "aside-note"));
+      button("Confirm delete", "danger", nameListAction(
+        () => api(`/name-lists/${encodeURIComponent(list.id)}`, undefined, true, "DELETE"),
+        () => `Deleted ${list.title}.`,
+      ));
+      button("Keep", "text-button", () => {
+        confirmDeleteNameListId = null;
+        renderNameLists();
+      });
+    } else {
+      button("Edit", "ghost-btn", () => openNameListEditor(list));
+      button("Duplicate", "ghost-btn", () => openNameListEditor(list, { copy: true }));
+      if (list.builtIn && list.edited)
+        button("Reset", "ghost-btn", nameListAction(
+          () => api(`/name-lists/${encodeURIComponent(list.id)}/reset`, {}),
+          (data) => `${data.list.title} is back to its original names.`,
+        ));
+      if (list.kind !== "default")
+        button("Delete", "ghost-btn danger", () => {
+          confirmDeleteNameListId = list.id;
+          renderNameLists();
+        });
+    }
+    card.append(actions);
+    grid.append(card);
+  }
+  if (!grid.children.length) grid.append(node("p", "No name lists match that search.", "aside-note"));
+}
+function nameListEditError(message = "") {
+  $("name-list-edit-error").textContent = message;
+  $("name-list-edit-error").hidden = !message;
+}
+function showNameListsBrowse() {
+  editingNameListId = null;
+  confirmDeleteNameListId = null;
+  nameListEditError();
+  $("name-list-editor").hidden = true;
+  $("name-lists-browse").hidden = false;
+  renderNameLists();
+}
+function openNameListEditor(list = null, { copy = false } = {}) {
+  editingNameListId = list && !copy ? list.id : null;
+  $("name-list-editor-heading").textContent = editingNameListId ? `Edit ${list.title}` : copy ? `Copy of ${list.title}` : "Create a name list";
+  $("save-name-list").textContent = editingNameListId ? "Save changes" : "Create list";
+  $("name-list-title").value = !list ? "" : copy ? `${list.title} copy` : list.title;
+  $("name-list-slots").replaceChildren(...(list?.names || Array(10).fill("")).map((name, slot) => {
     const letter = String.fromCharCode(65 + slot);
     const label = document.createElement("label");
-    label.htmlFor = `channel-slot-${letter}`;
-    label.textContent = `Slot ${letter}`;
     const input = document.createElement("input");
-    input.id = label.htmlFor;
     input.value = name;
-    input.required = true;
     input.maxLength = 40;
     input.autocomplete = "off";
-    input.oninput = () => { channelNameDraft[platform][slot] = input.value.trim(); };
-    label.append(input);
-    grid.append(label);
-  });
+    input.setAttribute("aria-label", `Slot ${letter}`);
+    label.append(node("span", letter), input);
+    return label;
+  }));
+  nameListEditError();
+  $("name-lists-browse").hidden = true;
+  $("name-list-editor").hidden = false;
+  $("name-list-title").focus();
+}
+$("name-list-editor").onsubmit = async (event) => {
+  event.preventDefault();
+  const body = {
+    title: $("name-list-title").value,
+    names: [...$("name-list-slots").querySelectorAll("input")].map((input) => input.value),
+  };
+  $("save-name-list").disabled = true;
+  try {
+    const data = editingNameListId
+      ? await api(`/name-lists/${encodeURIComponent(editingNameListId)}`, body, true, "PUT")
+      : await api("/name-lists", body);
+    applyNameLibrary(data);
+    toast(`${editingNameListId ? "Saved" : "Created"} ${data.list.title}.`);
+    showNameListsBrowse();
+  } catch (error) {
+    nameListEditError(error.message);
+  } finally {
+    $("save-name-list").disabled = false;
+  }
+};
+$("name-lists").onclick = safely(async () => {
+  $("name-list-search").value = "";
+  nameListFilter = "all";
+  await loadNameLists();
+  showNameListsBrowse();
+  $("name-lists-dialog").showModal();
+  $("name-list-search").focus();
+});
+$("close-name-lists").onclick = () => $("name-lists-dialog").close();
+$("name-list-search").oninput = renderNameLists;
+$("new-name-list").onclick = () => openNameListEditor();
+$("back-to-name-lists").onclick = $("cancel-name-list-edit").onclick = showNameListsBrowse;
+$("restore-name-lists").onclick = nameListAction(
+  () => api("/name-lists/restore", {}),
+  (data) => `Restored ${data.restored} ${data.restored === 1 ? "theme" : "themes"}.`,
+);
+
+// Settings: the name list each platform uses. A list can serve one platform.
+let nameListDraft = {}, settingsNameLists = [], channelNamePlatforms = [];
+const namePlatformLabel = (id) => channelNamePlatforms.find((p) => p.id === id)?.label || id;
+function renderChannelNameFields() {
+  const platform = $("channel-names-platform").value;
+  $("channel-names-list").replaceChildren(...[["default", "Defaults"], ["theme", "Themes"]].map(([kind, label]) => {
+    const group = document.createElement("optgroup");
+    group.label = label;
+    for (const list of settingsNameLists.filter((item) => item.kind === kind)) {
+      const owner = Object.keys(nameListDraft).find((p) => p !== platform && nameListDraft[p] === list.id);
+      const option = new Option(owner ? `${list.title} (used for ${namePlatformLabel(owner)})` : list.title, list.id);
+      option.disabled = Boolean(owner);
+      group.append(option);
+    }
+    return group;
+  }));
+  $("channel-names-list").value = nameListDraft[platform];
+  const list = settingsNameLists.find((item) => item.id === nameListDraft[platform]);
+  $("channel-names-grid").replaceChildren(...(list?.names || []).map((name, slot) => {
+    const item = document.createElement("li");
+    item.append(node("span", String.fromCharCode(65 + slot), "slot-letter"), node("span", name));
+    return item;
+  }));
 }
 $("channel-names-platform").onchange = renderChannelNameFields;
-$("channel-names-reset-platform").onclick = () => {
-  const platform = $("channel-names-platform").value;
-  channelNameDraft[platform] = [...channelNameDefaults[platform]];
+$("channel-names-list").onchange = () => {
+  nameListDraft[$("channel-names-platform").value] = $("channel-names-list").value;
   renderChannelNameFields();
 };
 $("channel-names-reset-all").onclick = () => {
-  channelNameDraft = structuredClone(channelNameDefaults);
+  for (const platform of Object.keys(nameListDraft)) nameListDraft[platform] = `${platform}-default`;
   renderChannelNameFields();
 };
 $("workspace-settings").onclick = safely(async () => {
   const settings = await api("/settings");
   $("human-name").value = settings.humanName || "Human";
-  channelNameDraft = structuredClone(settings.channelNames);
-  channelNameDefaults = settings.defaultChannelNames;
+  nameListDraft = { ...settings.nameLists };
+  settingsNameLists = settings.lists;
   channelNamePlatforms = settings.namePlatforms;
   $("channel-names-platform").replaceChildren(...channelNamePlatforms.map((p) => new Option(p.label, p.id)));
   renderChannelNameFields();
@@ -3892,7 +4058,7 @@ $("workspace-settings-form").onsubmit = async (event) => {
   try {
     await api(
       "/settings",
-      { humanName: $("human-name").value, orchestratorGuidance: $("orchestrator-guidance").value, channelNames: channelNameDraft },
+      { humanName: $("human-name").value, orchestratorGuidance: $("orchestrator-guidance").value, nameLists: nameListDraft },
       true,
       "PUT",
     );

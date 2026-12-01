@@ -7,7 +7,8 @@ import { Channels } from "../src/channels.js";
 import { ChannelSessions } from "../src/channel-sessions.js";
 import { channelNames, channelNamePlatform, channelSlotName, MAX_CHANNEL_AGENTS, validateChannelNames, resolveChannelNames } from "../src/channel-names.js";
 import { invitationPlatforms } from "../src/notification-instructions.js";
-import { readSettings, saveSettings } from "../src/settings.js";
+import { readSettings } from "../src/settings.js";
+import { resetNameList, resolveNameLists, updateNameList } from "../src/name-lists.js";
 import { startServer } from "../src/server.js";
 
 function fixture(t) {
@@ -141,12 +142,13 @@ test("custom lists validate slot initials, first names, reserved names and cross
   assert.equal(validateChannelNames({ codex: custom.codex }).claude[0], "Alice");
 });
 
-test("saved names affect new memberships immediately without renaming existing automatic or manual names", (t) => {
+test("edited name lists affect new memberships immediately without renaming existing automatic or manual names", (t) => {
   const f = fixture(t), { c, id, add, root } = f;
   const existing = add();
-  const custom = resolveChannelNames();
-  custom.codex[0] = "Alfred"; custom.codex[1] = "Brenda"; custom.claude[0] = "Annette";
-  saveSettings(root, { channelNames: custom, orchestratorGuidance: "Keep this", port: 1234 });
+  const codex = [...channelNames.codex], claude = [...channelNames.claude];
+  codex[0] = "Alfred"; codex[1] = "Brenda"; claude[0] = "Annette";
+  updateNameList(root, "codex-default", { title: "Codex Default", names: codex });
+  updateNameList(root, "claude-default", { title: "Claude Code Default", names: claude });
   assert.equal(c.updateIdentity(id, existing.id, { model: "changed-model" }).name, "Alex");
   assert.equal(c.updateIdentity(id, existing.id, { engine: "Codex CLI" }).name, "Alex");
   assert.equal(add().name, "Brenda");
@@ -157,47 +159,9 @@ test("saved names affect new memberships immediately without renaming existing a
   assert.equal(f.c.agent(id, existing.id).name, "Manual");
   f.c.leave(id, existing.id);
   assert.equal(f.add().name, "Alfred");
-  const restored = saveSettings(root, { channelNames: resolveChannelNames() });
-  assert.equal(restored.port, 1234); assert.equal(restored.orchestratorGuidance, "Keep this");
+  resetNameList(root, "codex-default");
   assert.equal(f.c.agent(id, f.c.snapshot(id).agents.find((a) => a.name === "Brenda").id).name, "Brenda");
-  assert.equal(readSettings(root).channelNames.codex[0], "Alex");
-});
-
-test("settings API restricts writes to the human, persists all lists, and rejects invalid edits atomically", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "council-name-settings-"));
-  let app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
-  t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
-  const call = async (body, token = app.control) => {
-    const response = await fetch(app.url + "/api/settings", {
-      method: body === undefined ? "GET" : "PUT",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    return { status: response.status, data: await response.json() };
-  };
-  const first = await call();
-  assert.equal(first.status, 200); assert.equal(first.data.namePlatforms.length, 12);
-  assert.deepEqual(first.data.channelNames, first.data.defaultChannelNames);
-  const names = first.data.channelNames; names.codex[0] = "Alfred"; names.cursor_ide[9] = "Jillian";
-  assert.equal((await call({ channelNames: names }, "wrong-token")).status, 401);
-  const id = app.channels.create({ title: "Configuration test" }).channel.id;
-  const agent = app.channels.join(id, { engine: "codex", invite: app.channels.channel(id).invite });
-  assert.equal((await call({ channelNames: names }, agent.token)).status, 401);
-  assert.equal((await call({ channelNames: names, orchestratorGuidance: "Saved brief" })).status, 200);
-  assert.deepEqual(readSettings(root).channelNames, names);
-  const invalid = structuredClone(names); invalid.codex[0] = "Ada";
-  const rejected = await call({ channelNames: invalid, orchestratorGuidance: "Must not save" });
-  assert.equal(rejected.status, 400); assert.match(rejected.data.error, /reserved/);
-  assert.equal(readSettings(root).orchestratorGuidance, "Saved brief");
-  assert.equal(readSettings(root).channelNames.codex[0], "Alfred");
-  assert.equal((await call({ orchestratorGuidance: "Changed brief" })).data.channelNames.codex[0], "Alfred");
-  await app.close(); app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
-  const persisted = await call();
-  assert.equal(persisted.data.channelNames.cursor_ide[9], "Jillian");
-  assert.equal(persisted.data.defaultChannelNames.codex[0], "Alex");
-  assert.equal(app.channels.agent(id, agent.self.id).name, "Alex");
-  assert.equal((await call({ channelNames: persisted.data.defaultChannelNames })).data.channelNames.codex[0], "Alex");
-  assert.equal(readSettings(root).orchestratorGuidance, "Changed brief");
+  assert.equal(resolveNameLists(root).codex[0], "Alex");
 });
 
 

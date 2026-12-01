@@ -134,6 +134,11 @@
           <span>Persona Library</span>
           <span class="count" id="persona-total"></span>
         </button>
+        <button id="name-lists" class="rail-action" type="button" aria-haspopup="dialog" aria-controls="name-lists-dialog">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M6 4h7.5M6 8h7.5M6 12h7.5" /><circle cx="3" cy="4" r=".75" /><circle cx="3" cy="8" r=".75" /><circle cx="3" cy="12" r=".75" /></svg>
+          <span>Name Lists</span>
+          <span class="count" id="name-list-total"></span>
+        </button>
         <button id="workspace-settings" class="rail-action" type="button" aria-haspopup="dialog" aria-controls="workspace-settings-dialog">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 3-.6 2.4-2 .9-2.2-.7-2 3.5L5 10.8v2.4l-1.8 1.7 2 3.5 2.2-.7 2 .9L10 21h4l.6-2.4 2-.9 2.2.7 2-3.5-1.8-1.7v-2.4l1.8-1.7-2-3.5-2.2.7-2-.9L14 3Z"/><circle cx="12" cy="12" r="3"/></svg>
           <span>Settings</span>
@@ -1666,6 +1671,61 @@
       </div>
     </dialog>
 
+    <dialog id="name-lists-dialog" class="library-dialog" aria-labelledby="name-lists-title">
+      <div class="dialog-shell">
+        <div class="dialog-header">
+          <div>
+            <div class="dialog-title-row">
+              <h2 id="name-lists-title">Name Lists</h2>
+              <span id="name-list-count" class="capacity-pill"></span>
+            </div>
+            <p class="dialog-intro">Lists of ten first names for agents. Each platform uses its default list unless you pick another in Settings.</p>
+          </div>
+          <button type="button" id="close-name-lists" class="icon-btn" aria-label="Close name lists"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg></button>
+        </div>
+
+        <div id="name-lists-browse" class="library-browse-shell">
+          <div class="library-toolbar-wrap">
+            <div class="library-toolbar">
+              <div class="search-field-wrap">
+                <svg class="input-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></svg>
+                <input id="name-list-search" type="search" placeholder="Search by title or name…" aria-label="Search name lists" />
+              </div>
+              <button type="button" id="restore-name-lists" class="secondary" hidden>Restore deleted themes</button>
+              <button type="button" id="new-name-list" class="primary">+ New list</button>
+            </div>
+            <div id="name-list-filters" class="filter-pills" role="group" aria-label="Show"></div>
+          </div>
+          <div class="dialog-body library-scroll">
+            <div id="name-list-grid"></div>
+          </div>
+        </div>
+
+        <form id="name-list-editor" class="library-editor-shell" hidden>
+          <div class="dialog-body">
+            <div class="editor-bar">
+              <button type="button" id="back-to-name-lists" class="text-button">← Back to name lists</button>
+            </div>
+            <h3 id="name-list-editor-heading">Create a name list</h3>
+            <div class="field-group">
+              <label for="name-list-title">Title</label>
+              <input id="name-list-title" maxlength="60" autocomplete="off" placeholder="e.g. Ship's crew" />
+            </div>
+            <fieldset class="name-list-slots">
+              <legend>Names in slot order</legend>
+              <div id="name-list-slots"></div>
+            </fieldset>
+            <p id="name-list-edit-error" class="form-error" role="alert" hidden></p>
+          </div>
+          <div class="dialog-actions">
+            <small>Work-channel slots A through J take these names in order. Use first names: letters, apostrophes or hyphens.</small>
+            <button type="button" id="cancel-name-list-edit" class="secondary">Cancel</button>
+            <button id="save-name-list" class="primary" type="submit">Create list</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
     <dialog
       id="delete-room-dialog"
       aria-labelledby="delete-room-heading"
@@ -1751,13 +1811,14 @@
         <input id="human-name" maxlength="80" placeholder="Human" aria-describedby="human-name-help">
         <p id="human-name-help" class="channel-help">Your preferred name or form of address. Defaults to Human. Saving informs agents in active work channels; conversation agents receive it in their next context.</p>
         <section aria-labelledby="channel-names-heading" class="channel-name-settings">
-          <h3 id="channel-names-heading">Work-channel names</h3>
-          <p id="channel-names-help" class="channel-help">Each channel has ten slots, A through J. Choose a platform and set its names. Use the matching initial and a unique first name for each entry; default persona names are reserved. Saving applies to new members immediately. Existing agents keep their names.</p>
+          <h3 id="channel-names-heading">Agent names</h3>
+          <p id="channel-names-help" class="channel-help">Pick the name list each platform uses. Work-channel slots A through J take its names in order. A list other than the platform's default also names that platform's conversation agents that have no persona. Saving applies to new members immediately; existing agents keep their names. Create and edit lists in Name Lists.</p>
           <label for="channel-names-platform">Platform</label>
           <select id="channel-names-platform" aria-describedby="channel-names-help"></select>
-          <fieldset id="channel-names-fields"><legend id="channel-names-legend">Slot names</legend><div id="channel-names-grid"></div></fieldset>
-          <div class="channel-name-reset-actions"><button type="button" id="channel-names-reset-platform">Restore this platform</button><button type="button" id="channel-names-reset-all">Restore all default names</button></div>
-          <p class="channel-help">Restored defaults are applied when you save settings.</p>
+          <label for="channel-names-list">Name list</label>
+          <select id="channel-names-list" aria-describedby="channel-names-help"></select>
+          <ol id="channel-names-grid" class="channel-names-preview" aria-label="Names in slot order"></ol>
+          <div class="channel-name-reset-actions"><button type="button" id="channel-names-reset-all">Use each platform's default list</button></div>
         </section>
         <label for="orchestrator-guidance">Orchestrator guidance</label>
         <p id="orchestrator-guidance-help" class="channel-help">

@@ -38,7 +38,19 @@ export function channelSlotName(engine, slot, lists = channelNames) {
   return lists[channelNamePlatform(engine)][slot];
 }
 
+// Agent names can't be protocol words or default persona names.
 let reservedPersonaNames;
+export function isReservedName(name) {
+  if (!reservedPersonaNames) {
+    const directory = new URL("../persona-templates/", import.meta.url);
+    reservedPersonaNames = new Set(readdirSync(directory).filter((f) => f.endsWith(".md")).map((f) =>
+      readFileSync(new URL(f, directory), "utf8").match(/^name:\s*["']?([^\r\n"']+)/m)?.[1].trim().toLowerCase(),
+    ));
+  }
+  const normalized = name.normalize("NFKC").toLowerCase();
+  return ["human", "everyone", "orchestrator"].includes(normalized) || reservedPersonaNames.has(normalized);
+}
+
 export function resolveChannelNames(overrides = {}) {
   return Object.fromEntries(Object.entries(channelNames).map(([platform, defaults]) =>
     [platform, [...(overrides[platform] || defaults)]],
@@ -53,12 +65,6 @@ export function validateChannelNames(overrides) {
     if (!Array.isArray(names) || names.length !== MAX_CHANNEL_AGENTS)
       throw new Error(`${platform} needs exactly ten names, A through J`);
   }
-  if (!reservedPersonaNames) {
-    const directory = new URL("../persona-templates/", import.meta.url);
-    reservedPersonaNames = new Set(readdirSync(directory).filter((f) => f.endsWith(".md")).map((f) =>
-      readFileSync(new URL(f, directory), "utf8").match(/^name:\s*["']?([^\r\n"']+)/m)?.[1].trim().toLowerCase(),
-    ));
-  }
   const lists = resolveChannelNames(overrides), seen = new Set();
   for (const [platform, names] of Object.entries(lists)) {
     names.forEach((name, slot) => {
@@ -67,7 +73,7 @@ export function validateChannelNames(overrides) {
         throw new Error(`${location}: use a first name of up to 40 letters, apostrophes or hyphens`);
       if (name[0].toUpperCase() !== letter) throw new Error(`${location}: the name must begin with ${letter}`);
       const normalized = name.normalize("NFKC").toLowerCase();
-      if (["human", "everyone", "orchestrator"].includes(normalized) || reservedPersonaNames.has(normalized))
+      if (isReservedName(normalized))
         throw new Error(`${location}: ${name} is reserved; choose another name`);
       if (seen.has(normalized)) throw new Error(`${location}: ${name} is already used in another platform list`);
       seen.add(normalized);

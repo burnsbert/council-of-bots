@@ -13,6 +13,7 @@ import {
 import { join, dirname, resolve, relative, isAbsolute } from "node:path";
 import { EventEmitter } from "node:events";
 import { humanAddress } from "./settings.js";
+import { conversationNames } from "./name-lists.js";
 import { fileUrl } from "./config.js";
 import { ReadReceipts } from "./read-receipts.js";
 import {
@@ -452,7 +453,11 @@ export class Store extends EventEmitter {
         const available = names.filter(
           (n) => !activeLower.has(n.normalize("NFKC").toLowerCase()),
         );
+        // The name list Settings picked for this platform comes first.
         name =
+          conversationNames(this.root, engine).find(
+            (n) => !activeLower.has(n.normalize("NFKC").toLowerCase()),
+          ) ||
           available[Math.floor(Math.random() * available.length)] ||
           `Alex${randomUUID()
             .replaceAll("-", "")

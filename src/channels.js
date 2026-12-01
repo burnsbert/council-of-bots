@@ -7,9 +7,10 @@ import { orchestratorGuidance } from "./orchestrator.js";
 import { ReadReceipts } from "./read-receipts.js";
 import { ChannelTasks, taskInstructions } from "./channel-tasks.js";
 import { ChannelDecisions, decisionInstructions } from "./channel-decisions.js";
-import { readSettings, humanAddress } from "./settings.js";
+import { humanAddress } from "./settings.js";
 import { ChannelAccess } from "./channel-access.js";
-import { MAX_CHANNEL_AGENTS, channelSlotName, channelNamePlatform, resolveChannelNames } from "./channel-names.js";
+import { MAX_CHANNEL_AGENTS, channelSlotName, channelNamePlatform } from "./channel-names.js";
+import { resolveNameLists } from "./name-lists.js";
 import { ChannelNotifications } from "./channel-notifications.js";
 import { notificationInstructions } from "./notification-instructions.js";
 import { SessionIdentityResolver, knownIdentityValue, identityRequest } from "./session-identity.js";
@@ -350,7 +351,7 @@ export class Channels extends EventEmitter {
     return name;
   }
   nameLists() {
-    return resolveChannelNames(readSettings(this.root).channelNames);
+    return resolveNameLists(this.root);
   }
   availableSlot(id) {
     const active = this.all("SELECT slot FROM agents WHERE channelId=? AND leftAt IS NULL", id);

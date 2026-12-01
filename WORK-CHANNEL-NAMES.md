@@ -1,183 +1,32 @@
-# Work-channel agent names
+# Agent names
 
-Each active membership occupies one of ten slots, A through J. The slot determines the initial; the platform determines the name. The orchestrator counts toward the ten-agent maximum. A departing agent frees its slot, and remaining members keep theirs.
+Agents get their first names from **Name Lists**: lists of ten first names. Names are session identifiers, not personas.
 
-Existing memberships retain their names. New automatic names use these lists. A human can still override a name. Automatic names follow platform corrections within the same slot; manual names do not change.
+## Work channels
 
-All 120 names are unique across these lists and avoid every name in the bundled default persona library. These are session identifiers, not personas.
+Each active membership occupies one of ten slots, A through J. The orchestrator counts toward the ten-agent maximum. A new member takes the first free slot and the name in that position of its platform's list: slot C takes the third name. A departing agent frees its slot, and remaining members keep theirs.
 
-## Configure names
+Existing memberships keep their names. A human can still override a name. Automatic names follow platform corrections within the same slot; manual names do not change.
 
-Open Settings, then Work-channel names. Choose a platform to edit its ten A-J names. Changes apply to new memberships immediately; existing agents keep their names. Restore a platform or all lists to the defaults, then Save settings to apply.
+## Conversations
 
-Each name must match its slot initial and be unique across the lists. Names from the bundled default persona library are reserved. The lists below are the shipped defaults; your saved lists live in your local workspace settings.
+A conversation agent added without a persona or a name gets a random first name. If Settings picks a list other than the default for its platform, it takes the first free name from that list instead.
 
-## All platforms at a glance
+## Name Lists
 
-| Platform | A | B | C | D | E | F | G | H | I | J |
-|---|---|---|---|---|---|---|---|---|---|---|
-| Codex | Alex | Bianca | Callum | Daisy | Ethan | Fiona | Gabriel | Hannah | Isaac | Julia |
-| Claude Code | Alice | Benjamin | Chloe | Daniel | Eliza | Felix | Grace | Henry | Isabel | Julian |
-| Antigravity CLI | Arlo | Bethany | Caleb | Delia | Elias | Flora | Gavin | Heidi | Ivan | June |
-| OpenCode v1 | Amelia | Basil | Clara | Dexter | Elena | Frederick | Gemma | Hector | Inez | Jonah |
-| OpenCode v2 | Adrian | Bridget | Cyrus | Daphne | Evan | Freya | Graham | Holly | Idris | Josie |
-| Cursor CLI | Audrey | Bruno | Cora | Declan | Esme | Finnegan | Greta | Harold | Ingrid | Jasper |
-| Cursor IDE | Asher | Beatrice | Cedric | Dahlia | Edwin | Faye | Grant | Helena | Ian | Juliet |
-| Grok Build | Abigail | Blake | Caroline | Damon | Estelle | Francis | Georgia | Howard | Imogen | Jeremy |
-| GitHub Copilot CLI | Arthur | Brianna | Colin | Diana | Emmett | Felicity | Gareth | Harriet | Irving | Joanna |
-| Mistral Vibe | Anastasia | Bennett | Camille | Dominic | Eloise | Ferdinand | Giselle | Hubert | Ilana | Justin |
-| Claude desktop (Code tab) | Alistair | Bonnie | Conrad | Dorothy | Ernest | Florence | Gideon | Heather | Ignatius | Jacqueline |
-| General / unknown platform | Annabel | Bernard | Celia | Douglas | Evelyn | Fabian | Gloria | Hugh | Isla | Jerome |
+Open **Name Lists** in the sidebar to search, create, edit, duplicate and delete lists. Filter to **Defaults** for each platform's default list, or to **Themes** for the themed lists and the lists you made.
 
-## Codex (codex)
+- Each platform has a default list, such as Codex Default. Default lists can be edited or reset to their original names, but not deleted. Their names start with their slot's letter (Alice in slot A), but other lists don't need to.
+- Themed lists come with Council of Bots. Deleted themes can be restored, and edited ones reset.
+- A list needs a title and exactly ten different first names made of letters, apostrophes or hyphens. Names from the bundled default persona library are reserved.
+- Built-in lists you haven't edited pick up changes made in later versions of Council of Bots.
 
-A. Alex
-B. Bianca
-C. Callum
-D. Daisy
-E. Ethan
-F. Fiona
-G. Gabriel
-H. Hannah
-I. Isaac
-J. Julia
+Your edits and lists are saved in `name-lists.json` in your data folder.
 
+## Choose each platform's list
 
-## Claude Code (claude)
+Open **Settings**, then **Agent names**. Choose a platform, then its name list. Saving applies to new members immediately; existing agents keep their names.
 
-A. Ava
-B. Ben
-C. Chloe
-D. Daniel
-E. Eliza
-F. Felix
-G. Grace
-H. Henry
-I. Isabel
-J. Julian
+A list can serve one platform at a time, and the lists in use can't share a name, so a name always shows its platform. Council of Bots refuses a choice or an edit that would break this, and names the clashing name. Deleting a list a platform uses puts that platform back on its default list.
 
-
-## Antigravity CLI (antigravity)
-
-A. Arlo
-B. Becky
-C. Caleb
-D. Delia
-E. Elias
-F. Flora
-G. Gavin
-H. Heidi
-I. Ivan
-J. June
-
-
-## OpenCode v1 (opencode v1 or v1 - shared)
-
-A. Amelia
-B. Basil
-C. Clara
-D. Dylan
-E. Elena
-F. Frederick
-G. Gemma
-H. Hector
-I. Inez
-J. Jonah
-
-
-## Cursor CLI (cursor_cli)
-
-A. Audrey
-B. Bruno
-C. Cora
-D. Declan
-E. Esme
-F. Finnegan
-G. Greta
-H. Harold
-I. Ingrid
-J. Jasper
-
-
-## Cursor IDE (cursor_ide)
-
-A. Asher
-B. Beatrice
-C. Cedric
-D. Dahlia
-E. Edwin
-F. Faye
-G. Grant
-H. Helena
-I. Ian
-J. Juliet
-
-
-## Grok Build (grok)
-
-A. Abigail
-B. Blake
-C. Caroline
-D. Damon
-E. Estelle
-F. Francis
-G. Georgia
-H. Howard
-I. Imogen
-J. Jeremy
-
-
-## GitHub Copilot CLI (copilot)
-
-A. Arthur
-B. Brianna
-C. Colin
-D. Diana
-E. Emmett
-F. Felicity
-G. Gareth
-H. Harriet
-I. Irving
-J. Joanna
-
-
-## Mistral Vibe (vibe)
-
-A. Anastasia
-B. Bennett
-C. Camille
-D. Dominic
-E. Eloise
-F. Ferdinand
-G. Giselle
-H. Hubert
-I. Ilana
-J. Justin
-
-
-## Claude desktop (Code tab) (claude_desktop)
-
-A. Alistair
-B. Bonnie
-C. Conrad
-D. Dorothy
-E. Ernest
-F. Florence
-G. Gideon
-H. Heather
-I. Ignatius
-J. Jacqueline
-
-
-## General / unknown platform (general)
-
-A. Annabel
-B. Bernard
-C. Celia
-D. Douglas
-E. Evelyn
-F. Fabian
-G. Gloria
-H. Hugh
-I. Isla
-J. Jerome
+Earlier versions edited each platform's list in Settings. A list customized there becomes an edit of that platform's default list when you update.

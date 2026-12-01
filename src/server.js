@@ -11,7 +11,18 @@ import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { channelHttp } from "./channel-http.js";
 import { readSettings, saveSettings, validateHumanName, humanAddress } from "./settings.js";
-import { channelNames, resolveChannelNames, validateChannelNames } from "./channel-names.js";
+import {
+  assignedLists,
+  createNameList,
+  deleteNameList,
+  deletedThemeCount,
+  listNameLists,
+  migrateLegacyNames,
+  normalizeAssignments,
+  resetNameList,
+  restoreNameLists,
+  updateNameList,
+} from "./name-lists.js";
 import { invitationPlatforms } from "./notification-instructions.js";
 import { defaultOrchestratorGuidance } from "./orchestrator.js";
 import { restartProcess } from "./restart.js";
@@ -110,6 +121,7 @@ export async function startServer({
     });
   let store;
   try {
+    migrateLegacyNames(root);
     store = new Store(root, storeOptions);
   } catch (e) {
     authority.close();
@@ -273,10 +285,9 @@ export async function startServer({
               fail(400, "Orchestrator guidance must be text up to 16000 characters");
             patch.orchestratorGuidance = body.orchestratorGuidance.trim();
           }
-          if (Object.hasOwn(body, "channelNames")) {
-            try { patch.channelNames = validateChannelNames(body.channelNames); }
-            catch (error) { fail(400, error.message); }
-          }
+          if (Object.hasOwn(body, "channelNames"))
+            fail(400, "Name lists are now edited in the Name Lists library. Reload this page.");
+          if (Object.hasOwn(body, "nameLists")) patch.nameLists = normalizeAssignments(body.nameLists, listNameLists(root));
           if (!Object.keys(patch).length) fail(400, "No supported settings supplied");
           saveSettings(root, patch);
           if (patch.humanName !== undefined && patch.humanName !== previousHumanName) {
@@ -289,10 +300,30 @@ export async function startServer({
           orchestratorGuidance: settings.orchestratorGuidance || "",
           defaultOrchestratorGuidance,
           humanName: settings.humanName || "Human",
-          channelNames: resolveChannelNames(settings.channelNames),
-          defaultChannelNames: channelNames,
+          nameLists: assignedLists(root),
+          lists: listNameLists(root).map(({ id, title, names, kind }) => ({ id, title, names, kind })),
           namePlatforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
         });
+      }
+      if (path === "/api/name-lists" || path.startsWith("/api/name-lists/")) {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        const library = () => {
+          const lists = listNameLists(root), assigned = assignedLists(root, lists);
+          return {
+            lists: lists.map((list) => ({ ...list, usedBy: Object.keys(assigned).filter((p) => assigned[p] === list.id) })),
+            platforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
+            deletedThemes: deletedThemeCount(root),
+          };
+        };
+        const match = path.match(/^\/api\/name-lists\/([^/]+)(\/reset)?$/);
+        const id = match && decodeURIComponent(match[1]);
+        if (path === "/api/name-lists" && req.method === "GET") return json(res, 200, library());
+        if (path === "/api/name-lists" && req.method === "POST") return json(res, 201, { list: createNameList(root, body), ...library() });
+        if (path === "/api/name-lists/restore" && req.method === "POST") return json(res, 200, { ...restoreNameLists(root), ...library() });
+        if (match && match[2] && req.method === "POST") return json(res, 200, { list: resetNameList(root, id), ...library() });
+        if (match && !match[2] && req.method === "PUT") return json(res, 200, { list: updateNameList(root, id, body), ...library() });
+        if (match && !match[2] && req.method === "DELETE") return json(res, 200, { ...deleteNameList(root, id), ...library() });
+        fail(404, "Not found");
       }
       if (path === "/api/restart" && req.method === "POST") {
         if (!isBrowser && !isControl) fail(401, "Authentication required");

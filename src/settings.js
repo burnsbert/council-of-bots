@@ -7,7 +7,15 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { validateChannelNames } from "./channel-names.js";
+import { channelNames, validateChannelNames } from "./channel-names.js";
+
+// The Name Lists library checks the lists themselves; settings only holds
+// { platform: listId } for platforms that don't use their default list.
+function validateNameListChoices(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+    Object.entries(value).some(([platform, id]) => !Object.hasOwn(channelNames, platform) || typeof id !== "string"))
+    throw new Error("nameLists must map platforms to name list IDs");
+}
 
 export function validateHumanName(value) {
   if (typeof value !== "string" || value.trim().length > 80 || /[\x00-\x1f\x7f]/.test(value))
@@ -46,6 +54,7 @@ export function readSettings(root) {
         "orchestratorGuidance must be text up to 16000 characters",
       );
     if (settings.channelNames !== undefined) validateChannelNames(settings.channelNames);
+    if (settings.nameLists !== undefined) validateNameListChoices(settings.nameLists);
     if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
     return settings;
   } catch (e) {
@@ -56,6 +65,7 @@ export function readSettings(root) {
 export function saveSettings(root, patch) {
   const settings = { ...readSettings(root), ...patch };
   if (settings.channelNames !== undefined) validateChannelNames(settings.channelNames);
+  if (settings.nameLists !== undefined) validateNameListChoices(settings.nameLists);
   if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const temp = join(root, `.settings-${randomUUID()}.tmp`);

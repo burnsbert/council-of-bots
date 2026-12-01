@@ -538,13 +538,17 @@
 }
 
 .channel-name-settings { margin: 1.25rem 0; }
-#channel-names-fields { border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
-#channel-names-fields legend { font-weight: 600; margin-bottom: .5rem; }
-#channel-names-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem 1rem; }
-#channel-names-grid label { margin: 0; }
-#channel-names-grid input { width: 100%; box-sizing: border-box; }
+#channel-names-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem 1rem; list-style: none; padding: 0; margin: 1rem 0; }
+#channel-names-grid li { display: flex; gap: .6rem; }
+#channel-names-grid .slot-letter, .name-list-slots label > span { color: var(--muted, inherit); font-variant-numeric: tabular-nums; min-width: 1.2rem; }
+.name-list-slots { border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
+.name-list-slots legend { font-weight: 600; margin-bottom: .5rem; }
+#name-list-slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem 1rem; }
+#name-list-slots label { display: flex; align-items: center; gap: .6rem; margin: 0; }
+#name-list-slots input { flex: 1; min-width: 0; }
+.name-list-card .name-list-names { margin: 0; }
 .channel-name-reset-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
-@media (max-width: 420px) { #channel-names-grid { grid-template-columns: 1fr; } }
+@media (max-width: 420px) { #channel-names-grid, #name-list-slots { grid-template-columns: 1fr; } }
 
 .channel-list-row { display: flex; align-items: center; gap: 2px; }
 .channel-list-row > .channel-link { flex: 1; min-width: 0; }

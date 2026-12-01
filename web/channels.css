@@ -407,6 +407,17 @@
   color: var(--muted);
   line-height: 1.6;
 }
+/* The invite dialog's directions: two steps, large enough to follow at a glance. */
+.invite-steps {
+  margin: 4px 0 12px;
+  padding-left: 22px;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.invite-steps li + li {
+  margin-top: 4px;
+}
 .channel-dialog [role="alert"] {
   color: var(--danger);
   font-size: 12px;

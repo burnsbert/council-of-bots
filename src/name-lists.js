@@ -69,8 +69,7 @@ function writeLibrary(root, library) {
   }
 }
 
-// Every list in the library: platform defaults first, then the shipped
-// themes, then lists the human made.
+// Every list in the library, in alphabetical order by title.
 export function listNameLists(root) {
   const library = readLibrary(root);
   return [
@@ -82,7 +81,7 @@ export function listNameLists(root) {
       edited: Boolean(library.edited[list.id]),
     })),
     ...library.custom.map((list) => ({ ...list, kind: "theme", builtIn: false, edited: false })),
-  ];
+  ].sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
 }
 
 // The lists Settings picked, leaving out any that no longer exist.
@@ -141,28 +140,26 @@ function validateList(input, lists, id) {
   return { title, names };
 }
 
-// Platforms can't share a list, and the lists in use can't share a name, so
-// an agent's name always shows its platform. None of them can use the
-// orchestrator's name either.
+// Several platforms can use the same list: work-channel slots are
+// channel-wide, so each agent takes a different name from it. Different lists
+// in use can't share a name, or two agents could need the same one. None of
+// them can use the orchestrator's name either.
 function checkAssignments(picked, lists, orchestrator) {
   const byId = new Map(lists.map((list) => [list.id, list]));
-  const owners = new Map(), names = new Map();
+  const names = new Map();
   for (const platform of Object.keys(channelNames)) {
     const list = byId.get(picked[platform] || defaultListId(platform));
     if (!list) continue;
-    if (owners.has(list.id))
-      throw listError(409, `${list.title} is already used for ${platformLabels[owners.get(list.id)]}`);
-    owners.set(list.id, platform);
     for (const name of list.names) {
       const other = names.get(key(name));
-      if (other)
-        throw listError(409, `${name} would be in the names for both ${platformLabels[other]} and ${platformLabels[platform]}. Each platform's names must be different.`);
-      names.set(key(name), platform);
+      if (other && other.list !== list)
+        throw listError(409, `${name} is in both ${other.list.title} (${platformLabels[other.platform]}) and ${list.title} (${platformLabels[platform]}). Different lists in use can't share a name.`);
+      if (!other) names.set(key(name), { list, platform });
     }
   }
   const taken = orchestrator && names.get(key(orchestrator));
   if (taken)
-    throw listError(409, `${orchestrator} is in the names for ${platformLabels[taken]}. The orchestrator's name must be different.`);
+    throw listError(409, `${orchestrator} is in the names for ${platformLabels[taken.platform]}. The orchestrator's name must be different.`);
 }
 
 // Checks a new orchestrator name against the lists platforms use.

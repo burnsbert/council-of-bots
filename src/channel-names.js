@@ -6,14 +6,14 @@ import { readFileSync, readdirSync } from "node:fs";
 export const MAX_CHANNEL_AGENTS = 12;
 export const channelNames = {
   codex: ["Alex", "Bianca", "Callum", "Daisy", "Ethan", "Fiona", "Gabriel", "Hannah", "Isaac", "Julia", "Kieran", "Lydia"],
-  claude: ["Alice", "Benjamin", "Chloe", "Daniel", "Eliza", "Felix", "Grace", "Henry", "Isabel", "Julian", "Katherine", "Leo"],
+  claude: ["Alice", "Benjamin", "Chloe", "Daniel", "Eliza", "Felix", "Grace", "Henry", "Isabel", "Julian", "Katherine", "Louis"],
   antigravity: ["Arlo", "Bethany", "Caleb", "Delia", "Elias", "Flora", "Gavin", "Heidi", "Ivan", "June", "Kai", "Lena"],
   opencode: ["Amelia", "Basil", "Clara", "Dexter", "Elena", "Frederick", "Gemma", "Hector", "Inez", "Jonah", "Kendra", "Lionel"],
   opencode2: ["Adrian", "Bridget", "Cyrus", "Daphne", "Evan", "Freya", "Graham", "Holly", "Idris", "Josie", "Kurt", "Lorna"],
   cursor_cli: ["Audrey", "Bruno", "Cora", "Declan", "Esme", "Finnegan", "Greta", "Harold", "Ingrid", "Jasper", "Keira", "Lorenzo"],
-  cursor_ide: ["Asher", "Beatrice", "Cedric", "Dahlia", "Edwin", "Faye", "Grant", "Helena", "Ian", "Juliet", "Kenneth", "Lucia"],
-  grok: ["Abigail", "Blake", "Caroline", "Damon", "Estelle", "Francis", "Georgia", "Howard", "Imogen", "Jeremy", "Kelsey", "Lawrence"],
-  copilot: ["Arthur", "Brianna", "Colin", "Diana", "Emmett", "Felicity", "Gareth", "Harriet", "Irving", "Joanna", "Kirsten", "Lloyd"],
+  cursor_ide: ["Asher", "Beatrice", "Cedric", "Dahlia", "Edwin", "Faye", "Grant", "Helena", "Ian", "Josephine", "Kenneth", "Lucia"],
+  grok: ["Abigail", "Blake", "Caroline", "Damon", "Eleanor", "Francis", "Georgia", "Howard", "Imogen", "Jeremy", "Kelsey", "Lawrence"],
+  copilot: ["Ambrose", "Brianna", "Colin", "Diana", "Emmett", "Felicity", "Gareth", "Harriet", "Irving", "Joanna", "Kirsten", "Lloyd"],
   vibe: ["Anastasia", "Bennett", "Camille", "Dominic", "Eloise", "Ferdinand", "Giselle", "Hubert", "Ilana", "Justin", "Klaus", "Lisette"],
   claude_desktop: ["Alistair", "Bonnie", "Conrad", "Dorothy", "Ernest", "Florence", "Gideon", "Heather", "Ignatius", "Jacqueline", "Kingsley", "Lavinia"],
   general: ["Annabel", "Bernard", "Celia", "Douglas", "Evelyn", "Fabian", "Gloria", "Hugh", "Isla", "Jerome", "Kristin", "Lewis"],

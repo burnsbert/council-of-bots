@@ -1679,10 +1679,14 @@
               <h2 id="name-lists-title">Name Lists</h2>
               <span id="name-list-count" class="capacity-pill"></span>
             </div>
-            <p class="dialog-intro">Lists of twelve first names for agents. Each platform uses its default list unless you pick another in Settings.</p>
+            <p class="dialog-intro">Lists of twelve first names for agents. Each platform uses its default list unless you assign it another.</p>
           </div>
           <button type="button" id="close-name-lists" class="icon-btn" aria-label="Close name lists"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg></button>
         </div>
+        <nav id="name-list-tabs" class="channel-work-tabs" aria-label="Name Lists views">
+          <button type="button" id="name-lists-tab" aria-pressed="true">Lists</button>
+          <button type="button" id="name-assign-tab" aria-pressed="false">Assign to platforms</button>
+        </nav>
 
         <div id="name-lists-browse" class="library-browse-shell">
           <div class="library-toolbar-wrap">
@@ -1723,6 +1727,18 @@
             <button id="save-name-list" class="primary" type="submit">Create list</button>
           </div>
         </form>
+
+        <div id="name-assign" class="library-editor-shell" hidden>
+          <div class="dialog-body">
+            <p class="aside-note">Pick the list each platform's agents are named from. Work-channel slots A through L take its names in order. A list other than the platform's default also names that platform's conversation agents that have no persona. Several platforms can share a list. Saving applies to new members; existing agents keep their names.</p>
+            <div id="name-assign-rows" class="name-assign-rows"></div>
+            <p id="name-assign-error" class="form-error" role="alert" hidden></p>
+          </div>
+          <div class="dialog-actions">
+            <button type="button" id="name-assign-defaults" class="secondary">Use each platform's default list</button>
+            <button type="button" id="save-name-assign" class="primary">Save assignments</button>
+          </div>
+        </div>
       </div>
     </dialog>
 
@@ -1813,16 +1829,6 @@
         <label for="orchestrator-name">Orchestrator's name</label>
         <input id="orchestrator-name" maxlength="40" placeholder="Orchestrator" aria-describedby="orchestrator-name-help">
         <p id="orchestrator-name-help" class="channel-help">The name a work channel's orchestrator goes by. Defaults to Orchestrator. The orchestrator gives up its slot, so the channel can still have 12 other agents. Saving renames current orchestrators.</p>
-        <section aria-labelledby="channel-names-heading" class="channel-name-settings">
-          <h3 id="channel-names-heading">Agent names</h3>
-          <p id="channel-names-help" class="channel-help">Pick the name list each platform uses. Work-channel slots A through L take its names in order. A list other than the platform's default also names that platform's conversation agents that have no persona. Saving applies to new members immediately; existing agents keep their names. Create and edit lists in Name Lists.</p>
-          <label for="channel-names-platform">Platform</label>
-          <select id="channel-names-platform" aria-describedby="channel-names-help"></select>
-          <label for="channel-names-list">Name list</label>
-          <select id="channel-names-list" aria-describedby="channel-names-help"></select>
-          <ol id="channel-names-grid" class="channel-names-preview" aria-label="Names in slot order"></ol>
-          <div class="channel-name-reset-actions"><button type="button" id="channel-names-reset-all">Use each platform's default list</button></div>
-        </section>
         <label for="orchestrator-guidance">Orchestrator guidance</label>
         <p id="orchestrator-guidance-help" class="channel-help">
           Override the default coordination brief. Leave blank to use the

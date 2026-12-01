@@ -68,6 +68,9 @@ test("the library creates, edits, resets, deletes and restores lists, and keeps 
   assert.ok(!existsSync(join(root, "name-lists.json")));
 
   const made = createNameList(root, { title: "  Nostromo  ", names: crew.map((n) => ` ${n} `) });
+  const titles = listNameLists(root).map((list) => list.title);
+  assert.deepEqual(titles, [...titles].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })));
+  assert.ok(titles.indexOf("Nostromo") > titles.indexOf("Mathematicians") && titles.indexOf("Nostromo") < titles.indexOf("OpenCode v1 Default"));
   assert.match(made.id, /^list-[a-f0-9]+$/);
   assert.deepEqual({ title: made.title, names: made.names, kind: made.kind, builtIn: made.builtIn }, { title: "Nostromo", names: crew, kind: "theme", builtIn: false });
   for (const [input, status, message] of [
@@ -107,17 +110,17 @@ test("the library creates, edits, resets, deletes and restores lists, and keeps 
   assert.equal(listNameLists(root).length, builtInLists.length);
 });
 
-test("Settings picks one list per platform, and lists in use never share a name", (t) => {
+test("platforms can share a list, but different lists in use never share a name", (t) => {
   const root = tempRoot(t, "council-list-picks-");
   const lists = () => listNameLists(root);
   assert.deepEqual(normalizeAssignments({ codex: "star-trek", claude: "", grok: null, vibe: "vibe-default" }, lists()), { codex: "star-trek" });
-  assert.throws(() => normalizeAssignments({ codex: "star-trek", claude: "star-trek" }, lists()), (e) => e.status === 409 && /St\*r Tr\*k is already used for Codex/.test(e.message));
-  assert.throws(() => normalizeAssignments({ codex: "claude-default" }, lists()), (e) => e.status === 409 && /Claude Code Default is already used for Codex/.test(e.message));
+  assert.deepEqual(normalizeAssignments({ codex: "star-trek", claude: "star-trek" }, lists()), { codex: "star-trek", claude: "star-trek" });
+  assert.deepEqual(normalizeAssignments({ codex: "claude-default" }, lists()), { codex: "claude-default" });
   assert.throws(() => normalizeAssignments({ codex: "nope" }, lists()), (e) => e.status === 400 && /Codex: unknown name list/.test(e.message));
   assert.throws(() => normalizeAssignments({ nowhere: "star-trek" }, lists()), (e) => e.status === 400);
   for (const invalid of [null, [], "star-trek"]) assert.throws(() => normalizeAssignments(invalid, lists()), (e) => e.status === 400);
   const alien = createNameList(root, { title: "Nostromo", names: crew });
-  assert.throws(() => normalizeAssignments({ codex: "star-trek", claude: alien.id }, lists()), (e) => e.status === 409 && /Kirk would be in the names for both Codex and Claude Code/.test(e.message));
+  assert.throws(() => normalizeAssignments({ codex: "star-trek", claude: alien.id }, lists()), (e) => e.status === 409 && /Kirk is in both St\*r Tr\*k \(Codex\) and Nostromo \(Claude Code\)/.test(e.message));
 
   // A list in use can't be edited into a clash, and nothing is saved.
   saveSettings(root, { nameLists: { codex: "star-trek" } });
@@ -184,6 +187,11 @@ test("work channels name new members from their platform's list by slot", (t) =>
   c.close();
   c = new Channels(root, { identityResolver: { resolve: () => ({}) } });
   assert.equal(c.agent(id, kirk.id).name, "Kirk");
+  // Platforms sharing a list take different names from it by slot.
+  saveSettings(root, { nameLists: { codex: "muppets", claude: "muppets", grok: "muppets" } });
+  const shared = c.create({ title: "Shared" }).channel.id;
+  const enter = (engine) => c.join(shared, { invite: c.channel(shared).invite, engine }).self.name;
+  assert.deepEqual([enter("codex"), enter("Claude Code"), enter("grok"), enter("codex")], ["Kermit", "Piggy", "Fozzie", "Gonzo"]);
 });
 
 test("conversation agents without a persona or name use the list Settings picked for their platform", (t) => {
@@ -272,14 +280,14 @@ test("Name Lists and Settings APIs are human-only, report usage and save atomica
   await call("/api/settings", "PUT", { orchestratorGuidance: "Brief" });
   const picked = await call("/api/settings", "PUT", { nameLists: { codex: "star-trek", claude: id } });
   assert.equal(picked.status, 409);
-  assert.match(picked.data.error, /Kirk would be in the names for both Codex and Claude Code/);
+  assert.match(picked.data.error, /Kirk is in both St\*r Tr\*k \(Codex\) and Sulaco \(Claude Code\)/);
   const saved = await call("/api/settings", "PUT", { nameLists: { codex: "star-trek", claude: "claude-default" }, orchestratorGuidance: "Changed" });
   assert.equal(saved.status, 200);
   assert.equal(saved.data.nameLists.codex, "star-trek");
   assert.equal(saved.data.nameLists.claude, "claude-default");
   assert.equal(saved.data.lists.length, builtInLists.length + 1);
   assert.deepEqual(readSettings(root).nameLists, { codex: "star-trek" });
-  const rejected = await call("/api/settings", "PUT", { nameLists: { codex: "star-trek", grok: "star-trek" }, orchestratorGuidance: "Must not save" });
+  const rejected = await call("/api/settings", "PUT", { nameLists: { codex: "star-trek", grok: id }, orchestratorGuidance: "Must not save" });
   assert.equal(rejected.status, 409);
   assert.equal(readSettings(root).orchestratorGuidance, "Changed");
   const stale = await call("/api/settings", "PUT", { channelNames: legacy, orchestratorGuidance: "Must not save" });

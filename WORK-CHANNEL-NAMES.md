@@ -12,7 +12,7 @@ Existing memberships keep their names. A human can still override a name. Automa
 
 ## Conversations
 
-A conversation agent added without a persona or a name gets a random first name. If Settings picks a list other than the default for its platform, it takes the first free name from that list instead.
+A conversation agent added without a persona or a name gets a random first name. If its platform is assigned a list other than its default, it takes the first free name from that list instead.
 
 ## Name Lists
 
@@ -27,6 +27,6 @@ Your edits and lists are saved in `name-lists.json` in your data folder.
 
 ## Choose each platform's list
 
-Open **Settings**, then **Agent names**. Choose a platform, then its name list. Saving applies to new members immediately; existing agents keep their names.
+Open **Name Lists**, then the **Assign to platforms** tab. Choose a list for each platform, then **Save assignments**. Saving applies to new members immediately; existing agents keep their names.
 
-A list can serve one platform at a time, and the lists in use can't share a name, so a name always shows its platform. They also can't include the orchestrator's name. Council of Bots refuses a choice or an edit that would break this, and names the clashing name. Deleting a list a platform uses puts that platform back on its default list.
+Several platforms can use the same list: work-channel slots are channel-wide, so each agent takes a different name from it. Different lists in use can't share a name, though, or two agents could need the same one, and none of them can include the orchestrator's name. Council of Bots refuses a choice or an edit that would break this, and names the clashing name. Deleting a list a platform uses puts that platform back on its default list.

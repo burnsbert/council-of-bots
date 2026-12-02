@@ -342,7 +342,8 @@
   padding: 16px 0;
   border-top: 1px solid var(--line);
 }
-.channel-agent.is-left {
+/* A stopped orchestrator's Revive button stays at full strength. */
+.channel-agent.is-left > :not(.channel-agent-actions) {
   opacity: 0.55;
 }
 .channel-agent-title {

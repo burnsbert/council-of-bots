@@ -1,6 +1,7 @@
 import { fail, secret } from "./store.js";
 import { createHash } from "node:crypto";
 import { accessInstructions, readChannelAccess } from "./channel-access.js";
+import { readLinkHelp, readUnread } from "./channel-read-link.js";
 import { startNotificationHelper } from "./notification-client.js";
 import { notificationEngine } from "./channel-notifications.js";
 import { humanAddress } from "./settings.js";
@@ -38,6 +39,17 @@ export async function channelHttp({
     res.end(channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions));
     return true;
   }
+  const readLink = path.match(/^\/r\/([A-Za-z0-9_-]{16})(\/help)?$/);
+  if (readLink && req.method === "GET") {
+    // Like the API: reading marks things read, so no requests from web pages.
+    const fetchSite = req.headers["sec-fetch-site"];
+    if (fetchSite && !["same-origin", "none"].includes(fetchSite)) fail(403, "Cross-site requests are not allowed");
+    const reader = channels.reader(readLink[1]);
+    const text = readLink[2] ? readLinkHelp(channels, reader, origin) : readUnread(channels, reader, origin);
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Referrer-Policy": "no-referrer" });
+    res.end(text);
+    return true;
+  }
   if (path === "/api/channels") {
     if (!isHuman) fail(401, "Human session required");
     if (req.method === "GET") {
@@ -58,7 +70,7 @@ export async function channelHttp({
   if (action === "join" && req.method === "POST") {
     const joined = channels.join(id, body);
     const access = await channels.access.remember(channels.agent(id, joined.self.id), joined.token, `${origin}/api/channels/${id}`);
-    json(res, 201, { ...joined, sessionAccess: access, accessInstructions: accessInstructions(access) });
+    json(res, 201, { ...joined, sessionAccess: access, accessInstructions: accessInstructions(access), readUrl: `${origin}/r/${channels.readKey(channels.agent(id, joined.self.id))}` });
     return true;
   }
   // Ended external members retain read access and can report their final
@@ -72,7 +84,7 @@ export async function channelHttp({
   };
   if (req.method === "GET") {
     if (!action) {
-      json(res, 200, { ...channels.snapshot(id, agent), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess) } : {}) });
+      json(res, 200, { ...channels.snapshot(id, agent), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
       return true;
     }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
@@ -102,11 +114,15 @@ export async function channelHttp({
       if (!Number.isInteger(wait) || wait < 0 || wait > 25)
         fail(400, "wait must be 0–25 seconds");
       const read = () => alerts
-        ? channels.notifications.read(channels.agent(id, agent.id), connection)
+        ? channels.notifications.read(channels.agent(id, agent.id), connection, origin)
         : channels.history(id, agent, after);
+      // The alert helper's polls aren't reads: only the agent's own are.
       const deliver = (history) => {
         if (alerts) return history;
-        if (agent) channels.markSeen(id, agent.id, history.events);
+        if (agent) {
+          channels.markSeen(id, agent.id, history.events);
+          channels.recordRead(id, agent.id, history);
+        }
         channels.receipts.decorate(history.events);
         return history;
       };
@@ -190,8 +206,11 @@ export async function channelHttp({
       const saved = await readChannelAccess({ accessFile: channels.access.file(member.id) });
       channels.auth(id, saved.token);
       result = await startNotificationHelper({ channelUrl: `${origin}/api/channels/${id}`, token: saved.token, engine: "codex", sessionId: member.sessionName, cursor: 0 }, { environment: {} });
+      // Once the helper is running, alert again about human messages the agent
+      // never read, even ones its read position has passed: the earlier alert may
+      // not have woken it. The event below wakes the helper's waiting poll.
       const unread = channels.get("SELECT MIN(e.id) AS first FROM channel_events e WHERE e.channelId=? AND e.type='message' AND e.authorId='human' AND (e.recipientId IS NULL OR e.recipientId=?) AND NOT EXISTS(SELECT 1 FROM message_receipts r WHERE r.messageId=e.id AND r.readerId=?)", id, member.id, member.id);
-      if (unread.first != null) channels.run("UPDATE channel_notifications SET cursor=MIN(cursor,?) WHERE agentId=?", unread.first - 1, member.id);
+      if (unread.first != null) channels.run("UPDATE agents SET readThrough=MIN(readThrough,?) WHERE id=?", unread.first - 1, member.id);
       channels.event(id, "notification.reconnected", { agentId: member.id }, member.id, member.id);
     }
     else if (action === "decisions") result = channels.decisions.create(id, agent, body);
@@ -264,7 +283,7 @@ export async function channelHttp({
       result = { ok: true };
     } else {
       const member = action.match(
-        /^agents\/([a-f0-9-]{36})\/(rename|identity|remove|stop)$/,
+        /^agents\/([a-f0-9-]{36})\/(rename|identity|remove|stop|revive)$/,
       );
       if (!member) fail(404, "Unknown channel operation");
       human();
@@ -281,6 +300,8 @@ export async function channelHttp({
         result = channels.updateIdentity(id, current.id, identity);
       } else if (member[2] === "rename")
         result = channels.rename(id, member[1], body.name);
+      else if (member[2] === "revive")
+        result = await sessions.revive(id, member[1]);
       else {
         await sessions.stop(member[1]);
         result =

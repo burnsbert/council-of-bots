@@ -11,6 +11,12 @@ export function channelIdentityDetails(agent = {}) {
   ].join(" · ");
 }
 
+// The roster leaves out a stopped orchestrator once it has been revived: the
+// revived one takes its place.
+export function rosterAgents(agents = []) {
+  const replaced = new Set(agents.map((a) => a.revivedFrom).filter(Boolean));
+  return agents.filter((a) => !replaced.has(a.id));
+}
 export function channelNotificationLabel(agent) {
   if (agent.endedAt != null) {
     if (agent.managed) return "Council-managed session stopped";
@@ -160,9 +166,11 @@ export function createChannelUI({
   };
   for (const button of dialogs.querySelectorAll("[data-close]"))
     button.onclick = () => $(button.dataset.close).close();
-  async function confirmAction(title, description, action) {
+  async function confirmAction(title, description, action, { label = "Confirm", danger = true } = {}) {
     $("channel-confirm-heading").textContent = title;
     $("channel-confirm-description").textContent = description;
+    $("channel-confirm-action").textContent = label;
+    $("channel-confirm-action").className = danger ? "danger" : "primary";
     $("channel-confirm-action").onclick = safely(async () => {
       $("channel-confirm-action").disabled = true;
       try {
@@ -337,7 +345,7 @@ export function createChannelUI({
           "channel-help",
         ),
       );
-    for (const a of agents) {
+    for (const a of rosterAgents(agents)) {
       const card = node(
         "article",
         undefined,
@@ -449,6 +457,31 @@ export function createChannelUI({
           });
           actions.append(restore);
         }
+        card.append(actions);
+      }
+      // A stopped orchestrator that Council launched can come back as a new
+      // session with the same setup. Revived ones aren't listed, so this is
+      // the latest in a line of revivals, which can read the DMs of all of them.
+      if (a.managed && a.leftAt && !channel.archived) {
+        const actions = node("div", undefined, "channel-agent-actions");
+        const revive = node("button", "Revive");
+        revive.type = "button";
+        revive.setAttribute("aria-label", `Revive ${a.name}`);
+        const running = agents.some((b) => !b.leftAt && b.managed && ["starting", "idle", "working"].includes(b.runtime));
+        revive.disabled = running;
+        revive.title = running ? "Stop the running orchestrator before reviving this one" : "Start a new session with the same tool, model and thinking level";
+        const replacing = orchestrator && orchestrator.id !== a.id ? `, replacing ${orchestrator.name}` : "";
+        revive.onclick = () =>
+          confirmAction(
+            `Revive ${a.name}?`,
+            `Start a new ${a.engine} session with ${a.model || "the same model"}${a.effort ? ` and ${a.effort} thinking` : ""}, and make it the orchestrator${replacing}. It can read the whole channel history, including ${a.name}'s DMs, and uses that tool's normal model usage.`,
+            async () => {
+              await api(`/channels/${current}/agents/${a.id}/revive`, {});
+              await refresh();
+            },
+            { label: "Revive", danger: false },
+          );
+        actions.append(revive);
         card.append(actions);
       }
       list.append(card);

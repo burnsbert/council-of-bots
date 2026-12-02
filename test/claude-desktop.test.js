@@ -79,14 +79,14 @@ test("desktop helper authenticates, waits for acknowledgment, delivers tasks and
   const confirm = await fetch(channelUrl + "/notifications/confirm", { method: "POST", headers: { Authorization: `Bearer ${member.token}`, "Content-Type": "application/json" }, body: JSON.stringify(verification) });
   assert.equal(confirm.status, 200);
   await until(() => received.length >= 2);
-  assert.match(received[1], /Council work-channel alert: 1 update/);
+  assert.match(received[1], /^Council: new activity in "Desktop test" \(#\d+\)\. Read it: curl(\.exe)? -sS http:\/\/127\.0\.0\.1:\d+\/r\/[\w-]{16}$/);
   assert.equal(app.channels.tasks.get(id, task.id).status, "assigned");
   assert.equal(app.channels.history(id, null).events.some((e) => e.type === "message.seen"), false);
   assert.equal(app.channels.publicAgent(app.channels.agent(id, member.self.id)).notification.state, "ready");
   assert.ok(connections.every((lines) => lines[0]?.type === "auth" && lines[0]?.token === vars.CLAUDE_CODE_MESSAGING_TOKEN));
   assert.ok(!received.join("\n").includes(member.token));
   await app.channelSessions.end(id);
-  await until(() => received.some((m) => m.includes("human closed")));
+  await until(() => received.some((m) => m.includes("human ended the work session")));
   await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
   assert.equal(app.channels.publicAgent(app.channels.agent(id, member.self.id)).notification.state, "ended"); pid = null;
 });

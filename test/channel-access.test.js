@@ -67,7 +67,7 @@ test("protected channel access survives process resets, preserves identity, and 
   await assert.rejects(channelRequest({ accessFile, path: "" }), /membership|revoked|ended|Invalid/i);
 });
 
-test("reconnecting a live Codex membership replays unread work with protected-access instructions", async (t) => {
+test("reconnecting a live Codex membership replays unread work, and its read link explains protected access", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "council-access-reconnect-")), output = join(root, "delivery.txt"), executable = join(root, "codex.mjs");
   writeFileSync(executable, `import {writeFileSync} from 'node:fs';writeFileSync(${JSON.stringify(output)},process.argv.at(-2));`, "utf8");
   const prior = process.env.COUNCIL_CODEX_PATH; process.env.COUNCIL_CODEX_PATH = executable;
@@ -82,9 +82,13 @@ test("reconnecting a live Codex membership replays unread work with protected-ac
   const registration = await request("/notifications/register", { engine: "codex", sessionId: member.self.sessionName }, member.token);
   const message = app.channels.message(id, null, { text: "Delivered before the kernel forgot its token" });
   await request("/notifications/report", { connectionId: registration.connectionId, cursor: message.id, delivered: true }, member.token);
+  // The agent's read position has passed the message, but it never read it.
+  await request("/notifications/register", { engine: "codex", sessionId: member.self.sessionName, after: message.id }, member.token);
   const result = await request("/notifications/reconnect", { agentId: member.self.id }, app.control); pid = result.pid;
   for (let i = 0; i < 80 && !existsSync(output); i++) await new Promise((r) => setTimeout(r, 100));
-  const alert = readFileSync(output, "utf8"); assert.match(alert, /channel-request/); assert.match(alert, /Do not rejoin/); assert.ok(!alert.includes(member.token));
+  const alert = readFileSync(output, "utf8"); assert.ok(!alert.includes(member.token));
+  const help = await (await fetch(alert.match(/http:\/\/127\.0\.0\.1:\d+\/r\/[\w-]{16}/)[0] + "/help")).text();
+  assert.match(help, /channel-request/); assert.match(help, /Do not rejoin/); assert.ok(help.includes(registration.sessionAccess.accessFile)); assert.ok(!help.includes(member.token));
   assert.equal(app.channels.history(id).events.find((e) => e.id === message.id).seenBy.length, 0);
   await channelRequest({ accessFile: registration.sessionAccess.accessFile });
   assert.equal(app.channels.history(id).events.find((e) => e.id === message.id).seenBy[0].id, member.self.id);

@@ -464,7 +464,7 @@ test("over HTTP: alerts ring once, helper polls aren't reads, and the read link 
   assert.match(help, /Keep this link private/);
   assert.equal((await fetch(readUrl, { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
   assert.match(help, /channel-request/);
-  assert.ok(help.includes(app.channels.access.info(joined.data.self.id).accessFile));
+  assert.ok(help.includes(JSON.stringify(app.channels.access.info(joined.data.self.id).accessFile)), "the access file, as JSON");
   assert.ok(!help.includes(token));
 
   // The link survives a restart, changes when access is restored, and ends on removal.

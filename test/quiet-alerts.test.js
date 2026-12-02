@@ -338,9 +338,13 @@ test("a long backlog comes in pages of the read link", (t) => {
 
 test("a restart rings agents in active channels again, in case an earlier alert never arrived", (t) => {
   const root = mkdtempSync(join(tmpdir(), "council-quiet-restart-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const options = { identityResolver: { resolve: () => ({}) } };
   let channels = new Channels(root, options);
+  // Close before removing: Windows can't delete an open database.
+  t.after(() => {
+    channels.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const setup = (title) => {
     const id = channels.create({ title }).channel.id;
     const agent = channels.agent(id, channels.join(id, { invite: channels.channel(id).invite, engine: "Antigravity CLI", name: "Alice", sessionName: randomUUID() }).self.id);
@@ -358,7 +362,6 @@ test("a restart rings agents in active channels again, in case an earlier alert 
   assert.ok(ringAt(active.agent) && ringAt(archived.agent));
   channels.close();
   channels = new Channels(root, options);
-  t.after(() => channels.close());
   assert.equal(ringAt(active.agent), null);
   assert.ok(ringAt(archived.agent), "archived channels are left alone");
   // The helper reconnects with the same connection and alerts on its first poll.
@@ -371,7 +374,12 @@ test("a restart rings agents in active channels again, in case an earlier alert 
 
 test("existing members count as caught up, and existing alert helpers have no alert outstanding", (t) => {
   const root = mkdtempSync(join(tmpdir(), "council-quiet-upgrade-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  let after;
+  // Close before removing: Windows can't delete an open database.
+  t.after(() => {
+    after?.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const options = { identityResolver: { resolve: () => ({}) } };
   const before = new Channels(root, options);
   const id = before.create({ title: "Upgrade" }).channel.id;
@@ -383,8 +391,7 @@ test("existing members count as caught up, and existing alert helpers have no al
   const db = new DatabaseSync(join(root, "channels.sqlite"));
   db.exec("ALTER TABLE channel_notifications DROP COLUMN ringAt; ALTER TABLE agents DROP COLUMN readThrough");
   db.close();
-  const after = new Channels(root, options);
-  t.after(() => after.close());
+  after = new Channels(root, options);
   assert.equal(after.agent(id, alice.id).readThrough, last.id);
   assert.equal(after.get("SELECT ringAt FROM channel_notifications WHERE agentId=?", alice.id).ringAt, null);
   const later = after.join(id, { invite: after.channel(id).invite, engine: "codex", name: "Bob", sessionName: randomUUID() }).self;

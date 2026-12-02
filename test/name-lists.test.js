@@ -29,9 +29,15 @@ const personaNames = personaFiles.map((f) =>
   readFileSync(new URL(f, personaDir), "utf8").match(/^name:\s*["']?([^\r\n"']+)/m)?.[1].trim().toLowerCase(),
 );
 const key = (name) => name.normalize("NFKC").toLowerCase();
-const tempRoot = (t, prefix) => {
+// Closes what the test opened, then removes its folder. In that order:
+// Windows can't delete open files, and a cleanup step that throws stops the
+// rest, which would leave a server running and the test process hanging.
+const tempRoot = (t, prefix, close = () => {}) => {
   const root = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(async () => {
+    await close();
+    rmSync(root, { recursive: true, force: true });
+  });
   return root;
 };
 const crew = ["Kirk", "Ripley", "Dallas", "Lambert", "Parker", "Brett", "Ash", "Kane", "Jonesy", "Mother", "Hicks", "Bishop"];
@@ -167,9 +173,8 @@ test("the lists in use can't include the orchestrator's name", (t) => {
 });
 
 test("work channels name new members from their platform's list by slot", (t) => {
-  const root = tempRoot(t, "council-list-channel-");
+  const root = tempRoot(t, "council-list-channel-", () => c.close());
   let c = new Channels(root, { identityResolver: { resolve: () => ({}) } });
-  t.after(() => c.close());
   const id = c.create({ title: "Lists" }).channel.id;
   const add = (engine) => c.join(id, { invite: c.channel(id).invite, engine }).self;
   saveSettings(root, { nameLists: { codex: "star-trek", claude: "philosophers" } });
@@ -195,9 +200,8 @@ test("work channels name new members from their platform's list by slot", (t) =>
 });
 
 test("conversation agents without a persona or name use the list Settings picked for their platform", (t) => {
-  const root = tempRoot(t, "council-list-room-");
+  const root = tempRoot(t, "council-list-room-", () => store.close());
   const store = new Store(root);
-  t.after(() => store.close());
   const roomId = store.create({ title: "Listed room" }).room.id;
   const join = (input) => store.join(roomId, { model: "test", ...input }).member;
   saveSettings(root, { nameLists: { claude: "star-trek", general: "muppets" } });
@@ -235,12 +239,11 @@ test("settings refuse malformed list picks and orchestrator names", (t) => {
 });
 
 test("Name Lists and Settings APIs are human-only, report usage and save atomically", async (t) => {
-  const root = tempRoot(t, "council-list-api-");
+  const root = tempRoot(t, "council-list-api-", () => app.close());
   const legacy = structuredClone(channelNames);
   legacy.grok[0] = "Agatha";
   writeFileSync(join(root, "settings.json"), JSON.stringify({ channelNames: legacy }));
   let app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
-  t.after(() => app.close());
   const call = async (path, method = "GET", body, token = app.control) => {
     const response = await fetch(app.url + path, {
       method,

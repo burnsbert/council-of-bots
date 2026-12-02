@@ -10,6 +10,9 @@ jobs:
         os: [windows-latest, macos-latest, ubuntu-latest]
         node: ['22.13.0', '24']
     runs-on: ${{ matrix.os }}
+    # A run takes a few minutes. A hung test fails here instead of holding a
+    # runner for GitHub's six-hour default.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

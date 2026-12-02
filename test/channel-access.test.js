@@ -88,7 +88,7 @@ test("reconnecting a live Codex membership replays unread work, and its read lin
   for (let i = 0; i < 80 && !existsSync(output); i++) await new Promise((r) => setTimeout(r, 100));
   const alert = readFileSync(output, "utf8"); assert.ok(!alert.includes(member.token));
   const help = await (await fetch(alert.match(/http:\/\/127\.0\.0\.1:\d+\/r\/[\w-]{16}/)[0] + "/help")).text();
-  assert.match(help, /channel-request/); assert.match(help, /Do not rejoin/); assert.ok(help.includes(registration.sessionAccess.accessFile)); assert.ok(!help.includes(member.token));
+  assert.match(help, /channel-request/); assert.match(help, /Do not rejoin/); assert.ok(help.includes(JSON.stringify(registration.sessionAccess.accessFile)), "the access file, as JSON"); assert.ok(!help.includes(member.token));
   assert.equal(app.channels.history(id).events.find((e) => e.id === message.id).seenBy.length, 0);
   await channelRequest({ accessFile: registration.sessionAccess.accessFile });
   assert.equal(app.channels.history(id).events.find((e) => e.id === message.id).seenBy[0].id, member.self.id);

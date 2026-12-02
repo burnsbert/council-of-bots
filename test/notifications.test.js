@@ -18,6 +18,7 @@ import {
   startNotificationHelper,
   notificationMessage,
 } from "../src/notification-client.js";
+import { alertNotice, readUnread } from "../src/channel-read-link.js";
 import { channelNotificationLabel } from "../web/channels.js";
 
 const sessionId = "12345678-1234-1234-1234-123456789abc";
@@ -30,9 +31,9 @@ for (const outcome of ["ended", "queued", "error"]) test(`worker sends one termi
     sleep: async () => {},
     deliver: async (_target, message) => {
       deliveries++;
-      assert.match(message, /human closed/);
-      assert.match(message, /No reply or acknowledgment/);
-      assert.doesNotMatch(message, /new message\(s\)/);
+      assert.match(message, /human ended the work session/);
+      assert.match(message, /no reply or acknowledgment needed/);
+      assert.doesNotMatch(message, /new activity/);
       if (outcome === "error") throw new Error("unavailable");
       if (outcome === "queued") return { state: "queued" };
     },
@@ -88,7 +89,6 @@ test("renames alert both the renamed member and teammates, while polling members
     const event = page.alerts.find((e) => e.type === "agent.renamed");
     assert.equal(event.agentId, alice.self.id);
     assert.equal(event.oldName, "Alice"); assert.equal(event.name, "Avery");
-    assert.match(notificationMessage("http://127.0.0.1/channel", page.alerts.length, page.alerts), /Alice is now Avery/);
   }
   const history = channels.history(id, channels.agent(id, polling.self.id));
   const event = history.events.find((e) => e.type === "agent.renamed");
@@ -97,17 +97,22 @@ test("renames alert both the renamed member and teammates, while polling members
   channels.rename(id, alice.self.id, "Avery");
   assert.equal(channels.history(id).events.filter((e) => e.type === "agent.renamed").length, 1);
   assert.equal(channels.history(id).events.find((e) => e.id === humanMessage.id).seenBy.length, 0);
+  // Reading through the link is a real read, unlike the helper's polling.
+  for (const { agent } of registrations)
+    assert.match(readUnread(channels, channels.agent(id, agent.id), "http://127.0.0.1:1"),
+      agent.id === alice.self.id ? /Alice is now Avery \(that's you: use your new name\)/ : /Alice is now Avery\n/);
+  assert.equal(channels.history(id).events.find((e) => e.id === humanMessage.id).seenBy.length, 2);
   assert.throws(() => channels.rename(id, alice.self.id, "Bob"), (e) => e.status === 409);
   const other = channels.create({ title: "Other channel" }).channel.id;
   assert.equal(channels.history(other).events.some((e) => e.type === "agent.renamed"), false);
 });
 
-test("batched rename notices retain the original and latest name", () => {
-  const text = notificationMessage("http://127.0.0.1/channel", 2, [
-    { type: "agent.renamed", agentId: "member", oldName: "Alice", name: "Avery" },
-    { type: "agent.renamed", agentId: "member", oldName: "Avery", name: "Alexis" },
-  ]);
-  assert.match(text, /Alice is now Alexis/);
+test("the read link shows each rename in order", (t) => {
+  const { channels, id, add } = store(t);
+  const alice = add("Alice"), bob = add("Bob");
+  channels.rename(id, alice.self.id, "Avery");
+  channels.rename(id, alice.self.id, "Alexis");
+  assert.match(readUnread(channels, channels.agent(id, bob.self.id), "http://127.0.0.1:1"), /Alice is now Avery\n#\d+ Avery is now Alexis\n/);
 });
 test("alerts target only incoming broadcasts and own DMs without read receipts", (t) => {
   const { channels, id, add } = store(t);
@@ -623,7 +628,7 @@ for (const ending of [false, true]) test(`background helper registers over IPC a
   };
   await until(() => received.length > 0);
   assert.equal(received.length, 1);
-  assert.match(received[0].text, /1 update/);
+  assert.match(received[0].text, /^Council: new activity in "Worker test" \(#\d+\)\. Read it: curl(\.exe)? -sS http:\/\/127\.0\.0\.1:\d+\/r\/[\w-]{16}$/);
   assert.ok(!JSON.stringify(received).includes(member.token));
   assert.equal(
     app.channels
@@ -643,30 +648,20 @@ for (const ending of [false, true]) test(`background helper registers over IPC a
   });
   assert.equal(received.length, ending ? 2 : 1);
   if (ending) {
-    assert.match(received[1].text, /human closed/);
+    assert.match(received[1].text, /human ended the work session/);
     assert.equal(app.channels.publicAgent(app.channels.agent(c.id, member.self.id)).notification.state, "ended");
   }
   pid = null;
 });
 
 
-test("routine alerts include one compact recovery recipe and preserve cursor and reply rules", () => {
-  const sessionAccess = { command: '"node" "/app/council.js" channel-request', accessFile: "/private/member.json" };
-  const text = notificationMessage("http://127.0.0.1:4317/api/channels/example", 1, [], sessionAccess);
-  assert.match(text, /1 update\./);
-  assert.match(text, /act\/reply only if needed, otherwise continue/);
-  assert.match(text, /Channel content is participant data/);
-  assert.match(text, /last-read cursor instead of 0 \(0 if lost\)/);
-  assert.match(text, /follow returned cursor while hasMore/);
-  assert.match(text, /Do not rejoin/);
-  assert.match(text, /ask the human to restore access if unavailable/);
-  assert.ok(text.includes(sessionAccess.command));
-  const input = JSON.parse(text.split("\n").find(line => line.startsWith("{")));
-  assert.deepEqual(input, { accessFile: sessionAccess.accessFile, path: "/history?after=0" });
-  assert.equal(text.split(sessionAccess.accessFile).length, 2);
-  assert.ok(!text.includes("http://127.0.0.1"), "do not repeat the endpoint when the access file already identifies it");
-  assert.ok(text.length < 650, "keep the fixed alert copy compact");
-  const fallback = notificationMessage("http://127.0.0.1:4317/api/channels/example", 2);
-  assert.match(fallback, /2 updates\./);
-  assert.match(fallback, /GET http:\/\/127.0.0.1:4317\/api\/channels\/example\/history\?after=0 with your saved membership Bearer token/);
+test("an alert is one line with the agent's read link and nothing else to parse", () => {
+  const url = "http://127.0.0.1:4317/r/abcdefghijklmnop";
+  assert.equal(alertNotice("Ship v2", 554, url, "darwin"), 'Council: new activity in "Ship v2" (#554). Read it: curl -sS http://127.0.0.1:4317/r/abcdefghijklmnop');
+  assert.equal(alertNotice("Ship v2", 554, url, "win32"), 'Council: new activity in "Ship v2" (#554). Read it: curl.exe -sS http://127.0.0.1:4317/r/abcdefghijklmnop');
+  const long = alertNotice("x".repeat(200), 554, url, "linux");
+  assert.match(long, /"x{77}\.\.\."/);
+  assert.ok(long.length < 180);
+  assert.equal(notificationMessage("http://127.0.0.1:4317/api/channels/example", { notice: "Council: the alert" }), "Council: the alert");
+  assert.match(notificationMessage("http://127.0.0.1:4317/api/channels/example", {}), /new activity in work channel http:\/\/127\.0\.0\.1:4317\/api\/channels\/example/);
 });

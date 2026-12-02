@@ -53,10 +53,10 @@ test("Council-hosted Antigravity listener outlives the setup command and guards 
     assert.equal(Number(stdout.trim()), process.pid, "Council owns the worker, not the exited tool command");
   }
   app.channels.message(id, null, { text: "Wake after the setup command exits" });
-  await until(() => existsSync(output) && readFileSync(output, "utf8").includes("work-channel alert"));
+  await until(() => existsSync(output) && readFileSync(output, "utf8").includes("new activity in"));
   assert.equal(app.channels.history(id, null).events.some((e) => e.type === "message.seen"), false);
   assert.equal(JSON.stringify(app.channels.notifications.status(app.channels.agent(id, member.self.id))).includes(secret), false);
   await app.channelSessions.end(id);
-  await until(() => readFileSync(output, "utf8").includes("work session ended"));
+  await until(() => readFileSync(output, "utf8").includes("ended the work session"));
   await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }); pid = null;
 });

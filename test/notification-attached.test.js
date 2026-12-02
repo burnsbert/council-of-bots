@@ -96,7 +96,7 @@ test("attached helper listens in the started process, delivers alerts and exits 
 
   app.channels.message(id, null, { text: "A human direction", key: "one" });
   await until(() => received.length === 1);
-  assert.match(received[0], /Council work-channel alert: 1 update/);
+  assert.match(received[0], /^Council: new activity in "[^"]+" \(#\d+\)\. Read it: curl(\.exe)? -sS http:\/\/127\.0\.0\.1:\d+\/r\/[\w-]{16}$/);
   assert.ok(
     connections.every(
       (lines) => lines[0]?.type === "auth" && lines[0]?.token === "fixture-child-token",
@@ -110,7 +110,7 @@ test("attached helper listens in the started process, delivers alerts and exits 
 
   await app.channelSessions.end(id);
   assert.equal(await exited, 0, stderr);
-  assert.match(received.at(-1), /human closed/);
+  assert.match(received.at(-1), /human ended the work session/);
   const last = JSON.parse(stdout.trim().split("\n").at(-1));
   assert.equal(last.state, "stopped");
   assert.equal(

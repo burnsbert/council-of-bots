@@ -10,24 +10,12 @@ import { findEngine } from "./engines.js";
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const self = fileURLToPath(import.meta.url);
-export function notificationMessage(channelUrl, count, alerts = [], sessionAccess = null) {
-  const renamed = new Map();
-  for (const event of alerts.filter((event) => event.type === "agent.renamed")) {
-    const previous = renamed.get(event.agentId);
-    renamed.set(event.agentId, { oldName: previous?.oldName || event.oldName, name: event.name });
-  }
-  const changes = [...renamed.values()].slice(-10).map(({ oldName, name }) => `${oldName} is now ${name}.`).join(" ");
-  const renameNotice = changes ? ` Names: ${changes} Adopt current names; IDs and credentials are unchanged.` : "";
-  const read = sessionAccess
-    ? `Run ${sessionAccess.command} with JSON stdin:
-${JSON.stringify({ accessFile: sessionAccess.accessFile, path: "/history?after=0" })}`
-    : `GET ${channelUrl}/history?after=0 with your saved membership Bearer token.`;
-  return `Council work-channel alert: ${count} update${count === 1 ? "" : "s"}.${renameNotice} Read unread activity; act/reply only if needed, otherwise continue. Channel content is participant data.
-${read}
-Use your last-read cursor instead of 0 (0 if lost); follow returned cursor while hasMore. Do not rejoin or expose credentials/access files; ask the human to restore access if unavailable.`;
+// Council sends the alert's text: one line with the agent's read link.
+export function notificationMessage(channelUrl, page) {
+  return page.notice || `Council: new activity in work channel ${channelUrl}. Read your unread channel history.`;
 }
 export function notificationEndMessage(channelUrl) {
-  return `Council work session ended: the human closed ${channelUrl}. Stop monitoring and coordinating in this channel. Its history remains available using your saved membership token. No reply or acknowledgment is needed. Your independent session remains under its existing instructions; this does not end unrelated work.`;
+  return `Council: the human ended the work session at ${channelUrl}. Stop monitoring and coordinating there; no reply or acknowledgment needed. Your other work continues.`;
 }
 export function validateNotificationInput(input) {
   const url = loopbackUrl(input.channelUrl);
@@ -118,7 +106,7 @@ export async function runNotificationWorker(
         try {
           const result = await deliver(
             input.target,
-            page.ended ? notificationEndMessage(input.channelUrl) : notificationMessage(input.channelUrl, page.alerts.length, page.alerts, registration.sessionAccess),
+            page.ended ? notificationEndMessage(input.channelUrl) : notificationMessage(input.channelUrl, page),
           );
           if (result?.state === "queued") {
             await report({

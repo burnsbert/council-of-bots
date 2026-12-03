@@ -291,7 +291,6 @@ test("a Codex session with no access setting stays read only in its workspace", 
 // a prompt, and records the answers it is given.
 async function acpAnswers(t, access) {
   const root = mkdtempSync(join(tmpdir(), "council-access-acp-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const log = join(root, "answers.json");
   const cli = join(root, "cli.cjs");
   const asks = [
@@ -335,7 +334,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     access,
     executable: { command: process.execPath, args: [cli] },
   });
-  t.after(() => session.stop());
+  // Stop the CLI, which runs in the folder, before removing it: Windows can't delete a folder in use.
+  t.after(async () => {
+    await session.stop();
+    rmSync(root, { recursive: true, force: true });
+  });
   await session.start();
   await session.turn("hello");
   return JSON.parse(readFileSync(log, "utf8"));
@@ -518,7 +521,6 @@ test("conversations from v0.5.3, before project folders, open with none", async 
   const { Store } = await import("../src/store.js");
   const { DatabaseSync } = await import("node:sqlite");
   const root = mkdtempSync(join(tmpdir(), "council-access-room-upgrade-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   let store = new Store(root);
   const id = store.create({ title: "Old", roundBudget: 1 }).room.id;
   store.close();
@@ -526,7 +528,11 @@ test("conversations from v0.5.3, before project folders, open with none", async 
   db.exec("ALTER TABLE rooms DROP COLUMN projectPath");
   db.close();
   store = new Store(root);
-  t.after(() => store.close());
+  // Close the database before removing its folder: Windows can't delete an open file.
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   assert.equal(store.room(id).projectPath, "");
   assert.equal(store.create({ title: "New", roundBudget: 1, projectPath: root }).room.projectPath, root);
 });

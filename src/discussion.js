@@ -4,6 +4,7 @@ import {
   DEFAULT_ROUND_BUDGET,
   MAX_ROUND_BUDGET,
   fail,
+  roomReadOnly,
   string,
 } from "./store.js";
 
@@ -206,7 +207,7 @@ export class Discussion {
   }
   queue(roomId, count = 1, fromHuman = false) {
     const r = this.get(roomId);
-    if (this.closed || this.store.room(roomId).archived) return;
+    if (this.closed || roomReadOnly(this.store.room(roomId))) return;
     if (!Number.isInteger(count) || count < 1 || count > MAX_ROUND_BUDGET)
       fail(400, `rounds must be an integer between 1 and ${MAX_ROUND_BUDGET}`);
     if (r.paused) {

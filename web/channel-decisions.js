@@ -1,4 +1,27 @@
-export function createDecisionUI({ api, node, getState, refresh, showView }) {
+// What a pending proposal is waiting for, from the progress the server reports.
+// The server decides whether it has taken effect; this only describes it.
+export function proposalStatus(progress) {
+  if (!progress) return "";
+  const { byOrchestrator, needed, supporters, leadApproved } = progress;
+  if (byOrchestrator) return `${supporters ? `${supporters} ${supporters === 1 ? "agent supports" : "agents support"} this · waiting` : "Waiting"} for the orchestrator to decide`;
+  if (!needed) return "Waiting for the team lead to approve";
+  return `${supporters} of ${needed} supporting agents agreed · ${leadApproved ? "approved by the team lead" : "waiting for the team lead to approve"}`;
+}
+
+// Who decided the wording in force. A proposal is not in force yet, so it is
+// only ever "proposed", with whoever supports it. Older wording was agreed by
+// two agents.
+export function decidedLabel(revision, name, pending = false) {
+  const supporters = revision.agreedBy.length ? ` · supported by ${revision.agreedBy.map(name).join(", ")}` : "";
+  if (pending) return `Proposed by ${name(revision.proposedBy)}${supporters}`;
+  if (!revision.decidedBy) return revision.agreedBy.length ? `Agreed by ${revision.agreedBy.map(name).join(", ")}` : `Proposed by ${name(revision.proposedBy)}`;
+  const who = name(revision.decidedBy), as = { orchestrator: "the orchestrator", "team lead": "the team lead" }[revision.decidedAs];
+  // "Decided by the orchestrator (Orchestrator)" says the same thing twice.
+  const by = revision.decidedAs === "human" ? "the human" : as ? (who.toLowerCase() === revision.decidedAs ? as : `${as} (${who})`) : who;
+  return `Decided by ${by}${supporters}`;
+}
+
+export function createDecisionUI({ api, node, getState, refresh, showView, readOnly }) {
   const $ = (id) => document.getElementById(id), host = $("channel-decision-board");
   let renderKey = "", selected = null, action = "create", petitionId = null, channelId = null, sourceId = null;
   host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Shared decisions</h2><p>Agent agreements can be revised. Only you can change human decrees.</p></div><button type="button" id="channel-decision-new" class="primary">New decision</button></div><label class="channel-task-filter">Show <select id="channel-decision-filter"><option value="current">Current and proposed</option><option value="decree">Human decrees</option><option value="agreement">Agent agreements</option><option value="retired">Retired</option><option value="all">All decisions</option></select></label><p id="channel-decision-summary" class="channel-help"></p><div id="channel-decision-list" aria-live="polite"></div>`;
@@ -10,7 +33,7 @@ export function createDecisionUI({ api, node, getState, refresh, showView }) {
   const name = (id) => id === "human" ? "Human" : getState()?.agents.find((a) => a.id === id)?.name || "Former member";
   const labels = { create: "New decision", revise: "Revise decree", propose: "Propose revision", propose_retirement: "Propose retirement", retire: "Retire decision", withdraw_proposal: "Withdraw proposal", accept_petition: "Accept petition and revise decree", decline_petition: "Decline petition" };
   function open(decision = null, next = "create", petition = null, source = null) {
-    const state = getState(); if (!state || state.channel.archived) return;
+    const state = getState(); if (!state || readOnly(state.channel)) return;
     selected = decision; action = next; petitionId = petition?.id || null; channelId = state.channel.id; sourceId = source?.id || null;
     $("channel-decision-form").reset(); $("channel-decision-form-error").hidden = true;
     $("channel-decision-heading").textContent = labels[action];
@@ -25,8 +48,8 @@ export function createDecisionUI({ api, node, getState, refresh, showView }) {
     $("channel-decision-preview").textContent = petition ? `Requested by ${name(petition.authorId)}\n\n${petition.title}\n${petition.text}\n\nReason: ${petition.reason}` : "";
     const context = () => { $("channel-decision-context").textContent = petition
       ? action === "accept_petition" ? "Accepting replaces the decree with the exact wording below. Its previous wording remains in history." : "Declining records your reason and leaves the decree unchanged."
-      : action === "create" ? $("channel-decision-kind").value === "decree" ? "Your decree takes effect immediately. Agents may petition you for changes. Visible to every channel member." : "This is a proposal until two agents explicitly agree. Creating it does not supply their consent. Visible to every channel member."
-      : action === "propose" || action === "propose_retirement" ? "The current agreement stays in force until two agents explicitly accept this proposal."
+      : action === "create" ? $("channel-decision-kind").value === "decree" ? "Your decree takes effect immediately. Agents may petition you for changes. Visible to every channel member." : "This is a proposal until the team lead decides it: at once if the orchestrator approves it, otherwise with the agreement of at least half of the other agents. Creating it does not supply their consent. Visible to every channel member."
+      : action === "propose" || action === "propose_retirement" ? "The current agreement stays in force until the team lead decides this proposal; the proposal shows what it is waiting for."
       : action === "retire" ? "This decision will stop applying. Its wording and history remain available."
       : action === "withdraw_proposal" ? "Withdraw only the pending proposal. Any current decision stays in force."
       : "Your revised decree takes effect immediately. Open petitions for the old wording become outdated."; };
@@ -54,19 +77,18 @@ export function createDecisionUI({ api, node, getState, refresh, showView }) {
     const b = node("button", label); b.type = "button"; if (actionName) b.dataset.decisionAction = actionName;
     b.onclick = callback; parent.append(b);
   }
-  function wording(parent, revision) {
+  function wording(parent, revision, pending = false) {
     parent.append(node("h3", revision.title), node("p", revision.text, "channel-task-text"), node("p", `Reason: ${revision.reason}`, "channel-help channel-task-text"));
-    const by = revision.agreedBy.length ? `Agreed by ${revision.agreedBy.map(name).join(", ")}` : `Proposed by ${name(revision.proposedBy)}`;
-    parent.append(node("small", `Revision ${revision.number} · ${by}`));
+    parent.append(node("small", `Revision ${revision.number} · ${decidedLabel(revision, name, pending)}`));
     if (revision.sourceMessageId) button(parent, "View source message", () => { showView("activity"); document.querySelector(`[data-event-id="${revision.sourceMessageId}"]`)?.scrollIntoView({ block: "center" }); });
   }
   function render() {
     const state = getState(); if (!state) return;
     const decisions = state.decisions || [], current = decisions.filter((d) => d.status !== "retired"), filter = $("channel-decision-filter").value;
     $("channel-decisions-tab").textContent = `Decisions (${current.length})`;
-    $("channel-decision-new").disabled = !!state.channel.archived;
-    for (const b of document.querySelectorAll("[data-decision-from-message]")) b.disabled = !!state.channel.archived;
-    const key = JSON.stringify([decisions, state.agents.map((a) => [a.id, a.name]), state.channel.archived, filter]);
+    $("channel-decision-new").disabled = readOnly(state.channel);
+    for (const b of document.querySelectorAll("[data-decision-from-message]")) b.disabled = readOnly(state.channel);
+    const key = JSON.stringify([decisions, state.agents.map((a) => [a.id, a.name]), readOnly(state.channel), filter]);
     if (key === renderKey) return; renderKey = key;
     const pending = current.reduce((n, d) => n + d.petitions.filter((p) => p.status === "open").length, 0);
     $("channel-decision-summary").textContent = `${pending} petition${pending === 1 ? "" : "s"} awaiting your response. Agent agreement means agreement by the named agents, not everyone in the channel.`;
@@ -84,10 +106,10 @@ export function createDecisionUI({ api, node, getState, refresh, showView }) {
       if (d.status === "retired") card.append(node("p", `Retired: ${d.retiredReason}`, "channel-help"));
       if (d.proposal) {
         const proposal = node("section", undefined, "channel-decision-proposal");
-        proposal.append(node("strong", d.proposal.action === "retire" ? "Proposed retirement · current agreement still applies" : d.current ? "Proposed replacement · current agreement still applies" : "Awaiting two explicit agent agreements"));
-        wording(proposal, d.proposal);
-        proposal.append(node("p", `${d.proposal.agreedBy.length}/2 agents agreed`, "channel-help"));
-        if (!state.channel.archived) button(proposal, "Withdraw proposal", () => open(d, "withdraw_proposal"), "withdraw_proposal");
+        proposal.append(node("strong", d.proposal.action === "retire" ? "Proposed retirement · current agreement still applies" : d.current ? "Proposed replacement · current agreement still applies" : "Proposed agreement · not in force yet"));
+        wording(proposal, d.proposal, true);
+        proposal.append(node("p", proposalStatus(d.proposal.progress), "channel-help"));
+        if (!readOnly(state.channel)) button(proposal, "Withdraw proposal", () => open(d, "withdraw_proposal"), "withdraw_proposal");
         card.append(proposal);
       }
       if (d.petitions.length) {
@@ -98,7 +120,7 @@ export function createDecisionUI({ api, node, getState, refresh, showView }) {
           entry.append(node("strong", `${name(p.authorId)} · ${p.status} · about revision ${p.targetRevision}`), node("h3", p.title), node("p", p.text, "channel-task-text"), node("p", `Reason: ${p.reason}`, "channel-task-text"));
           if (p.resolution) entry.append(node("p", `Response by ${name(p.resolvedBy)}: ${p.resolution}`, "channel-help"));
           if (p.status === "outdated") entry.append(node("p", "The decree changed. A new petition is needed for the current wording.", "channel-help"));
-          if (p.status === "open" && !state.channel.archived) {
+          if (p.status === "open" && !readOnly(state.channel)) {
             button(entry, "Accept petition", () => open(d, "accept_petition", p), "accept_petition");
             button(entry, "Decline petition", () => open(d, "decline_petition", p), "decline_petition");
           }
@@ -111,7 +133,7 @@ export function createDecisionUI({ api, node, getState, refresh, showView }) {
         for (const revision of d.history) { const entry = node("section", undefined, "channel-decision-history"); entry.append(node("strong", revision.disposition)); wording(entry, revision); history.append(entry); }
         card.append(history);
       }
-      if (!state.channel.archived && d.status !== "retired") {
+      if (!readOnly(state.channel) && d.status !== "retired") {
         if (d.kind === "decree") button(card, "Revise decree", () => open(d, "revise"), "revise");
         else if (!d.proposal) button(card, "Propose revision", () => open(d, "propose"), "propose");
         button(card, "Retire decision", () => open(d, "retire"), "retire");
@@ -122,6 +144,6 @@ export function createDecisionUI({ api, node, getState, refresh, showView }) {
   return { render, reset() { renderKey = ""; if (dialog.open) dialog.close(); }, messageFooter(event, footer) {
     if (event.recipientId) return;
     const b = node("button", "Record decision"); b.type = "button"; b.dataset.decisionFromMessage = event.id;
-    b.disabled = !!getState()?.channel.archived; b.onclick = () => open(null, "create", null, event); footer.append(b);
+    b.disabled = readOnly(getState()?.channel); b.onclick = () => open(null, "create", null, event); footer.append(b);
   } };
 }

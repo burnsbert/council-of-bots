@@ -10,11 +10,15 @@ import { randomUUID } from "node:crypto";
 import { channelNames, isReservedName } from "./channel-names.js";
 
 // The Name Lists library checks the lists themselves; settings only holds
-// { platform: listId } for platforms that don't use their default list.
-function validateNameListChoices(value) {
+// { platform: listId } for platforms that don't use their default list
+// (nameLists) and for platforms that add a secondary list (secondaryNameLists).
+function validateNameListChoices(value, setting = "nameLists") {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
     Object.entries(value).some(([platform, id]) => !Object.hasOwn(channelNames, platform) || typeof id !== "string"))
-    throw new Error("nameLists must map platforms to name list IDs");
+    throw new Error(`${setting} must map platforms to name list IDs`);
+}
+function validateRandomizeNames(value) {
+  if (typeof value !== "boolean") throw new Error("randomizeNames must be true or false");
 }
 
 export function validateHumanName(value) {
@@ -32,6 +36,31 @@ export function validateOrchestratorName(value) {
   if (name && name.toLowerCase() !== "orchestrator" && isReservedName(name))
     throw new Error(`${name} is reserved; choose another name for the orchestrator`);
   return name || "Orchestrator";
+}
+
+// Task IDs are this prefix, a dash and a number: COB-7. Shown in capitals.
+export const DEFAULT_TASK_PREFIX = "COB";
+export function validateTaskPrefix(value) {
+  const prefix = typeof value === "string" ? value.trim() : "";
+  if (typeof value !== "string" || (prefix && !/^[A-Za-z][A-Za-z0-9]{0,9}$/.test(prefix)))
+    throw new Error("The task ID prefix must be 1 to 10 letters or digits, starting with a letter");
+  return prefix ? prefix.toUpperCase() : DEFAULT_TASK_PREFIX;
+}
+
+// What orchestrators Council launches for work channels may do on disk. Each also
+// writes its channel's folder. Invited agents keep their own permissions.
+export const FILE_ACCESS = ["project-read", "all-read", "project-write", "all-write"];
+export const DEFAULT_FILE_ACCESS = "project-read";
+export function validateFileAccess(value) {
+  if (!FILE_ACCESS.includes(value)) throw new Error(`File access must be one of ${FILE_ACCESS.join(", ")}`);
+  return value;
+}
+export function fileAccess(root) {
+  return readSettings(root).fileAccess || DEFAULT_FILE_ACCESS;
+}
+
+export function taskPrefix(root) {
+  return readSettings(root).taskPrefix || DEFAULT_TASK_PREFIX;
 }
 
 export function orchestratorName(root) {
@@ -71,8 +100,12 @@ export function readSettings(root) {
     // Names customized in Settings before Name Lists are discarded.
     delete settings.channelNames;
     if (settings.nameLists !== undefined) validateNameListChoices(settings.nameLists);
+    if (settings.secondaryNameLists !== undefined) validateNameListChoices(settings.secondaryNameLists, "secondaryNameLists");
+    if (settings.randomizeNames !== undefined) validateRandomizeNames(settings.randomizeNames);
     if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
     if (settings.orchestratorName !== undefined) settings.orchestratorName = validateOrchestratorName(settings.orchestratorName);
+    if (settings.taskPrefix !== undefined) settings.taskPrefix = validateTaskPrefix(settings.taskPrefix);
+    if (settings.fileAccess !== undefined) validateFileAccess(settings.fileAccess);
     return settings;
   } catch (e) {
     if (e.code === "ENOENT") return {};
@@ -82,8 +115,12 @@ export function readSettings(root) {
 export function saveSettings(root, patch) {
   const settings = { ...readSettings(root), ...patch };
   if (settings.nameLists !== undefined) validateNameListChoices(settings.nameLists);
+  if (settings.secondaryNameLists !== undefined) validateNameListChoices(settings.secondaryNameLists, "secondaryNameLists");
+  if (settings.randomizeNames !== undefined) validateRandomizeNames(settings.randomizeNames);
   if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
   if (settings.orchestratorName !== undefined) settings.orchestratorName = validateOrchestratorName(settings.orchestratorName);
+  if (settings.taskPrefix !== undefined) settings.taskPrefix = validateTaskPrefix(settings.taskPrefix);
+  if (settings.fileAccess !== undefined) validateFileAccess(settings.fileAccess);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const temp = join(root, `.settings-${randomUUID()}.tmp`);
   try {

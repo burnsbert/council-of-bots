@@ -8,6 +8,7 @@ import { Channels } from "../src/channels.js";
 import { ChannelSessions } from "../src/channel-sessions.js";
 import { startServer } from "../src/server.js";
 import { rosterAgents } from "../web/channels.js";
+import { teamLeadDuty } from "../src/channel-team-lead.js";
 
 const until = async (check, what = "condition") => {
   for (let i = 0; i < 200; i++) {
@@ -51,6 +52,13 @@ function fixture(t) {
   const member = (name) => channels.agent(id, channels.join(id, { invite: channels.channel(id).invite, engine: "codex", name, sessionName: randomUUID() }).self.id);
   return { channels, sessions, launched, models, id, member };
 }
+
+test("a launched orchestrator is told it is the team lead", async (t) => {
+  const { sessions, launched, id } = fixture(t);
+  await sessions.launch(id, { engine: "claude", model: "opus", effort: "high" });
+  assert.ok(launched[0].config.instructions.includes(teamLeadDuty(true)));
+  assert.ok(!launched[0].config.instructions.includes(teamLeadDuty(false)));
+});
 
 test("a revived orchestrator has the same setup, takes the role, and sees its predecessor's DMs", async (t) => {
   const { channels, sessions, launched, id, member } = fixture(t);

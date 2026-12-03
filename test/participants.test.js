@@ -575,17 +575,17 @@ test("startup and inference failures end presence and expose a recoverable sessi
   }
 });
 
-test("archive stops managed sessions and restart retains metadata without launching work", async (t) => {
+test("ending a conversation stops managed sessions and restart retains metadata without launching work", async (t) => {
   const { app, root, roomId, sessions, add } = await fixture(t);
   const p = await add("Morgan");
   await eventually(() => p.status === "idle");
-  const response = await fetch(`${app.url}/api/rooms/${roomId}/archive`, {
+  const response = await fetch(`${app.url}/api/rooms/${roomId}/end`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${app.browserToken}`,
     },
-    body: JSON.stringify({ archived: true }),
+    body: JSON.stringify({}),
   });
   assert.equal(response.status, 200);
   assert.ok(sessions[0].stopped);
@@ -609,38 +609,29 @@ test("archive stops managed sessions and restart retains metadata without launch
   }
 });
 
-test("archive rejects active external members without stopping managed teammates", async (t) => {
+test("archiving an active conversation is refused without stopping managed teammates", async (t) => {
   const { app, roomId, sessions, add } = await fixture(t);
   const p = await add("Archie");
   await eventually(() => p.status === "idle");
-  const external = app.store.join(roomId, {
-    name: "Charlie",
-    engine: "Codex",
-    model: "external",
-  });
-  const blocked = await fetch(`${app.url}/api/rooms/${roomId}/archive`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${app.browserToken}`,
-    },
-    body: JSON.stringify({ archived: true }),
-  });
+  const post = (action, body) =>
+    fetch(`${app.url}/api/rooms/${roomId}/${action}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${app.browserToken}`,
+      },
+      body: JSON.stringify(body),
+    });
+  const blocked = await post("archive", { archived: true });
   assert.equal(blocked.status, 409);
+  assert.match((await blocked.json()).error, /End the conversation before archiving/);
   assert.equal(p.status, "idle");
-  assert.ok(!sessions[0].stopped);
-  app.store.leave(external.member.id, "left");
-  const ok = await fetch(`${app.url}/api/rooms/${roomId}/archive`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${app.browserToken}`,
-    },
-    body: JSON.stringify({ archived: true }),
-  });
-  assert.equal(ok.status, 200);
+  assert.ok(!sessions[0].stopped, "a refused archive stops nothing");
+  const ended = await post("end", {});
+  assert.equal(ended.status, 200);
   assert.ok(sessions[0].stopped);
   assert.equal(p.status, "stopped");
+  assert.equal((await post("archive", { archived: true })).status, 200);
 });
 
 test("FIFO drain order holds with unqueued other-room participants and [quiet] suppresses posting", async (t) => {
@@ -923,7 +914,7 @@ test("findEngine validates executable overrides and ignores empty PATH segments"
   }
 });
 
-test("room-level pause, resume, and shutdown suspend and end the chat cleanly", async (t) => {
+test("room-level pause, resume, and end suspend and end the chat cleanly", async (t) => {
   let finishTurn;
   const { app, roomId, sessions, add } = await fixture(t, () => ({
     start: async () => {},
@@ -970,34 +961,35 @@ test("room-level pause, resume, and shutdown suspend and end the chat cleanly", 
     app.participants.list(roomId).some((p) => p.status === "thinking"),
   );
 
-  // Room-level shutdown with an external member stops managed teammates and reports remaining external count.
+  // Ending with an external member stops managed teammates and reports the remaining external count.
   const ext = app.store.join(roomId, {
     name: "Charlie",
     engine: "Codex",
     model: "ext",
   });
-  const partial = await post("shutdown");
+  const partial = await post("end");
   assert.equal(partial.status, 200);
   assert.deepEqual(await partial.json(), {
     ok: true,
     stopped: 2,
-    archived: false,
+    ended: false,
     remainingExternal: 1,
   });
   assert.ok(app.participants.list(roomId).every((p) => p.status === "stopped"));
-  assert.equal(app.store.room(roomId).archived, 0);
+  assert.equal(app.store.room(roomId).endedAt, null);
 
-  // Once external member leaves, shutdown archives/ends the chat cleanly.
+  // Once the external member leaves, ending finishes cleanly.
   app.store.leave(ext.member.id, "left");
-  const ended = await post("shutdown");
+  const ended = await post("end");
   assert.equal(ended.status, 200);
   assert.deepEqual(await ended.json(), {
     ok: true,
     stopped: 0,
-    archived: true,
+    ended: true,
     remainingExternal: 0,
   });
-  assert.equal(app.store.room(roomId).archived, 1);
+  assert.ok(app.store.room(roomId).endedAt != null);
+  assert.equal(app.store.room(roomId).archived, 0, "ending does not archive");
   assert.ok(sessions.length >= 2);
 });
 
@@ -1221,7 +1213,7 @@ rl.on("line", (line) => {
         ],
       },
     });
-    for (const [index, name] of ["channel_tasks", "channel_task_create", "channel_task_update", "channel_acknowledge", "channel_decisions", "channel_decision_create", "channel_decision_update"].entries()) {
+    for (const [index, name] of ["channel_tasks", "channel_task_create", "channel_task_update", "channel_acknowledge", "channel_decisions", "channel_decision_create", "channel_decision_update", "channel_roles"].entries()) {
       send({ jsonrpc: "2.0", id: 710 + index, method: "session/request_permission", params: {
         sessionId: "acp-1", toolCall: { title: "council_session/" + name },
         options: [{ optionId: "allow-channel", kind: "allow_once" }, { optionId: "deny-channel", kind: "reject_once" }],
@@ -1249,7 +1241,7 @@ rl.on("line", (line) => {
     spoofedDecision = m.result.outcome.optionId;
   } else if (m.id === 704) {
     unknownCouncilDecision = m.result.outcome.optionId;
-  } else if (m.id >= 710 && m.id <= 716) {
+  } else if (m.id >= 710 && m.id <= 717) {
     channelToolDecisions[m.id - 710] = m.result.outcome.optionId;
   } else if (m.id === 705) {
     grokToolDecision = m.result.outcome.optionId;
@@ -1358,7 +1350,7 @@ rl.on("line", (line) => {
   assert.equal(r1.selectedEffort, "xhigh");
   assert.equal(r1.scopedDecision, "allow-1");
   assert.equal(r1.grokToolDecision, "allow-5");
-  assert.deepEqual(r1.channelToolDecisions, Array(7).fill("allow-channel"));
+  assert.deepEqual(r1.channelToolDecisions, Array(8).fill("allow-channel"));
   assert.equal(r1.shellDecision, "deny-2");
   assert.equal(r1.spoofedDecision, "deny-3");
   assert.equal(r1.unknownCouncilDecision, "deny-4");

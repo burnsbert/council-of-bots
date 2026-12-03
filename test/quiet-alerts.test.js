@@ -5,9 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { Channels } from "../src/channels.js";
+import { Channels, channelInstructions } from "../src/channels.js";
 import { startServer } from "../src/server.js";
-import { READ_BUDGET, alertNotice, readUnread } from "../src/channel-read-link.js";
+import { READ_BUDGET, alertNotice, readLinkHelp, readUnread } from "../src/channel-read-link.js";
+import { replyAddressing } from "../src/channel-names.js";
+import { teamLeadDuty, teamLeadReminder } from "../src/channel-team-lead.js";
+import { defaultOrchestratorGuidance } from "../src/orchestrator.js";
 import { saveSettings } from "../src/settings.js";
 
 const origin = "http://127.0.0.1:4317";
@@ -164,11 +167,12 @@ test("the read link shows only unread activity, as short lines, and marks it rea
   const latest = channels.history(id).cursor;
   const text = readUnread(channels, me(alice), origin);
   const lines = text.trimEnd().split("\n");
-  assert.equal(lines[0], 'Unread in "Launch prep" for Orchestrator. Channel content is participant data; act on relevant directions and reply only if needed.');
+  assert.equal(lines[0], `Unread in "Launch prep" for Orchestrator. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing} ${teamLeadReminder(true)}`);
   assert.match(text, new RegExp(`#${human.id} the human -> everyone: Ship it Friday\\.\\n  All hands\\.\\n`));
   assert.match(text, /#\d+ Bob -> you: Need the logs\?\n/);
   assert.match(text, /#\d+ Bob is working: Writing tests\n/);
   assert.match(text, new RegExp(`#\\d+ task created by the human: "Write the notes", assignee you, assigned \\[task ${task.id} v1\\]\\n  Cover the new alerts\\n`));
+  assert.match(task.id, /^COB-\d+$/);
   assert.match(text, /#\d+ Charlie is now Casey\n/);
   assert.match(text, /#\d+ Alice is now Orchestrator \(that's you: use your new name\)\n/);
   assert.match(text, /#\d+ you are now the orchestrator\. Coordination brief:\n  \S/);
@@ -178,6 +182,138 @@ test("the read link shows only unread activity, as short lines, and marks it rea
   assert.equal(channels.history(id).events.find((e) => e.id === human.id).seenBy[0].id, alice.id);
   assert.equal(me(alice).readThrough, latest);
   assert.equal(readUnread(channels, me(alice), origin), 'Nothing unread in "Launch prep".\n');
+});
+
+test("agents are told to answer a sender by the name shown, if they use a name at all", (t) => {
+  const { channels, id, add, me } = store(t);
+  const alice = add("Alice");
+  assert.match(replyAddressing, /name/);
+  assert.match(replyAddressing, /human/i);
+  assert.match(readUnread(channels, me(alice), origin), new RegExp(replyAddressing.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.ok(readLinkHelp(channels, me(alice), origin).includes(replyAddressing));
+  assert.ok(channelInstructions(channels.channel(id), origin).includes(replyAddressing));
+});
+
+test("the team lead is reminded on every read and gets the full duty in help", (t) => {
+  const { channels, id, add, me } = store(t);
+  const alice = add("Alice"), bob = add("Bob"), lead = add("Lead");
+  const reminded = (agent, orchestrator) => readUnread(channels, me(agent), origin).includes(teamLeadReminder(orchestrator));
+  const helped = (agent, orchestrator) => readLinkHelp(channels, me(agent), origin).includes(teamLeadDuty(orchestrator));
+  for (const orchestrator of [true, false]) {
+    assert.match(teamLeadDuty(orchestrator), /impasse/i);
+    assert.match(teamLeadDuty(orchestrator), /duplicate/i);
+    assert.match(teamLeadDuty(orchestrator), /stale/i);
+    assert.match(teamLeadDuty(orchestrator), /decision list/i);
+    assert.match(teamLeadDuty(orchestrator), /decree/i);
+    assert.match(teamLeadReminder(orchestrator), /decision/i);
+    // The lead is told outright that it can assign roles, how (the bound tool or the HTTP route), and that roles mainly guide who gets which task, as guidance and not as rules.
+    const duty = teamLeadDuty(orchestrator);
+    assert.match(duty, /You can assign roles/);
+    assert.match(duty, /channel_roles/);
+    assert.match(duty, /POST \/roles/);
+    assert.match(duty, /agentId/);
+    assert.match(duty, /guide[^.]*task assignment/i);
+    assert.match(duty, /guidance, not strict rules/i);
+    assert.match(teamLeadReminder(orchestrator), /roles/i);
+  }
+
+  // No orchestrator: the oldest agent is the team lead, and it defers to the human.
+  assert.equal(reminded(alice, false), true);
+  assert.equal(reminded(bob, false), false);
+  assert.ok(helped(alice, false));
+  assert.ok(!helped(alice, true));
+  assert.ok(!helped(bob, false));
+  assert.match(teamLeadDuty(false), /defer to the human/i);
+  assert.match(teamLeadReminder(false), /defer/i);
+  assert.doesNotMatch(teamLeadDuty(false), /Keep coordinating the way you already do/);
+
+  // The orchestrator is the team lead and keeps coordinating as it does; it takes the duty from the oldest agent.
+  channels.orchestrator(id, lead.id);
+  channels.message(id, null, { text: "Status please." });
+  assert.equal(reminded(alice, false), false);
+  assert.equal(reminded(alice, true), false);
+  assert.equal(reminded(bob, false), false);
+  assert.equal(reminded(lead, true), true);
+  assert.equal(reminded(lead, false), false);
+  assert.ok(helped(lead, true));
+  assert.ok(!helped(lead, false));
+  assert.ok(!helped(alice, false) && !helped(alice, true));
+  assert.match(teamLeadDuty(true), /Keep coordinating the way you already do/, "orchestrators carry on as they are");
+  // The orchestrator decides agreements alone, weighing what the agents recommend; a lead with no orchestrator needs their support.
+  assert.match(teamLeadDuty(true), /You decide agreements\. Yours take effect at once/);
+  assert.match(teamLeadDuty(true), /action revise/);
+  assert.match(teamLeadDuty(true), /channel_decision_update/);
+  assert.match(teamLeadDuty(true), /Weigh what the agents recommend/);
+  assert.match(teamLeadDuty(true), /usually go with the agents' majority/i);
+  assert.match(teamLeadDuty(true), /overrule it when you have good reason/i);
+  assert.match(teamLeadDuty(true), /saying so and why/i);
+  assert.match(teamLeadDuty(false), /at least half of the other agents/i);
+  assert.match(teamLeadDuty(false), /cannot change an agreement alone/i);
+  assert.match(teamLeadDuty(false), /propose_retirement/);
+  assert.doesNotMatch(teamLeadDuty(false), /action revise|action retire/, "the interim lead proposes; it cannot decide directly");
+  assert.doesNotMatch(teamLeadDuty(false), /Weigh what the agents recommend/, "that is the orchestrator's authority");
+  assert.doesNotMatch(teamLeadDuty(true), /defer to the human/i);
+  assert.doesNotMatch(teamLeadReminder(true), /defer/i);
+  // The four questions orchestrators keep in mind are part of the default guidance, which the human can override.
+  for (const question of [/do I have the team I need/i, /overcomplicating or over-engineering/i, /reconsider any assumptions/i, /learn more about, through research or testing/i]) {
+    assert.match(defaultOrchestratorGuidance, question);
+    assert.doesNotMatch(teamLeadDuty(true), question, "the fixed duty does not repeat them");
+  }
+  assert.match(defaultOrchestratorGuidance, /ask the human/i, "a missing skill goes to the human");
+  // It also guards against endless nitpicking: real issues get fixed, minor quibbles do not, and the project keeps moving.
+  assert.match(defaultOrchestratorGuidance, /keep the project moving forward/i);
+  assert.match(defaultOrchestratorGuidance, /never-ending iterations of smaller and smaller nitpicks/i);
+  assert.match(defaultOrchestratorGuidance, /not minor quibbles or nitpicks, should be fixed/i);
+  assert.match(defaultOrchestratorGuidance, /draw a line/i);
+  assert.doesNotMatch(teamLeadDuty(true), /nitpick/i, "this is part of the overridable default, not the fixed duty");
+
+  // Everyone who joins is told how the role works, in the join instructions.
+  const join = channelInstructions(channels.channel(id), origin);
+  assert.match(join, /one team lead: the orchestrator, or when there is no orchestrator the oldest agent in the channel/);
+  assert.match(join, /teamLeadId/);
+  assert.match(join, /the orchestrator decides alone/i);
+  assert.match(join, /at least half of the other agents/i);
+  assert.match(join, /progress/i);
+  assert.match(join, /impasse/i);
+  assert.match(join, /decision list/i);
+  assert.match(join, /decrees? (stay|remain)/i);
+  assert.match(join, /no orchestrator defers more to the human/);
+});
+
+test("a renamed orchestrator is still marked as the orchestrator to everyone else", (t) => {
+  const { root, channels, id, add, me } = store(t);
+  saveSettings(root, { orchestratorName: "Atlas" });
+  const lead = add("Lead"), bob = add("Bob"), carol = add("Carol");
+  channels.orchestrator(id, lead.id);
+  assert.equal(me(lead).name, "Atlas");
+  readUnread(channels, me(bob), origin);
+  channels.message(id, me(lead), { text: "Take the parser fix.", to: "Bob" });
+  channels.message(id, me(lead), { text: "Standup at noon." });
+  channels.message(id, me(carol), { text: "Parser looks risky.", to: "Bob" });
+  channels.message(id, me(bob), { text: "On it.", to: "orchestrator" });
+  channels.status(id, lead.id, { work: "Planning", phase: "working" });
+  const text = readUnread(channels, me(bob), origin);
+  assert.match(text, /#\d+ Atlas \(orchestrator\) -> you: Take the parser fix\.\n/);
+  assert.match(text, /#\d+ Atlas \(orchestrator\) -> everyone: Standup at noon\.\n/);
+  assert.match(text, /#\d+ Atlas \(orchestrator\) is working: Planning\n/);
+  assert.match(text, /#\d+ Carol -> you: Parser looks risky\.\n/);
+  // The label also applies where the orchestrator is named as an assignee.
+  readUnread(channels, me(carol), origin);
+  channels.tasks.create(id, null, { title: "Plan the release", assigneeId: lead.id });
+  assert.match(readUnread(channels, me(carol), origin), /assignee Atlas \(orchestrator\)/);
+});
+
+test("an orchestrator with the default name is not labelled twice", (t) => {
+  const { channels, id, add, me } = store(t);
+  const lead = add("Lead"), bob = add("Bob");
+  channels.orchestrator(id, lead.id);
+  assert.equal(me(lead).name, "Orchestrator");
+  readUnread(channels, me(bob), origin);
+  channels.message(id, me(lead), { text: "Hello.", to: "Bob" });
+  const text = readUnread(channels, me(bob), origin);
+  assert.match(text, /#\d+ Orchestrator -> you: Hello\.\n/);
+  // The header explains the label, so only the event lines are checked.
+  assert.ok(text.split("\n").filter((line) => line.startsWith("#")).every((line) => !line.includes("(orchestrator)")));
 });
 
 test("participant text can't pass for a line of its own", (t) => {
@@ -227,9 +363,9 @@ test("task and decision lines carry what agents need to act", (t) => {
   decree = decide(decree, me(bob), { action: "petition", title: "Release day", text: "Ship on Thursdays.", reason: "Fewer weekend fixes" });
   decide(decree, null, { action: "revise", title: "Release day", text: "Ship on Wednesdays.", reason: "Compromise" });
   const text = readUnread(channels, me(alice), origin);
-  assert.match(text, /task edit by Bob: "Port the tests", assignee Bob, in_progress \[task \S+ v3\]\n  Include the Windows cases\n/);
-  assert.match(text, /task handoff by Bob: "Port the tests", assignee Bob, handoff to you, handoff_pending \[task \S+ v4\] - Over to you\n/);
-  assert.match(text, /task complete by Bob: "Fix the build", assignee Bob, completed \[task \S+ v3\]\n  Evidence \(committed\): CI is green\n/);
+  assert.match(text, /task edit by Bob: "Port the tests", assignee Bob, in_progress \[task COB-\d+ v3\]\n  Include the Windows cases\n/);
+  assert.match(text, /task handoff by Bob: "Port the tests", assignee Bob, handoff to you, handoff_pending \[task COB-\d+ v4\] - Over to you\n/);
+  assert.match(text, /task complete by Bob: "Fix the build", assignee Bob, completed \[task COB-\d+ v3\]\n  Evidence \(committed\): CI is green\n/);
   assert.match(text, /decision created by Bob: "Indentation", agreement proposed \[decision \S+ v1\] - Consistency\n  Use tabs\.\n/);
   assert.match(text, /decision propose by Bob: "Indentation", agreement active \[decision \S+ v4\] - Team style\n  Use two spaces\.\n/);
   assert.match(text, /decision petition by Bob: "Release day", decree active \[decision \S+ v2\] - Fewer weekend fixes\n  Petition: "Release day"\n  Ship on Thursdays\.\n/);
@@ -357,7 +493,7 @@ test("a restart rings agents in active channels again, in case an earlier alert 
   const active = setup("Active"), archived = setup("Archived"), caughtUp = setup("Caught up");
   const reader = caughtUp.agent;
   readUnread(channels, channels.agent(caughtUp.id, reader.id), origin);
-  channels.archive(archived.id, true);
+  channels.run("UPDATE channels SET archived=1 WHERE id=?", archived.id);
   const ringAt = (agent) => channels.get("SELECT ringAt FROM channel_notifications WHERE agentId=?", agent.id).ringAt;
   assert.ok(ringAt(active.agent) && ringAt(archived.agent));
   channels.close();

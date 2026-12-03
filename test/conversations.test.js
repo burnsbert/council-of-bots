@@ -43,6 +43,7 @@ test("quicksearch matches titles, purposes and message text including archived c
   }).room;
   const b = app.store.create({ title: "Old notes", purpose: "Budget" }).room;
   app.store.human(b.id, "The uncommonquartz approach reduces cost by 20%.");
+  app.store.end(b.id);
   app.store.archive(b.id, true);
   for (const [q, id] of [
     ["LAUNCH", a.id],
@@ -68,6 +69,44 @@ test("quicksearch matches titles, purposes and message text including archived c
     2,
   );
   assert.equal((await call(`/api/rooms?q=${"x".repeat(201)}`)).status, 400);
+});
+
+test("quicksearch can leave message text out and match only titles and initial briefs", async (t) => {
+  const { app, call } = await fixture(t);
+  const a = app.store.create({ title: "Launch review", purpose: "Release readiness" }).room;
+  const b = app.store.create({ title: "Old notes", purpose: "Budget" }).room;
+  app.store.human(b.id, "The uncommonquartz approach reduces cost by 20%.");
+  const ids = async (query) => (await (await call(`/api/rooms?${query}`)).json()).rooms.map((r) => r.id);
+  assert.deepEqual(await ids("q=uncommonquartz"), [b.id], "message text matches by default");
+  assert.deepEqual(await ids("q=uncommonquartz&contents=1"), [b.id]);
+  assert.deepEqual(await ids("q=uncommonquartz&contents=0"), [], "off: message text is not searched");
+  assert.deepEqual(await ids("q=LAUNCH&contents=0"), [a.id], "off: titles still match");
+  assert.deepEqual(await ids("q=readiness&contents=0"), [a.id], "off: the initial brief still matches");
+  assert.equal((await ids("q=&contents=0")).length, 2, "no search lists everything");
+});
+
+test("a conversation can be renamed by the human, including an archived one", async (t) => {
+  const { app } = await fixture(t);
+  const room = app.store.create({ title: "Launch review", purpose: "Release readiness" }).room;
+  const post = (body, token = app.control) =>
+    fetch(`${app.url}/api/rooms/${room.id}/rename`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const renamed = await post({ title: "Launch retro" });
+  assert.equal(renamed.status, 200);
+  assert.equal(app.store.room(room.id).title, "Launch retro");
+  assert.equal(app.store.room(room.id).purpose, "Release readiness", "the brief is unchanged");
+  assert.deepEqual(app.store.list("retro").map((r) => r.id), [room.id], "search finds the new name");
+  assert.equal((await post({ title: "   " })).status, 400);
+  assert.equal((await post({ title: "x".repeat(121) })).status, 400);
+  assert.equal((await post({ title: "Nope" }, "not-a-token")).status, 401);
+  assert.equal(app.store.room(room.id).title, "Launch retro");
+  app.store.end(room.id);
+  app.store.archive(room.id, true);
+  assert.equal((await post({ title: "Archived retro" })).status, 200);
+  assert.equal(app.store.room(room.id).title, "Archived retro");
 });
 
 test("deletion requires human authorization and no connected agents, removes scoped data and notifies viewers", async (t) => {
@@ -115,6 +154,7 @@ test("deletion requires human authorization and no connected agents, removes sco
   } finally {
     app.participants.live.delete("stopping-fixture");
   }
+  app.store.end(room.id);
   app.store.archive(room.id, true);
   const folder = app.store.roomDir(room.id);
   const keepFolder = app.store.roomDir(keep.id);

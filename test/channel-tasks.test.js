@@ -47,7 +47,8 @@ test("handoff retains responsibility until recipient acceptance and records usef
   assert.equal(task.assigneeId, alice.id); assert.equal(task.status, "blocked");
   act(alice, "handoff", { to: bob.id, note: "Review only; deployment remains human-owned." });
   act(bob, "accept_handoff"); assert.equal(task.assigneeId, bob.id); assert.equal(task.blocker, "");
-  assert.throws(() => act(alice, "complete", { evidence: "tests", delivery: "implemented" }), status(403));
+  // Alice is the oldest agent, so she grooms the list; Charlie is a plain member.
+  assert.throws(() => act(charlie, "complete", { evidence: "tests", delivery: "implemented" }), status(403));
   assert.throws(() => act(bob, "complete", { delivery: "live" }), status(400));
   act(bob, "complete", { evidence: "Unit tests pass; commit abc123. Deployment still pending.", delivery: "committed" });
   assert.equal(task.delivery, "committed"); assert.equal(task.status, "completed");
@@ -133,4 +134,119 @@ test("HTTP task lifecycle survives restart and retains read-only access after se
   assert.equal((await call("/tasks")).status, 200);
   assert.equal((await call(`/tasks/${task.id}`)).status, 200);
   assert.equal((await call(`/tasks/${task.id}`, { version: 2, action: "complete", evidence: "Passed", delivery: "implemented" })).status, 401);
+});
+
+// The team lead controls the task list. It is the orchestrator, or the oldest
+// agent when the channel has none. Consent stays personal: nobody accepts or
+// declines for someone else, and only the human reopens finished work.
+const actAs = (c, id) => (task, agent, action, extra = {}) =>
+  c.tasks.update(id, task.id, agent, { version: c.tasks.get(id, task.id).version, action, ...extra });
+
+test("the orchestrator, as team lead, controls every task but cannot accept or decline for an agent, or reopen finished work", (t) => {
+  const { c, id, alice, bob, charlie } = fixture(t);
+  c.orchestrator(id, charlie.id);
+  const lead = c.agent(id, charlie.id), act = actAs(c, id);
+  assert.equal(c.teamLeadId(id), lead.id);
+
+  // Edit and reword someone else's task.
+  let docs = c.tasks.create(id, bob, { title: "Write docs", assigneeId: bob.id });
+  act(docs, bob, "accept");
+  assert.equal(act(docs, lead, "edit", { title: "Write the user docs" }).title, "Write the user docs");
+
+  // Keep status honest: block and resume.
+  assert.equal(act(docs, lead, "block", { note: "Waiting on the API shape" }).status, "blocked");
+  assert.equal(act(docs, lead, "resume").status, "in_progress");
+
+  // Reassign accepted work only with a note, and the new owner must accept.
+  assert.throws(() => act(docs, lead, "assign", { assigneeId: alice.id }), status(400));
+  // A missing or misspelled assignee must not quietly unassign accepted work.
+  for (const input of [{ note: "typo" }, { assignee: alice.id, note: "typo" }, { assigneeID: alice.id, note: "typo" }]) assert.throws(() => act(docs, lead, "assign", input), status(400), JSON.stringify(input));
+  assert.equal(c.tasks.get(id, docs.id).assigneeId, bob.id); assert.notEqual(c.tasks.get(id, docs.id).acceptedAt, null);
+  docs = act(docs, lead, "assign", { assigneeId: alice.id, note: "Bob moved to the release" });
+  assert.equal(docs.assigneeId, alice.id); assert.equal(docs.status, "assigned"); assert.equal(docs.acceptedAt, null);
+  assert.throws(() => act(docs, bob, "cancel", { note: "still mine" }), status(403), "the former owner has no say once it is reassigned");
+
+  // Unassigning on purpose says so, with null or an empty ID.
+  for (const none of [null, ""]) {
+    const loose = c.tasks.create(id, alice, { title: `Loose ${none}`, assigneeId: bob.id });
+    const freed = act(loose, lead, "assign", { assigneeId: none });
+    assert.equal(freed.status, "open"); assert.equal(freed.assigneeId, null);
+  }
+
+  // Cancel a duplicate, with a reason.
+  const duplicate = c.tasks.create(id, alice, { title: "Write the user docs" });
+  assert.throws(() => act(duplicate, lead, "cancel"), status(400));
+  assert.equal(act(duplicate, lead, "cancel", { note: "Duplicate of the docs task" }).status, "cancelled");
+
+  // Complete work that is done but never marked, with evidence.
+  const api = c.tasks.create(id, alice, { title: "Ship the API", assigneeId: alice.id });
+  act(api, alice, "accept");
+  assert.throws(() => act(api, lead, "complete", { delivery: "committed" }), status(400));
+  const done = act(api, lead, "complete", { evidence: "Alice's commit abc123 landed; confirmed in the channel", delivery: "committed" });
+  assert.equal(done.status, "completed"); assert.equal(done.delivery, "committed");
+
+  // Clear a handoff that is stuck.
+  const review = c.tasks.create(id, bob, { title: "Review", assigneeId: bob.id });
+  act(review, bob, "accept");
+  act(review, bob, "handoff", { to: alice.id, note: "Over to Alice" });
+  assert.equal(act(review, lead, "cancel_handoff").status, "in_progress");
+
+  // Consent and reopening stay with the people they belong to.
+  const pending = c.tasks.create(id, bob, { title: "Pending", assigneeId: bob.id });
+  assert.throws(() => act(pending, lead, "accept"), status(403));
+  assert.throws(() => act(pending, lead, "decline", { note: "no" }), status(403));
+  act(pending, bob, "accept");
+  act(pending, bob, "handoff", { to: alice.id, note: "Over to Alice" });
+  assert.throws(() => act(pending, lead, "accept_handoff"), status(403));
+  assert.throws(() => act(pending, lead, "decline_handoff", { note: "no" }), status(403));
+  assert.throws(() => act(done, lead, "reopen", { note: "More to do" }), status(403));
+
+  // Everyone else is still limited to their own tasks, even the oldest agent.
+  const bobsTask = c.tasks.create(id, bob, { title: "Bob's own", assigneeId: bob.id });
+  act(bobsTask, bob, "accept");
+  assert.throws(() => act(bobsTask, alice, "cancel", { note: "mine now" }), status(403));
+  assert.throws(() => act(bobsTask, alice, "complete", { evidence: "x", delivery: "implemented" }), status(403));
+  assert.throws(() => act(bobsTask, alice, "assign", { assigneeId: alice.id, note: "mine now" }), status(403));
+  assert.throws(() => act(bobsTask, alice, "edit", { title: "Alice's rewrite" }), status(403));
+  const alicesTask = c.tasks.create(id, alice, { title: "Alice's own", assigneeId: alice.id });
+  act(alicesTask, alice, "accept");
+  assert.throws(() => act(alicesTask, bob, "cancel", { note: "mine now" }), status(403));
+  const events = c.history(id, null).events.filter((e) => e.type === "task.cancel");
+  assert.equal(events.at(-1).payload.actorId, lead.id, "the audit trail names the orchestrator");
+});
+
+test("with no orchestrator, the oldest active agent is the team lead and controls the task list, and the role passes on", (t) => {
+  const { c, id, alice, bob, charlie } = fixture(t);
+  const act = actAs(c, id);
+  const work = c.tasks.create(id, charlie, { title: "Charlie's work", assigneeId: charlie.id });
+  act(work, charlie, "accept");
+  assert.equal(c.teamLeadId(id), alice.id, "Alice joined first");
+  assert.equal(c.snapshot(id).teamLeadId, alice.id, "everyone can see who the team lead is");
+
+  assert.throws(() => act(work, bob, "cancel", { note: "stale" }), status(403));
+  assert.equal(act(work, alice, "edit", { title: "Charlie's tidy work" }).title, "Charlie's tidy work");
+  const awaiting = c.tasks.create(id, bob, { title: "Awaiting Charlie", assigneeId: charlie.id });
+  assert.throws(() => act(awaiting, alice, "accept"), status(403));
+
+  // A new orchestrator takes the role from the oldest agent.
+  c.orchestrator(id, bob.id);
+  assert.equal(c.teamLeadId(id), bob.id);
+  assert.equal(c.snapshot(id).teamLeadId, bob.id);
+  assert.equal(c.snapshot(id).channel.orchestratorId, bob.id, "the orchestrator is the team lead, never a second one");
+  assert.throws(() => act(work, alice, "cancel", { note: "stale" }), status(403));
+  assert.equal(act(work, bob, "block", { note: "Waiting" }).status, "blocked");
+
+  // With the orchestrator gone, it returns to the oldest active agent.
+  c.orchestrator(id, null);
+  assert.equal(c.teamLeadId(id), alice.id);
+
+  // When the oldest agent leaves, the next oldest takes over.
+  c.leave(id, alice.id);
+  assert.equal(c.teamLeadId(id), bob.id);
+  assert.throws(() => act(work, alice, "cancel", { note: "left" }), status(403));
+  assert.equal(act(work, bob, "cancel", { note: "No longer needed" }).status, "cancelled");
+  c.leave(id, bob.id);
+  assert.equal(c.teamLeadId(id), charlie.id);
+  c.leave(id, charlie.id);
+  assert.equal(c.teamLeadId(id), null);
 });

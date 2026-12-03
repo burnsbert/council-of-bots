@@ -49,7 +49,8 @@ test("every invitation platform has twelve distinct A-L names without default pe
   assert.equal(channelSlotName("GitHub Copilot CLI", 2), "Colin");
   assert.equal(channelSlotName("Claude Code", 2), "Chloe");
   assert.equal(channelSlotName("codex", 11), "Lydia");
-  assert.throws(() => channelSlotName("codex", 12));
+  assert.throws(() => channelSlotName("codex", 12), /Invalid work-channel slot/, "there is no thirteenth slot");
+  assert.throws(() => channelSlotName("codex", -1));
 });
 
 test("slot is channel-wide, platform supplies name, and twelve agents fit besides the orchestrator", (t) => {
@@ -71,9 +72,10 @@ test("slot is channel-wide, platform supplies name, and twelve agents fit beside
   assert.equal(c.join(second, { invite: c.channel(second).invite, engine: "claude" }).self.name, "Alice");
 });
 
-test("vacant slots are reused without renaming survivors or leaking a former member's DMs", (t) => {
+test("a full channel reuses the only vacant slot without renaming survivors or leaking a former member's DMs", (t) => {
   const f = fixture(t), { c, id, add } = f;
   const a = add(), b = add(), third = add();
+  for (let i = 3; i < 12; i++) add();
   const old = c.message(id, null, { text: "Old private direction", to: b.name });
   c.leave(id, b.id);
   const replacement = add();
@@ -88,6 +90,47 @@ test("vacant slots are reused without renaming survivors or leaking a former mem
   assert.equal(f.c.agent(id, a.id).slot, 0);
   assert.equal(f.c.agent(id, replacement.id).slot, 1);
   assert.equal(f.c.agent(id, third.id).slot, 2);
+});
+
+test("a name is retired when its agent leaves: later agents skip it unless only retired names are left", (t) => {
+  const f = fixture(t), { c, id, add, root } = f;
+  saveSettings(root, { nameLists: { codex: "philosophers" } });
+  const socrates = add(), plato = add();
+  assert.deepEqual([socrates.name, plato.name], ["Socrates", "Plato"]);
+  c.leave(id, socrates.id);
+  const next = add();
+  assert.equal(next.name, "Aristotle", "Plato is here and Socrates is retired");
+  assert.equal(c.agent(id, next.id).slot, 2);
+  f.restart();
+  assert.equal(f.add().name, "Descartes", "retirement survives a restart");
+  // An explicit name still gets the first free slot, and slots stay free for reuse.
+  const named = f.add("codex", { name: "Manual" });
+  assert.equal(f.c.agent(id, named.id).slot, 0);
+  f.c.leave(id, named.id);
+  assert.equal(f.add().name, "Confucius", "slot 0 is free again, but Socrates is still retired");
+});
+
+test("when every free slot has a retired name, the first free slot is used", (t) => {
+  const { c, id, add, root } = fixture(t);
+  saveSettings(root, { nameLists: { codex: "philosophers" } });
+  const agents = Array.from({ length: 12 }, () => add());
+  assert.equal(agents[0].name, "Socrates");
+  c.leave(id, agents[3].id);
+  c.leave(id, agents[0].id);
+  assert.equal(add().name, "Socrates");
+  assert.equal(add().name, "Descartes");
+});
+
+test("a former orchestrator that takes a slot back also skips retired names", (t) => {
+  const { c, id, add, root } = fixture(t);
+  saveSettings(root, { nameLists: { codex: "philosophers" } });
+  const socrates = add(), plato = add(), aristotle = add();
+  c.orchestrator(id, aristotle.id);
+  assert.equal(c.agent(id, aristotle.id).name, "Orchestrator");
+  c.leave(id, socrates.id);
+  c.orchestrator(id, null);
+  assert.equal(c.agent(id, aristotle.id).name, "Aristotle", "slot 0 is vacant but its name is retired");
+  assert.equal(c.agent(id, plato.id).name, "Plato");
 });
 
 test("automatic platform corrections keep the letter; manual names and history stay intact", (t) => {
@@ -233,7 +276,8 @@ test("human address preference defaults, persists, and reaches existing and invi
   const c = app.channels;
   const id = c.create({ title: "Address preference" }).channel.id;
   const archived = c.create({ title: "Archived preference" }).channel.id;
-  c.archive(archived, true);
+  // Archiving needs an ended session now; this row stands in for one archived before that rule.
+  c.run("UPDATE channels SET archived=1 WHERE id=?", archived);
   const joined = c.join(id, { engine: "codex", sessionName: "test-human-address", invite: c.channel(id).invite });
   const agent = c.agent(id, joined.self.id);
   assert.equal(joined.humanName, "Human");

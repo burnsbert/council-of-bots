@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JsonProcess } from "./process.js";
 import { engineEnvironment } from "./engine-environment.js";
+import { acpAccessAllowed, claudeAccess } from "./session-access.js";
 import {
   initializeCodex,
   initializeClaude,
@@ -13,7 +14,7 @@ import {
 } from "./engines.js";
 
 const BOUND_COUNCIL_TOOL_RE =
-  /^(?:mcp__council_session__|mcp_council_session\.|council_session(?::\s*|__|[/:._-]))(?:room|history|claim_artifact|renew_artifact|release_artifact|read_artifact|publish_artifact|delete_artifact|channel|channel_history|channel_message|channel_status|channel_identity|channel_tasks|channel_task_create|channel_task_update|channel_acknowledge|channel_decisions|channel_decision_create|channel_decision_update)$/i;
+  /^(?:mcp__council_session__|mcp_council_session\.|council_session(?::\s*|__|[/:._-]))(?:room|history|claim_artifact|renew_artifact|release_artifact|read_artifact|publish_artifact|delete_artifact|channel|channel_history|channel_message|channel_status|channel_identity|channel_tasks|channel_task_create|channel_task_update|channel_acknowledge|channel_decisions|channel_decision_create|channel_decision_update|channel_roles)$/i;
 
 function mergeAcpToolCall(previous, incoming) {
   const prev = previous && typeof previous === "object" ? previous : {};
@@ -50,9 +51,10 @@ function isScopedCouncilTool(toolCall) {
     candidates.push(toolCall.title);
   return candidates.some((s) => BOUND_COUNCIL_TOOL_RE.test(s.trim()));
 }
-function acpPermissionOutcome(params) {
+// access is the file access of an agent Council launched, when it has any.
+export function acpPermissionOutcome(params, access) {
   const options = Array.isArray(params?.options) ? params.options : [];
-  if (isScopedCouncilTool(params?.toolCall)) {
+  if (isScopedCouncilTool(params?.toolCall) || acpAccessAllowed(params?.toolCall, access)) {
     const allow = options.find(
       (o) => o?.kind === "allow_once" || o?.kind === "allow_always",
     );
@@ -112,6 +114,9 @@ export class AgentSession {
         systemPrompt = c.baseInstructions || "";
         this.deferredInstructions = c.personaInstructions || c.instructions;
       }
+      // An agent Council launches gets file tools limited by its access; see session-access.js.
+      const files = claudeAccess(c.access);
+      const allowedTools = [...(bridge ? ["mcp__council_session__*"] : []), ...(files?.rules || [])];
       args = [
         "--print",
         "--input-format",
@@ -129,7 +134,9 @@ export class AgentSession {
         }),
         "--permission-mode",
         "dontAsk",
-        ...(bridge ? ["--allowedTools", "mcp__council_session__*"] : []),
+        ...(files ? ["--tools", files.tools.join(",")] : []),
+        ...(allowedTools.length ? ["--allowedTools", ...allowedTools] : []),
+        ...(files?.deny.length ? ["--disallowedTools", ...files.deny] : []),
         ...(systemPrompt ? ["--append-system-prompt", systemPrompt] : []),
       ];
     } else if (c.engine === "cursor") {
@@ -219,16 +226,19 @@ export class AgentSession {
             this.p.send({
               jsonrpc: "2.0",
               id: m.id,
-              result: acpPermissionOutcome({
-                ...m.params,
-                toolCall:
-                  !c.setupOnly && m.params?.sessionId === this.sessionId
-                    ? mergeAcpToolCall(
-                        this.acpToolCalls.get(m.params?.toolCall?.toolCallId),
-                        m.params?.toolCall,
-                      )
-                    : null,
-              }),
+              result: acpPermissionOutcome(
+                {
+                  ...m.params,
+                  toolCall:
+                    !c.setupOnly && m.params?.sessionId === this.sessionId
+                      ? mergeAcpToolCall(
+                          this.acpToolCalls.get(m.params?.toolCall?.toolCallId),
+                          m.params?.toolCall,
+                        )
+                      : null,
+                },
+                c.access,
+              ),
             });
           else
             this.p.send({
@@ -258,23 +268,30 @@ export class AgentSession {
     });
     if (c.engine === "codex") {
       await initializeCodex(this.p);
-      const r = await this.p.request("thread/start", {
-        model: c.model,
-        cwd: c.workspace,
-        approvalPolicy: "never",
-        sandbox: "read-only",
-        developerInstructions: c.instructions,
+      // An agent works from its own folder, which the sandbox lets it write along
+      // with temp space, plus the project for project-write, or everything for
+      // all-write. Codex's sandbox does not limit reading.
+      const access = c.access;
+      const roots = access?.mode === "project-write" ? access.readDirs : [];
+      const config = {
         ...(bridge
           ? {
-              config: {
-                "mcp_servers.council_session": {
-                  ...bridge,
-                  enabled: true,
-                  default_tools_approval_mode: "approve",
-                },
+              "mcp_servers.council_session": {
+                ...bridge,
+                enabled: true,
+                default_tools_approval_mode: "approve",
               },
             }
           : {}),
+        ...(roots.length ? { "sandbox_workspace_write.writable_roots": roots } : {}),
+      };
+      const r = await this.p.request("thread/start", {
+        model: c.model,
+        cwd: access?.folder || c.workspace,
+        approvalPolicy: "never",
+        sandbox: !access ? "read-only" : access.writeAll ? "danger-full-access" : "workspace-write",
+        developerInstructions: c.instructions,
+        ...(Object.keys(config).length ? { config } : {}),
       });
       this.sessionId = r.thread.id;
     } else if (acp) {

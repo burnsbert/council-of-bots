@@ -3,22 +3,24 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Store, fail, secret } from "./store.js";
+import { Store, fail, roomReadOnly, secret } from "./store.js";
 import { home, port as defaultPort, ensureHome, openTarget } from "./config.js";
 import { Participants } from "./participants.js";
 import { TeamPlanner } from "./team-planner.js";
 import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { channelHttp } from "./channel-http.js";
-import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, orchestratorName, humanAddress } from "./settings.js";
+import { listFolders } from "./folders.js";
+import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress, validateFileAccess, fileAccess } from "./settings.js";
 import {
   assignedLists,
+  assignedSecondaryLists,
   checkOrchestratorName,
   createNameList,
   deleteNameList,
   deletedThemeCount,
   listNameLists,
-  normalizeAssignments,
+  normalizePicks,
   resetNameList,
   restoreNameLists,
   updateNameList,
@@ -80,6 +82,9 @@ export async function startServer({
       "/channel-tasks.js",
       "/channel-decisions.js",
       "/read-receipts.js",
+      "/archived-filter.js",
+      "/folder-picker.js",
+      "/room-lifecycle.js",
       "/channels.css",
       "/assets/brand/council-of-bots-square.png",
       "/assets/brand/council-of-bots-titlebar.png",
@@ -270,6 +275,11 @@ export async function startServer({
         if (!isBrowser && !isControl) fail(401, "Authentication required");
         return json(res, 200, serverStatus());
       }
+      // The folder picker in the new conversation and work channel forms.
+      if (path === "/api/folders" && req.method === "GET") {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        return json(res, 200, listFolders(url.searchParams.get("path") || ""));
+      }
       if (path === "/api/settings" && ["GET", "PUT"].includes(req.method)) {
         if (!isBrowser && !isControl) fail(401, "Authentication required");
         if (req.method === "PUT") {
@@ -292,7 +302,20 @@ export async function startServer({
             catch (error) { fail(400, error.message); }
           }
           const orchestrator = patch.orchestratorName ?? previousOrchestrator;
-          if (Object.hasOwn(body, "nameLists")) patch.nameLists = normalizeAssignments(body.nameLists, listNameLists(root), orchestrator);
+          if (Object.hasOwn(body, "taskPrefix")) {
+            try { patch.taskPrefix = validateTaskPrefix(body.taskPrefix); }
+            catch (error) { fail(400, error.message); }
+          }
+          if (Object.hasOwn(body, "fileAccess")) {
+            try { patch.fileAccess = validateFileAccess(body.fileAccess); }
+            catch (error) { fail(400, error.message); }
+          }
+          if (Object.hasOwn(body, "randomizeNames")) {
+            if (typeof body.randomizeNames !== "boolean") fail(400, "Random names must be on or off");
+            patch.randomizeNames = body.randomizeNames;
+          }
+          if (Object.hasOwn(body, "nameLists") || Object.hasOwn(body, "secondaryNameLists"))
+            Object.assign(patch, normalizePicks(root, body, orchestrator));
           else if (orchestrator !== previousOrchestrator) checkOrchestratorName(root, orchestrator);
           if (orchestrator !== previousOrchestrator) {
             const channel = channels.orchestratorNameInUse(orchestrator);
@@ -313,6 +336,10 @@ export async function startServer({
           humanName: settings.humanName || "Human",
           orchestratorName: settings.orchestratorName || "Orchestrator",
           nameLists: assignedLists(root),
+          secondaryNameLists: assignedSecondaryLists(root),
+          randomizeNames: settings.randomizeNames === true,
+          taskPrefix: taskPrefix(root),
+          fileAccess: fileAccess(root),
           lists: listNameLists(root).map(({ id, title, names, kind }) => ({ id, title, names, kind })),
           namePlatforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
         });
@@ -320,9 +347,13 @@ export async function startServer({
       if (path === "/api/name-lists" || path.startsWith("/api/name-lists/")) {
         if (!isBrowser && !isControl) fail(401, "Authentication required");
         const library = () => {
-          const lists = listNameLists(root), assigned = assignedLists(root, lists);
+          const lists = listNameLists(root), assigned = assignedLists(root, lists), secondary = assignedSecondaryLists(root, lists);
           return {
-            lists: lists.map((list) => ({ ...list, usedBy: Object.keys(assigned).filter((p) => assigned[p] === list.id) })),
+            lists: lists.map((list) => ({
+              ...list,
+              usedBy: Object.keys(assigned).filter((p) => assigned[p] === list.id),
+              secondaryFor: Object.keys(secondary).filter((p) => secondary[p] === list.id),
+            })),
             platforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
             deletedThemes: deletedThemeCount(root),
           };
@@ -466,7 +497,7 @@ export async function startServer({
         if (req.method === "GET") {
           store.sweep();
           return json(res, 200, {
-            rooms: store.list(url.searchParams.get("q") || ""),
+            rooms: store.list(url.searchParams.get("q") || "", { contents: url.searchParams.get("contents") !== "0" }),
             total: store.get("SELECT COUNT(*) AS count FROM rooms").count,
           });
         }
@@ -695,14 +726,16 @@ export async function startServer({
             action === "continue" ||
             action === "pause" ||
             action === "resume" ||
+            action === "end" ||
             action === "shutdown" ||
+            action === "reopen" ||
             action?.startsWith("participants/")
           ) {
             if (!isBrowser && !isControl) fail(401, "Human session required");
             if (action === "participants")
               return json(res, 201, await participants.add(id, body));
             if (action === "continue") {
-              if (store.room(id).archived) fail(409, "Reopen this room first");
+              if (roomReadOnly(store.room(id))) fail(409, "Reopen this conversation first");
               const rounds =
                 body.rounds === undefined
                   ? 1
@@ -718,7 +751,8 @@ export async function startServer({
               return json(res, 200, await participants.pauseRoom(id));
             if (action === "resume")
               return json(res, 200, await participants.resumeRoom(id));
-            if (action === "shutdown") {
+            // "shutdown" is the route's old name.
+            if (action === "end" || action === "shutdown") {
               const stopped = await participants.stopRoom(id);
               participants.touch();
               store.sweep();
@@ -730,16 +764,25 @@ export async function startServer({
                 return json(res, 200, {
                   ok: true,
                   stopped,
-                  archived: false,
+                  ended: false,
                   remainingExternal,
                 });
-              if (!store.room(id).archived) store.archive(id, true);
+              store.end(id);
               return json(res, 200, {
                 ok: true,
                 stopped,
-                archived: true,
+                ended: true,
                 remainingExternal: 0,
               });
+            }
+            if (action === "reopen") {
+              const wasClosed = roomReadOnly(store.room(id));
+              const result = store.reopen(id);
+              if (wasClosed) {
+                participants.discussion.get(id).paused = false;
+                participants.discussion.emit(id);
+              }
+              return json(res, 200, result);
             }
             const controlMatch = action.match(
               /^participants\/([a-f0-9-]{36})\/(stop|pause|resume)$/,
@@ -760,25 +803,13 @@ export async function startServer({
             await open(store.roomDir(id), true);
             return json(res, 200, { ok: true });
           }
+          if (action === "rename") {
+            if (!isBrowser && !isControl) fail(401, "Human session required");
+            return json(res, 200, store.rename(id, body.title));
+          }
           if (action === "archive") {
             if (!isBrowser && !isControl) fail(401, "Human session required");
-            if (body.archived) {
-              participants.touch();
-              store.sweep();
-              const active = store.all(
-                "SELECT id FROM members WHERE roomId=? AND leftAt IS NULL",
-                id,
-              );
-              if (active.some((m) => !participants.live.has(m.id)))
-                fail(409, "Wait for participants to leave before archiving");
-              await participants.stopRoom(id);
-            }
-            const result = store.archive(id, !!body.archived);
-            if (!body.archived) {
-              participants.discussion.get(id).paused = false;
-              participants.discussion.emit(id);
-            }
-            return json(res, 200, result);
+            return json(res, 200, store.archive(id, !!body.archived));
           }
           if (action === "join") {
             if (!isControl) fail(401, "Local bridge credentials required");

@@ -1,3 +1,4 @@
+import { roomReadOnly } from "./room-lifecycle.js";
 // Derive display state from the server's round counters, never local timers.
 export function roundProgress(state) {
   const r = state.rounds || {};
@@ -13,9 +14,9 @@ export function roundProgress(state) {
   let phase = "Ready",
     detail = "Send a prompt to begin.",
     tone = "waiting";
-  if (state.room.archived) {
-    title = "Conversation archived";
-    phase = "Archived";
+  if (roomReadOnly(state.room)) {
+    title = state.room.archived ? "Conversation archived" : "Conversation ended";
+    phase = state.room.archived ? "Archived" : "Ended";
     detail = "History saved.";
   } else if (
     r.paused ||

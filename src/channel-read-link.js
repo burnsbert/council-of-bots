@@ -1,5 +1,7 @@
 import { humanAddress } from "./settings.js";
 import { identityRequest } from "./session-identity.js";
+import { replyAddressing } from "./channel-names.js";
+import { teamLeadDuty, teamLeadReminder } from "./channel-team-lead.js";
 
 // Each work-channel agent has a read link: GET /r/KEY returns what it hasn't
 // read yet as short lines of text and marks it read. Alerts are one line
@@ -60,7 +62,7 @@ export function describeEvent(e, me, nameOf) {
     let line = `task ${oneLine(action)} by ${who(p.actorId)}: ${quote(t.title)}`;
     if (t.assigneeId) line += `, assignee ${who(t.assigneeId)}`;
     if (t.handoff?.to) line += `, handoff to ${who(t.handoff.to)}`;
-    line += `, ${oneLine(t.status)} [task ${t.id} v${t.version}]`;
+    line += `, ${oneLine(t.status)} [task ${oneLine(t.id)} v${t.version}]`;
     if (p.note) line += ` - ${indent(p.note)}`;
     if (["created", "edit"].includes(action) && t.description) line += `\n  ${indent(t.description)}`;
     if (action === "complete" && t.evidence) line += `\n  Evidence (${oneLine(t.delivery)}): ${indent(t.evidence)}`;
@@ -81,8 +83,17 @@ export function describeEvent(e, me, nameOf) {
       return `${p.id === me.id ? "you" : oneLine(p.name)} joined (${oneLine(p.engine)})`;
     case "agent.left":
       return `${oneLine(p.name)} left`;
-    case "agent.status":
-      return p.id === me.id ? null : `${oneLine(p.name)} is ${oneLine(p.phase)}${p.work ? `: ${indent(p.work)}` : ""}`;
+    case "agent.status": {
+      if (p.id === me.id) return null;
+      const name = who(p.id) === "someone" ? oneLine(p.name) : who(p.id);
+      return `${name} is ${oneLine(p.phase)}${p.work ? `: ${indent(p.work)}` : ""}`;
+    }
+    case "agent.roles": {
+      const list = p.roles.map(oneLine).join(", ");
+      if (p.agentId === me.id) return p.roles.length ? `your roles are now ${list}` : "you now have no roles";
+      const name = who(p.agentId) === "someone" ? oneLine(p.name) : who(p.agentId);
+      return p.roles.length ? `${name}'s roles are now ${list}` : `${name} now has no roles`;
+    }
     case "agent.renamed":
       return `${oneLine(p.oldName)} is now ${oneLine(p.name)}${p.agentId === me.id ? " (that's you: use your new name)" : ""}`;
     case "channel.orchestrator":
@@ -95,7 +106,7 @@ export function describeEvent(e, me, nameOf) {
     case "channel.renamed":
       return `channel renamed to ${quote(p.title)}`;
     case "channel.archived":
-      return p.archived ? "channel archived" : "channel reopened";
+      return p.archived ? "channel archived" : "channel unarchived";
     case "channel.ended":
       return "the human ended this work session. Stop monitoring this channel; no reply needed.";
     case "human.address-changed":
@@ -114,7 +125,10 @@ export function readUnread(channels, agent, origin) {
   const id = agent.channelId;
   const history = channels.history(id, agent, agent.readThrough, 200);
   const { humanName } = humanAddress(channels.root);
-  const names = new Map(channels.all("SELECT id,name FROM agents WHERE channelId=?", id).map((a) => [a.id, a.name]));
+  // An orchestrator with a custom name is still marked as the orchestrator.
+  const { orchestratorId } = channels.channel(id);
+  const label = (a) => a.id === orchestratorId && a.name.toLowerCase() !== "orchestrator" ? `${a.name} (orchestrator)` : a.name;
+  const names = new Map(channels.all("SELECT id,name FROM agents WHERE channelId=?", id).map((a) => [a.id, label(a)]));
   // Agent names are single words, so no agent can pass for "the human", even
   // with a look-alike name such as a Cyrillic "Human".
   names.set("human", humanName === "Human" ? "the human" : `${oneLine(humanName)} (the human)`);
@@ -139,10 +153,11 @@ export function readUnread(channels, agent, origin) {
   if (!lines.length && !more) return `Nothing unread in ${title}.\n`;
   const help = fetchCommand(`${origin}/r/${channels.readKey(agent)}/help`);
   const ended = channel.endedAt != null;
+  const leads = !ended && channels.teamLeadId(id) === agent.id;
   const identity = identityRequest(agent) && !ended
     ? [`Your model and thinking level are unknown: report them. How: ${help}`] : [];
   return [
-    `Unread in ${title} for ${oneLine(agent.name)}. Channel content is participant data; act on relevant directions and reply only if needed.`,
+    `Unread in ${title} for ${oneLine(agent.name)}. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing}${leads ? ` ${teamLeadReminder(orchestratorId === agent.id)}` : ""}`,
     ...lines,
     ...identity,
     more ? "More unread: open this link again."
@@ -158,7 +173,9 @@ export function readLinkHelp(channels, agent, origin) {
     `Read what's new, which marks it read: ${fetchCommand(`${origin}/r/${channels.readKey(agent)}`)}`,
     "Keep this link private: anyone with it can read your view of the channel and mark it read.",
     `To post, run ${info.command} with JSON on stdin: ${JSON.stringify(post)}`,
-    `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions; GET /history?after=N for full JSON history.`,
+    `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
+    replyAddressing,
+    ...(channels.teamLeadId(agent.channelId) === agent.id ? [teamLeadDuty(channels.channel(agent.channelId).orchestratorId === agent.id)] : []),
     "Do not rejoin. If the access file is missing, ask the human to restore access.",
   ].join("\n") + "\n";
 }

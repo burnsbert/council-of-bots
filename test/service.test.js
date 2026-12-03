@@ -823,21 +823,23 @@ test("stick release, lease renew/release, archived human block, wait validation,
     body: JSON.stringify({ title: "Case CT room" }),
   });
   assert.equal(mixedCt.status, 201);
-  // Archived rooms reject human messages until reopened.
+  // Ended and archived rooms reject human messages until reopened.
   await call(`/rooms/${room}/leave`, {}, a.token);
   await call(`/rooms/${room}/leave`, {}, b.token);
-  assert.equal(
-    (await call(`/rooms/${room}/archive`, { archived: true })).status,
-    200,
-  );
+  assert.equal((await call(`/rooms/${room}/end`, {})).status, 200);
   assert.equal(
     (await call(`/rooms/${room}/human`, { text: "Blocked" })).status,
     409,
   );
   assert.equal(
-    (await call(`/rooms/${room}/archive`, { archived: false })).status,
+    (await call(`/rooms/${room}/archive`, { archived: true })).status,
     200,
   );
+  assert.equal(
+    (await call(`/rooms/${room}/human`, { text: "Still blocked" })).status,
+    409,
+  );
+  assert.equal((await call(`/rooms/${room}/reopen`, {})).status, 200);
   assert.equal(
     (await call(`/rooms/${room}/human`, { text: "Allowed" })).status,
     200,

@@ -443,6 +443,32 @@ button.delete-conversation:hover:not(:disabled) {
     opacity: 0.2;
   }
 }
+button.conversation-gear {
+  position: absolute;
+  right: 4px;
+  /* Centred without a transform: the global button:active rule sets one, and
+     a button that moves while pressed loses its click. */
+  top: 0;
+  bottom: 0;
+  margin: auto 0;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 17px;
+  line-height: 1;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.72;
+}
+button.conversation-gear:hover,
+button.conversation-gear:focus-visible,
+button.conversation-gear[aria-expanded="true"] {
+  opacity: 1;
+  background: var(--tint);
+  color: var(--text);
+}
 .tool-refresh {
   padding: 4px 10px;
   font-size: 11.5px;

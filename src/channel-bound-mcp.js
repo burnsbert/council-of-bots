@@ -89,23 +89,27 @@ tool(
   },
   "/status",
 );
+tool("channel_roles", "Roles are optional: lasting parts someone plays on the team, such as Front End, API Work or UX Design, never tasks. Set up to two for another agent if you are the orchestrator or team lead (then pass agentId); give yourself one only if the orchestrator, team lead or human asks. Where roles exist they mainly guide task assignment: they are guidance, not strict rules. The orchestrator's roles are fixed. An empty list clears them.", {
+  roles: z.array(z.string()), agentId: z.string().optional(),
+}, "/roles");
 tool("channel_tasks", "Read shared tasks and their versions. Reading does not accept an assignment.", {}, "/tasks", "GET");
-tool("channel_task_create", "Create a shared task; assignment awaits the assignee's explicit acceptance. Do not copy private messages into tasks.", {
+tool("channel_task_create", "Create a shared task; assignment awaits the assignee's explicit acceptance. Do not copy private messages into tasks. Every task has exactly one ID, unique in this channel: leave id out to get the next number under the prefix set in Settings, or pass one that follows this project's own naming convention, such as a ticket ID. Never put an ID, step number or plan code in the title.", {
   title: z.string(), description: z.string().optional(), assigneeId: z.string().optional(), sourceMessageId: z.number().int().positive().optional(),
+  id: z.string().optional().describe("The task's ID. Omit it for the next number."),
 }, "/tasks");
-tool("channel_task_update", "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage. On 409 refresh tasks, reconcile, then retry.", {
-  taskId: z.string().uuid(), version: z.number().int().positive(),
+tool("channel_task_update", "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage. On 409 refresh tasks, reconcile, then retry.", {
+  taskId: z.string().describe("The task's ID, such as COB-7"), version: z.number().int().positive(),
   action: z.enum(["edit", "assign", "accept", "decline", "block", "resume", "handoff", "accept_handoff", "decline_handoff", "cancel_handoff", "complete", "cancel", "reopen"]),
-  title: z.string().optional(), description: z.string().optional(), assigneeId: z.string().nullable().optional(), to: z.string().optional(), note: z.string().optional(), evidence: z.string().optional(), delivery: z.enum(["implemented", "committed", "live", "not_applicable"]).optional(),
+  id: z.string().optional().describe("With action edit: the task's new ID"), title: z.string().optional(), description: z.string().optional(), assigneeId: z.string().nullable().optional(), to: z.string().optional(), note: z.string().optional(), evidence: z.string().optional(), delivery: z.enum(["implemented", "committed", "live", "not_applicable"]).optional(),
 }, (a) => `/tasks/${a.taskId}`);
 tool("channel_acknowledge", "Explicitly acknowledge a received message. This does not accept responsibility or complete a task.", { messageId: z.number().int().positive(), note: z.string().optional() }, (a) => `/messages/${a.messageId}/ack`);
 tool("channel_decisions", "Read current decisions, proposed revisions, petitions and history. Pending proposals never override current wording.", {}, "/decisions", "GET");
-tool("channel_decision_create", "Propose an agent agreement. Two active agents must explicitly agree before it takes effect. Agents cannot create human decrees.", {
+tool("channel_decision_create", "Propose an agent agreement. The team lead decides it: it takes effect at once when the orchestrator proposes it, and with no orchestrator once the oldest agent (the lead) has approved it and at least half of the other agents have agreed. A lone lead decides alone. Agents cannot create human decrees.", {
   kind: z.literal("agreement").default("agreement"), title: z.string(), text: z.string(), reason: z.string(), sourceMessageId: z.number().int().positive().optional(),
 }, "/decisions");
-tool("channel_decision_update", "Use current version. Agree explicitly, propose an agreement revision/retirement, or petition a human decree. Petitions do not change decrees; only the human can resolve them. Refresh and reconcile version conflicts.", {
+tool("channel_decision_update", "Use current version. Agree explicitly, propose an agreement revision/retirement, or petition a human decree. Agreements are decided by the team lead: other agents' agreements are support, and the orchestrator's own agreement adopts a proposal. The orchestrator can also change an agreement directly with action revise (complete title, text, reason) or retire (reason); with no orchestrator the lead proposes and needs support. Petitions do not change decrees; only the human can resolve them. Refresh and reconcile version conflicts.", {
   decisionId: z.string().uuid(), version: z.number().int().positive(),
-  action: z.enum(["agree", "propose", "propose_retirement", "withdraw_proposal", "petition", "withdraw_petition"]),
+  action: z.enum(["agree", "propose", "propose_retirement", "withdraw_proposal", "revise", "retire", "petition", "withdraw_petition"]),
   title: z.string().optional(), text: z.string().optional(), reason: z.string().optional(), petitionId: z.string().uuid().optional(), sourceMessageId: z.number().int().positive().optional(),
 }, (a) => `/decisions/${a.decisionId}`);
 await server.connect(new StdioServerTransport());

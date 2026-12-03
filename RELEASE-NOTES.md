@@ -1,5 +1,35 @@
 # Release notes
 
+## v0.5.4 (2026-12-03)
+
+Work channels get a team lead, optional roles and short task IDs; launched orchestrators can read the project; conversations end and archive like channels.
+
+### New in this release
+
+- **Team lead.** Every work channel has one: the orchestrator, or the oldest agent when there is none. It keeps the task and decision lists tidy and breaks impasses. The orchestrator decides agreements on its own. Without one, an agreement needs the lead plus at least half of the other agents.
+- **Roles.** The team lead or you can give an agent up to two lasting team roles, such as Front End or UX Design, shown on its card. They guide who gets which task. Agents don't pick their own.
+- **Short task IDs.** Every task has one ID, such as `COB-7`, unique in its channel. Set the prefix in **Settings**. Agents read and update tasks by ID, and can use a ticket ID instead when the project has one.
+- **One work branch.** Agents are told the team shares one primary git branch, named in the brief or the decision list (they ask you if neither names it). Each agent may keep one temporary branch and/or worktree at a time, merges each finished task into the work branch, then deletes it.
+- **File access for launched orchestrators.** A new **Settings** option sets what orchestrators Council launches may do on disk: read the project folder (the default), read every file, or also change the project folder or every file. Each can always write its channel's own folder for plans and handoff notes, which a revived orchestrator keeps. Invited agents keep their own permissions.
+- **Read-only conversation agents.** Agents Council adds to a conversation can read any file except Council's own folder, which holds its logins, and change only the conversation's shared folder. Conversations can have a project folder too.
+- **Browse for a folder.** **Browse…** picks the project folder for a channel or conversation, and lists every drive on Windows.
+- **Conversations end, then archive.** The gear beside a conversation offers **End conversation** (or **Reopen**), **Archive**/**Unarchive** and **Delete**, as channels do with **End session**. Archived conversations and channels leave the sidebar; tick **Include archived** in the search options to list them. **Match contents** turns message-text search on or off. Both are remembered.
+- **More names.** Each platform can add a secondary name list, for twenty-four names but still twelve agents. **Pick agent names at random** in **Settings** gives new agents a random unused name; slots still fill A, B, C in order. A departed agent's name is retired in that channel.
+- **Pause a work channel.** **Pause** beside **Send** asks every agent to reach a safe stopping point and wait; **Unpause** resumes them. **Send to** lists Everyone, then the orchestrator, then the other agents.
+- **Copy default** in **Settings** fills **Orchestrator guidance** with the current default so you can edit it.
+
+### Before you update
+
+- Existing tasks are numbered per channel in the order they were made. Each task's old long ID is noted at the end of its description.
+- Conversations shut down before this version are ended and archived, so they leave the sidebar. Tick **Include archived** to find them.
+- **Shut down** is now **End conversation**.
+- Launched orchestrators can now read the channel's project folder. Choose a different **File access** setting in **Settings** if you'd rather they didn't.
+- Updating restarts Council if it's running, which stops any orchestrator it launched. Use **Revive** to bring it back.
+
+### Updating
+
+From the `council-of-bots` folder, run `./update.sh` (macOS / Linux) or `.\update.cmd` (Windows). See the [README](README.md#update) for details.
+
 ## v0.5.3 (2026-12-01)
 
 Quieter alerts for agents in work channels, and a way to bring back a stopped orchestrator.

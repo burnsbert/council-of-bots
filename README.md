@@ -408,7 +408,7 @@ Each work channel has **Activity** and **Tasks** views. Create a task directly o
 - Every change records an audit event and requires the current task version, preventing stale updates from silently overwriting newer work. The human may reopen completed or cancelled work with a reason.
 - Ending a work session makes its tasks read-only and preserves unfinished work as unfinished. A departed owner's task stays visible for human reassignment.
 
-External agents receive task API instructions when joining. Managed sessions additionally have `channel_tasks`, `channel_task_create` (optionally with a `key`), `channel_task_update`, and `channel_acknowledge` tools. Task changes participate in existing direct-alert delivery and managed-session wakeups. Reading notifications never accepts a task.
+External agents receive task API instructions when joining. Managed sessions additionally have `channel_tasks`, `channel_task_create` (optionally with an `id`), `channel_task_update`, and `channel_acknowledge` tools. Task changes participate in existing direct-alert delivery and managed-session wakeups. Reading notifications never accepts a task.
 
 
 ## Shared decisions

@@ -1,6 +1,8 @@
 import { createChannelUI } from "./channels.js";
 import { roundProgress } from "./round-progress.js";
 import { createReadReceipts } from "./read-receipts.js";
+import { archivedFilter, loadSearchOptions, saveSearchOption, splitArchived } from "./archived-filter.js";
+import { roomEndedBanner, roomHeaderButton, roomListStatus, roomMenuItems, roomReadOnly, roomStatusText } from "./room-lifecycle.js";
 const readReceipts = createReadReceipts();
 const $ = (id) => document.getElementById(id);
 const escapeRegExp = (text) =>
@@ -441,16 +443,128 @@ let lobbyGeneration = 0,
   renderedQuery = "",
   pendingRoomDeletion = null,
   deletingRoom = false;
+// The wheel on each conversation row opens its actions, like a work channel's.
+let menuRoom = null,
+  renamingRoom = null;
+const roomMenu = $("room-actions-menu");
+const closeRoomMenu = () => roomMenu.hidePopover();
+roomMenu.addEventListener("toggle", () => {
+  for (const button of document.querySelectorAll(".conversation-gear"))
+    button.setAttribute(
+      "aria-expanded",
+      String(
+        roomMenu.matches(":popover-open") &&
+          button.dataset.roomId === menuRoom?.id,
+      ),
+    );
+});
+roomMenu.addEventListener("keydown", (event) => {
+  const buttons = [...roomMenu.querySelectorAll("button:not(:disabled)")];
+  const index = buttons.indexOf(document.activeElement);
+  if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    event.preventDefault();
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? buttons.length - 1
+          : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) %
+            buttons.length;
+    buttons[next]?.focus();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    closeRoomMenu();
+    document
+      .querySelector(`.conversation-gear[data-room-id="${menuRoom?.id}"]`)
+      ?.focus();
+  } else if (event.key === "Tab") closeRoomMenu();
+});
+function openRoomMenu(r, button) {
+  if (roomMenu.matches(":popover-open") && menuRoom?.id === r.id) {
+    closeRoomMenu();
+    return;
+  }
+  closeRoomMenu();
+  menuRoom = r;
+  const items = roomMenuItems(r);
+  $("room-menu-end").hidden = items.end.hidden;
+  $("room-menu-reopen").hidden = items.reopen.hidden;
+  $("room-menu-archive").hidden = items.archive.hidden;
+  $("room-menu-archive").textContent = items.archive.label;
+  $("room-menu-delete").disabled = r.activeCount > 0;
+  $("room-menu-delete").title =
+    r.activeCount > 0 ? "End this conversation before deleting it" : "";
+  roomMenu.showPopover();
+  const box = button.getBoundingClientRect();
+  roomMenu.style.left = `${Math.max(8, Math.min(box.left, innerWidth - roomMenu.offsetWidth - 8))}px`;
+  roomMenu.style.top = `${Math.max(8, Math.min(box.bottom + 4, innerHeight - roomMenu.offsetHeight - 8))}px`;
+  $("room-menu-rename").focus();
+}
+$("room-menu-rename").onclick = () => {
+  renamingRoom = menuRoom;
+  closeRoomMenu();
+  $("room-title-input").value = renamingRoom.title;
+  $("room-title-error").hidden = true;
+  $("room-title-dialog").showModal();
+  $("room-title-input").select();
+};
+$("room-title-cancel").onclick = () => $("room-title-dialog").close();
+$("room-title-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const r = renamingRoom;
+  if (!r) return;
+  const button = $("room-title-form").querySelector("button[type=submit]");
+  button.disabled = true;
+  $("room-title-error").hidden = true;
+  try {
+    await api(`/rooms/${r.id}/rename`, {
+      title: $("room-title-input").value,
+    });
+    $("room-title-dialog").close();
+    if (r.id === roomId) await refresh(r.id, loadGeneration);
+    await lobby();
+    toast("Conversation renamed.");
+  } catch (e) {
+    $("room-title-error").textContent = e.message;
+    $("room-title-error").hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+};
+$("room-menu-end").onclick = safely(async () => {
+  const r = menuRoom;
+  closeRoomMenu();
+  if (r) await endRoom(r);
+});
+$("room-menu-reopen").onclick = safely(async () => {
+  const r = menuRoom;
+  closeRoomMenu();
+  if (r) await reopenRoom(r);
+});
+$("room-menu-archive").onclick = safely(async () => {
+  const r = menuRoom;
+  closeRoomMenu();
+  if (r) await archiveRoom(r);
+});
+$("room-menu-delete").onclick = () => {
+  const r = menuRoom;
+  closeRoomMenu();
+  pendingRoomDeletion = r;
+  $("delete-room-name").textContent = r.title;
+  $("delete-room-error").hidden = true;
+  $("delete-room-dialog").showModal();
+};
+
 function renderRoomList() {
   const rooms = roomsCache;
   const query = renderedQuery;
+  const filtered = archivedFilter(rooms, { includeArchived: $("search-include-archived").checked });
   $("room-total").textContent = query
-    ? `${rooms.length} / ${roomsTotal}`
-    : roomsTotal;
+    ? `${filtered.length} / ${roomsTotal}`
+    : filtered.length;
   $("room-search-status").textContent = query
-    ? `${rooms.length} matching conversations`
-    : `${roomsTotal} conversations`;
-  const filtered = rooms;
+    ? `${filtered.length} matching conversations`
+    : `${filtered.length} conversations`;
   const list = $("room-list");
   list.replaceChildren();
   if (!rooms.length) {
@@ -458,7 +572,9 @@ function renderRoomList() {
       node(
         "p",
         query
-          ? "No conversations match. Try a title or a word from the discussion."
+          ? $("search-match-contents").checked
+            ? "No conversations match. Try a title or a word from the discussion."
+            : "No conversations match. Try a title or a word from the brief, or turn on Match contents."
           : "No conversations yet. Click New conversation above to start.",
         "rail-empty",
       ),
@@ -466,11 +582,10 @@ function renderRoomList() {
     return;
   }
   if (!filtered.length) {
-    list.append(node("p", "No matching conversations.", "rail-empty"));
+    list.append(node("p", query ? "No matching conversations." : "All conversations are archived. Tick Include archived to see them.", "rail-empty"));
     return;
   }
-  const activeRooms = filtered.filter((r) => !r.archived);
-  const archivedRooms = filtered.filter((r) => r.archived);
+  const { open: activeRooms, archived: archivedRooms } = splitArchived(filtered);
 
   const appendRoom = (r) => {
     const cls = [
@@ -486,31 +601,29 @@ function renderRoomList() {
     const body = node("div", undefined, "room-link-body");
     body.append(
       node("strong", r.title),
-      node(
-        "small",
-        r.archived
-          ? "Archived"
-          : r.activeCount
-            ? `${r.activeCount} agent${r.activeCount === 1 ? "" : "s"} active`
-            : "Idle · history saved",
-      ),
+      node("small", roomListStatus(r, r.activeCount)),
     );
     link.append(node("span", "", "room-link-dot"), body);
     const row = node("div", undefined, "conversation-row");
-    const remove = node("button", "×", "delete-conversation");
-    remove.type = "button";
-    remove.setAttribute("aria-label", `Delete ${r.title}`);
-    remove.disabled = r.activeCount > 0;
-    remove.title = remove.disabled
-      ? "Shut down this conversation before deleting it"
-      : "Delete conversation";
-    remove.onclick = () => {
-      pendingRoomDeletion = r;
-      $("delete-room-name").textContent = r.title;
-      $("delete-room-error").hidden = true;
-      $("delete-room-dialog").showModal();
+    const gear = node("button", "\u2699", "conversation-gear");
+    gear.type = "button";
+    gear.dataset.roomId = r.id;
+    gear.title = `Actions for ${r.title}`;
+    gear.setAttribute("aria-label", `Actions for ${r.title}`);
+    gear.setAttribute("aria-haspopup", "menu");
+    gear.setAttribute("aria-controls", "room-actions-menu");
+    gear.setAttribute(
+      "aria-expanded",
+      String(roomMenu.matches(":popover-open") && menuRoom?.id === r.id),
+    );
+    gear.onclick = () => openRoomMenu(r, gear);
+    gear.onkeydown = (event) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        openRoomMenu(r, gear);
+      }
     };
-    row.append(link, remove);
+    row.append(link, gear);
     list.append(row);
   };
 
@@ -524,7 +637,7 @@ function renderRoomList() {
 async function lobby() {
   const generation = ++lobbyGeneration;
   const query = $("room-search").value.trim();
-  const suffix = query ? `?q=${encodeURIComponent(query)}` : "";
+  const suffix = query ? `?q=${encodeURIComponent(query)}${$("search-match-contents").checked ? "" : "&contents=0"}` : "";
   const [{ rooms, total = rooms.length }, channelResult] = await Promise.all([
     api(`/rooms${suffix}`),
     api(`/channels${suffix}`),
@@ -535,9 +648,22 @@ async function lobby() {
   roomsTotal = total;
   renderedQuery = query;
   renderRoomList();
-  channelUI.renderList(channelResult.channels, query);
+  channelUI.renderList(channelResult.channels, query, $("search-include-archived").checked);
   void refreshServerStatus();
 }
+// The two options under the search box stick between visits.
+const searchOptions = { "search-include-archived": "includeArchived", "search-match-contents": "matchContents" };
+{
+  const saved = loadSearchOptions(localStorage);
+  for (const [id, name] of Object.entries(searchOptions)) $(id).checked = saved[name];
+}
+for (const [id, name] of Object.entries(searchOptions))
+  $(id).addEventListener("change", () => {
+    saveSearchOption(localStorage, name, $(id).checked);
+    ++lobbyGeneration;
+    clearTimeout(searchTimer);
+    void safely(lobby)();
+  });
 $("room-search").addEventListener("input", () => {
   ++lobbyGeneration;
   clearTimeout(searchTimer);
@@ -648,12 +774,18 @@ function renderState() {
   $("room-purpose-full").textContent = purpose;
   if (!purpose) $("room-purpose-banner").hidden = true;
 
-  const shutdownBtn = $("shutdown-room");
-  shutdownBtn.textContent = state.room.archived ? "Reopen" : "Shut down";
-  shutdownBtn.classList.toggle("danger", !state.room.archived);
-  shutdownBtn.title = state.room.archived
-    ? "Reopen this conversation"
-    : "Stop all teammates and end this chat";
+  const endBtn = $("shutdown-room"),
+    header = roomHeaderButton(state.room),
+    banner = roomEndedBanner(state.room);
+  endBtn.textContent = header.label;
+  endBtn.classList.toggle("danger", header.danger);
+  endBtn.title = header.title;
+  $("room-ended-banner").hidden = banner.hidden;
+  $("room-ended-banner").textContent = banner.text;
+  // Nothing can be sent, run or added while it is ended or archived.
+  const closed = roomReadOnly(state.room);
+  document.querySelector("#room .dock").hidden = closed;
+  $("add-participant").hidden = $("add-participant-side").hidden = closed;
 
   const active = state.members.filter((m) => !m.leftAt);
   const maxAgents = roomMaxAgents();
@@ -800,14 +932,14 @@ function renderState() {
     stoppedEarly: null,
   };
   const canResume =
-    !state.room.archived &&
+    !roomReadOnly(state.room) &&
     (rounds.paused || (!managed.length && !!paused.length));
   const pauseBtn = $("pause-room");
   pauseBtn.textContent = canResume ? "Resume" : "Pause";
   pauseBtn.classList.toggle("resume-action", canResume);
   pauseBtn.disabled =
-    pausingRoom || !!state.room.archived || (!active.length && !paused.length);
-  pauseBtn.title = state.room.archived
+    pausingRoom || !!roomReadOnly(state.room) || (!active.length && !paused.length);
+  pauseBtn.title = roomReadOnly(state.room)
     ? "Reopen this conversation to pause or resume"
     : canResume
       ? "Resume the chat and paused teammates"
@@ -833,9 +965,9 @@ function renderState() {
     `${progress.completed} of ${progress.total} rounds complete`,
   );
   const isExhausted =
-    !state.room.archived && !isRunning && !!active.length && !!rounds.exhausted;
+    !roomReadOnly(state.room) && !isRunning && !!active.length && !!rounds.exhausted;
   const roundBar = $("round-bar");
-  roundBar.classList.toggle("round-running", !state.room.archived && isRunning);
+  roundBar.classList.toggle("round-running", !roomReadOnly(state.room) && isRunning);
   // Stopped until the person clicks Resume or Continue (or sends a message).
   const isWaiting =
     canResume || (isExhausted && rounds.summary?.status !== "pending");
@@ -843,8 +975,8 @@ function renderState() {
   roundBar.classList.toggle("round-waiting", isWaiting);
   $("resume-round").disabled = pauseBtn.disabled;
 
-  if (state.room.archived)
-    $("round-status").textContent = "Conversation archived · history saved";
+  if (roomReadOnly(state.room))
+    $("round-status").textContent = roomStatusText(state.room);
   else if (canResume)
     $("round-status").textContent =
       "Paused — nothing happens until you resume.";
@@ -1015,18 +1147,17 @@ function renderState() {
   }
 
   const canContinue =
-    !!rounds.eligibleCount && !state.room.archived && !rounds.paused;
+    !!rounds.eligibleCount && !roomReadOnly(state.room) && !rounds.paused;
   $("continue-round").disabled = continuingRoom || !canContinue;
   $("round-count").disabled = continuingRoom || !canContinue;
   for (const btn of document.querySelectorAll(".round-preset"))
     btn.disabled = continuingRoom || !canContinue;
   updateContinueLabel(isRunning);
 
-  const addDisabled = !!state.room.archived || roomFull;
+  const addDisabled = !!roomReadOnly(state.room) || roomFull;
   $("add-participant").disabled = $("add-participant-side").disabled =
     addDisabled;
-  $("add-participant").title = $("add-participant-side").title = state.room
-    .archived
+  $("add-participant").title = $("add-participant-side").title = roomReadOnly(state.room)
     ? "Reopen this conversation to add teammates"
     : roomFull
       ? `Maximum of ${maxAgents} agents reached. Stop a teammate to add another.`
@@ -1034,12 +1165,12 @@ function renderState() {
   $("add-participant-side").textContent = roomFull ? "Full" : "+ Add";
   updateParticipantCapacity();
 
-  $("message").disabled = !!state.room.archived;
-  $("message").placeholder = state.room.archived
+  $("message").disabled = !!roomReadOnly(state.room);
+  $("message").placeholder = roomReadOnly(state.room)
     ? "Reopen this conversation to send messages."
     : "Message your council…";
   $("composer").querySelector('button[type="submit"]').disabled =
-    sending || !!state.room.archived;
+    sending || !!roomReadOnly(state.room);
 
   // Artifacts Tab
   $("artifact-count").textContent = state.artifacts.length;
@@ -1120,7 +1251,7 @@ function renderEmptyRoomIfNeeded() {
         : `Add up to ${maxAgents} local AI agents—or connect an existing MCP session—then send a prompt below.`,
     ),
   );
-  if (!state.room.archived) {
+  if (!roomReadOnly(state.room)) {
     const actions = node("div", undefined, "empty-chat-actions");
     if (active < maxAgents) {
       const addBtn = node(
@@ -1250,7 +1381,7 @@ function addEvent(e, forceScroll = false) {
       more.onclick = () => {
         if (!$("continue-round").disabled) return $("continue-round").click();
         toast(
-          state?.room.archived
+          roomReadOnly(state?.room)
             ? "Reopen this conversation to continue."
             : state?.rounds?.paused
               ? "Resume the conversation first."
@@ -2220,7 +2351,7 @@ dropzone.addEventListener("drop", (ev) => {
 // =========================================================
 $("composer").onsubmit = safely(async (ev) => {
   ev.preventDefault();
-  if (sending || !roomId || state?.room.archived) return;
+  if (sending || !roomId || roomReadOnly(state?.room)) return;
   const text = $("message").value;
   if (!text.trim()) return;
   const id = roomId,
@@ -2247,7 +2378,7 @@ $("composer").onsubmit = safely(async (ev) => {
   } finally {
     sending = false;
     if (labelSpan) labelSpan.textContent = "Send";
-    button.disabled = !!state?.room.archived;
+    button.disabled = !!roomReadOnly(state?.room);
   }
 });
 
@@ -2263,7 +2394,7 @@ $("folder").onclick = openRoomFolder;
 $("open-folder-side").onclick = openRoomFolder;
 
 $("pause-room").onclick = safely(async () => {
-  if (pausingRoom || !state || !roomId || state.room.archived) return;
+  if (pausingRoom || !state || !roomId || roomReadOnly(state.room)) return;
   const button = $("pause-room");
   const isResuming = button.classList.contains("resume-action");
   pausingRoom = true;
@@ -2284,27 +2415,41 @@ $("pause-room").onclick = safely(async () => {
 // The same action as the header button, placed where the person is looking.
 $("resume-round").onclick = () => $("pause-room").click();
 
+// End, reopen or archive a conversation, then refresh the open view and the
+// list. The header button and the gear menu both use these.
+async function changeRoom(room, change) {
+  const id = room.id,
+    generation = loadGeneration;
+  await change(id);
+  if (id === roomId) await refresh(id, generation);
+  await lobby();
+}
+const endRoom = (room) =>
+  changeRoom(room, async (id) => {
+    const result = await api(`/rooms/${id}/end`, {});
+    toast(
+      result.ended
+        ? "Conversation ended. History is saved."
+        : `Managed teammates stopped. ${result.remainingExternal} external session${result.remainingExternal === 1 ? " remains" : "s remain"}. Click End conversation again after they leave.`,
+    );
+  });
+const reopenRoom = (room) =>
+  changeRoom(room, async (id) => {
+    await api(`/rooms/${id}/reopen`, {});
+    toast("Conversation reopened.");
+  });
+const archiveRoom = (room) =>
+  changeRoom(room, async (id) => {
+    await api(`/rooms/${id}/archive`, { archived: !room.archived });
+    toast(room.archived ? "Conversation unarchived." : "Conversation archived.");
+  });
+const toggleRoomShutdown = (room) => (roomReadOnly(room) ? reopenRoom(room) : endRoom(room));
 $("shutdown-room").onclick = safely(async () => {
   if (!state || !roomId) return;
   const button = $("shutdown-room");
-  const reopening = !!state.room.archived;
   button.disabled = true;
   try {
-    const id = roomId,
-      generation = loadGeneration;
-    if (reopening) {
-      await api(`/rooms/${id}/archive`, { archived: false });
-      toast("Conversation reopened.");
-    } else {
-      const result = await api(`/rooms/${id}/shutdown`, {});
-      toast(
-        result.archived
-          ? "Chat shut down. History is saved."
-          : `Managed teammates stopped. ${result.remainingExternal} external session${result.remainingExternal === 1 ? " remains" : "s remain"}. Click Shut down again after they leave to end the chat.`,
-      );
-    }
-    await refresh(id, generation);
-    await lobby();
+    await toggleRoomShutdown(state.room);
   } finally {
     button.disabled = false;
   }
@@ -2882,7 +3027,7 @@ for (const btn of document.querySelectorAll(".round-preset")) {
 updateContinueLabel(false);
 
 $("continue-round").onclick = safely(async () => {
-  if (continuingRoom || !roomId || !state || state.room.archived) return;
+  if (continuingRoom || !roomId || !state || roomReadOnly(state.room)) return;
   const id = roomId,
     generation = loadGeneration,
     rounds = selectedRounds();
@@ -3091,7 +3236,7 @@ function renderLibrary() {
       actions.append(editBtn, delBtn);
       if (
         roomId &&
-        !state?.room.archived &&
+        !roomReadOnly(state?.room) &&
         activeAgentCount() < roomMaxAgents()
       ) {
         const use = node("button", "+ Add to conversation", "persona-use");
@@ -3898,9 +4043,11 @@ function renderNameLists() {
     top.append(head);
     card.append(top);
     // On its own row: platform labels can be long.
-    if (list.usedBy.length) {
+    const secondaryFor = list.secondaryFor || [];
+    if (list.usedBy.length || secondaryFor.length) {
       const used = node("div", undefined, "name-list-used");
-      used.append(node("span", `Used for ${list.usedBy.map(listPlatformLabel).join(", ")}`, "temp-pill"));
+      if (list.usedBy.length) used.append(node("span", `Used for ${list.usedBy.map(listPlatformLabel).join(", ")}`, "temp-pill"));
+      if (secondaryFor.length) used.append(node("span", `Secondary for ${secondaryFor.map(listPlatformLabel).join(", ")}`, "temp-pill"));
       card.append(used);
     }
     card.append(node("p", list.names.join(", "), "persona-excerpt name-list-names"));
@@ -3915,6 +4062,8 @@ function renderNameLists() {
     if (confirmDeleteNameListId === list.id) {
       if (list.usedBy.length)
         actions.append(node("span", `${list.usedBy.map(listPlatformLabel).join(", ")} will go back to its default list.`, "aside-note"));
+      if (secondaryFor.length)
+        actions.append(node("span", `${secondaryFor.map(listPlatformLabel).join(", ")} will have no secondary list.`, "aside-note"));
       button("Confirm delete", "danger", nameListAction(
         () => api(`/name-lists/${encodeURIComponent(list.id)}`, undefined, true, "DELETE"),
         () => `Deleted ${list.title}.`,
@@ -4018,12 +4167,17 @@ $("restore-name-lists").onclick = nameListAction(
   (data) => `Restored ${data.restored} ${data.restored === 1 ? "theme" : "themes"}.`,
 );
 
-// Assign tab: the name list each platform uses. A list can serve one platform.
+// Assign tab: each platform's primary list, and an optional secondary list that
+// adds twelve more names after the primary's. Platforms can share a list.
 // Changes stay in a draft until saved, so two platforms can swap lists.
-let assignDraft = {}, assignDirty = false;
+let assignDraft = {}, assignSecondary = {}, assignDirty = false;
 function resetAssignDraft() {
   assignDraft = Object.fromEntries(nameLibrary.platforms.map((p) => [p.id, `${p.id}-default`]));
-  for (const list of nameLibrary.lists) for (const platform of list.usedBy) assignDraft[platform] = list.id;
+  assignSecondary = Object.fromEntries(nameLibrary.platforms.map((p) => [p.id, ""]));
+  for (const list of nameLibrary.lists) {
+    for (const platform of list.usedBy) assignDraft[platform] = list.id;
+    for (const platform of list.secondaryFor || []) assignSecondary[platform] = list.id;
+  }
   assignDirty = false;
 }
 function assignError(message = "") {
@@ -4043,11 +4197,15 @@ function closeListPicker({ focus = false } = {}) {
 document.addEventListener("mousedown", (event) => {
   if (openListPicker && !openListPicker.root.contains(event.target)) closeListPicker();
 });
-function listPicker(platform, label) {
+// which is "primary" or "secondary". A secondary list can be left as None, and a
+// platform's two lists can't be the same, so each picker leaves out the other's.
+function listPicker(platform, label, which = "primary") {
+  const secondary = which === "secondary";
+  const draft = secondary ? assignSecondary : assignDraft, other = secondary ? assignDraft : assignSecondary;
   const root = node("div", undefined, "list-picker");
-  const button = node("button", nameLibrary.lists.find((list) => list.id === assignDraft[platform])?.title || "", "list-picker-button");
+  const button = node("button", nameLibrary.lists.find((list) => list.id === draft[platform])?.title || (secondary ? "None" : ""), "list-picker-button");
   button.type = "button";
-  button.id = `name-assign-${platform}`;
+  button.id = secondary ? `name-assign-${platform}-secondary` : `name-assign-${platform}`;
   button.setAttribute("aria-haspopup", "listbox");
   button.setAttribute("aria-expanded", "false");
   const panel = node("div", undefined, "list-picker-panel");
@@ -4055,22 +4213,22 @@ function listPicker(platform, label) {
   const search = document.createElement("input");
   search.type = "search";
   search.placeholder = "Search by title or name…";
-  search.setAttribute("aria-label", `Search name lists for ${label}`);
+  search.setAttribute("aria-label", `Search ${which} name lists for ${label}`);
   const options = document.createElement("ul");
   options.id = `${button.id}-options`;
   options.setAttribute("role", "listbox");
-  options.setAttribute("aria-label", `Name lists for ${label}`);
+  options.setAttribute("aria-label", `${secondary ? "Secondary" : "Primary"} name lists for ${label}`);
   search.setAttribute("aria-controls", options.id);
   panel.append(search, options);
   root.append(button, panel);
   let choices = [], active = -1;
   const choose = (list) => {
-    assignDraft[platform] = list.id;
+    draft[platform] = list?.id ?? "";
     assignDirty = true;
     assignError();
     closeListPicker();
     renderNameAssign();
-    $(`name-assign-${platform}`).focus();
+    $(button.id).focus();
   };
   const highlight = (index) => {
     active = index;
@@ -4085,20 +4243,32 @@ function listPicker(platform, label) {
     const query = search.value.trim().toLowerCase();
     options.replaceChildren();
     choices = [];
+    if (secondary && (!query || "none".includes(query))) {
+      const item = node("li", undefined, "list-picker-option");
+      item.id = `${button.id}-none`;
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(!draft[platform]));
+      item.append(node("span", "None"), node("small", "Only the primary list's twelve names"));
+      item.onmousedown = (event) => event.preventDefault();
+      item.onclick = () => choose(null);
+      choices.push({ item, list: null });
+      options.append(item);
+    }
     for (const [kind, heading] of [["default", "Defaults"], ["theme", "Themes"]]) {
-      const group = nameLibrary.lists.filter((list) => list.kind === kind && nameListMatches(list, query));
+      const group = nameLibrary.lists.filter((list) => list.kind === kind && list.id !== other[platform] && nameListMatches(list, query));
       if (!group.length) continue;
       const title = node("li", heading, "list-picker-heading");
       title.setAttribute("role", "presentation");
       options.append(title);
       for (const list of group) {
         // Platforms can share a list; say which others use it.
-        const others = Object.keys(assignDraft).filter((p) => p !== platform && assignDraft[p] === list.id);
+        const others = nameLibrary.platforms.map(({ id }) => id).filter((p) => p !== platform && (assignDraft[p] === list.id || assignSecondary[p] === list.id))
+          .map((p) => assignDraft[p] === list.id ? listPlatformLabel(p) : `${listPlatformLabel(p)} (secondary)`);
         const item = node("li", undefined, "list-picker-option");
         item.id = `${button.id}-${list.id}`;
         item.setAttribute("role", "option");
-        item.setAttribute("aria-selected", String(list.id === assignDraft[platform]));
-        item.append(node("span", list.title), node("small", others.length ? `Also used for ${others.map(listPlatformLabel).join(", ")}` : list.names.slice(0, 4).join(", ") + "…"));
+        item.setAttribute("aria-selected", String(list.id === draft[platform]));
+        item.append(node("span", list.title), node("small", others.length ? `Also used for ${others.join(", ")}` : list.names.slice(0, 4).join(", ") + "…"));
         item.onmousedown = (event) => event.preventDefault();
         item.onclick = () => choose(list);
         choices.push({ item, list });
@@ -4106,7 +4276,7 @@ function listPicker(platform, label) {
       }
     }
     if (!options.children.length) options.append(node("li", "No name lists match that search.", "list-picker-empty"));
-    highlight(Math.max(0, choices.findIndex(({ list }) => list.id === assignDraft[platform])));
+    highlight(Math.max(0, choices.findIndex(({ list }) => (list?.id ?? "") === draft[platform])));
   };
   button.onclick = () => {
     if (openListPicker?.root === root) return closeListPicker();
@@ -4139,11 +4309,29 @@ function renderNameAssign() {
   closeListPicker();
   $("name-assign-rows").replaceChildren(...nameLibrary.platforms.map(({ id: platform, label }) => {
     if (!nameLibrary.lists.some((list) => list.id === assignDraft[platform])) assignDraft[platform] = `${platform}-default`;
+    if (!nameLibrary.lists.some((list) => list.id === assignSecondary[platform])) assignSecondary[platform] = "";
     const row = node("div", undefined, "name-assign-row");
     const fieldLabel = node("label", label);
     fieldLabel.htmlFor = `name-assign-${platform}`;
-    const names = nameLibrary.lists.find((list) => list.id === assignDraft[platform])?.names || [];
-    row.append(fieldLabel, listPicker(platform, label), node("p", names.join(", "), "name-assign-names"));
+    fieldLabel.id = `name-assign-${platform}-label`;
+    const slot = (which, caption) => {
+      const wrap = node("div", undefined, "name-assign-slot");
+      const captionLabel = node("label", caption, "name-assign-caption");
+      const picker = listPicker(platform, label, which);
+      const button = picker.querySelector("button");
+      captionLabel.htmlFor = button.id;
+      captionLabel.id = `${button.id}-caption`;
+      button.setAttribute("aria-labelledby", `${fieldLabel.id} ${captionLabel.id} ${button.id}`);
+      wrap.append(captionLabel, picker);
+      return wrap;
+    };
+    const names = (id) => nameLibrary.lists.find((list) => list.id === id)?.names || [];
+    row.append(fieldLabel, slot("primary", "Primary"), slot("secondary", "Secondary"));
+    const preview = [names(assignDraft[platform]).join(", ")];
+    if (assignSecondary[platform]) preview.push(names(assignSecondary[platform]).join(", "));
+    for (const [i, text] of preview.entries()) {
+      row.append(node("p", i ? `Then ${text}` : text, "name-assign-names"));
+    }
     return row;
   }));
 }
@@ -4161,7 +4349,10 @@ function showNameAssign() {
 $("name-lists-tab").onclick = showNameListsBrowse;
 $("name-assign-tab").onclick = showNameAssign;
 $("name-assign-defaults").onclick = () => {
-  for (const platform of Object.keys(assignDraft)) assignDraft[platform] = `${platform}-default`;
+  for (const platform of Object.keys(assignDraft)) {
+    assignDraft[platform] = `${platform}-default`;
+    assignSecondary[platform] = "";
+  }
   assignDirty = true;
   assignError();
   renderNameAssign();
@@ -4169,7 +4360,7 @@ $("name-assign-defaults").onclick = () => {
 $("save-name-assign").onclick = async () => {
   $("save-name-assign").disabled = true;
   try {
-    await api("/settings", { nameLists: assignDraft }, true, "PUT");
+    await api("/settings", { nameLists: assignDraft, secondaryNameLists: assignSecondary }, true, "PUT");
     await loadNameLists();
     resetAssignDraft();
     renderNameAssign();
@@ -4186,10 +4377,17 @@ $("workspace-settings").onclick = safely(async () => {
   $("orchestrator-name").value = settings.orchestratorName || "Orchestrator";
   $("orchestrator-guidance").value = settings.orchestratorGuidance;
   $("orchestrator-default").textContent = settings.defaultOrchestratorGuidance;
+  $("randomize-names").checked = settings.randomizeNames === true;
+  $("task-prefix").value = settings.taskPrefix || "COB";
   $("workspace-settings-error").hidden = true;
   $("workspace-settings-dialog").showModal();
   $("workspace-settings-dialog").querySelector(".workspace-settings-body").scrollTop = 0;
 });
+// Fills the box with the default brief to edit. Nothing is saved until Save settings.
+$("orchestrator-guidance-copy-default").onclick = () => {
+  $("orchestrator-guidance").value = $("orchestrator-default").textContent;
+  $("orchestrator-guidance").focus();
+};
 $("workspace-settings-cancel").onclick = () =>
   $("workspace-settings-dialog").close();
 $("workspace-settings-form").onsubmit = async (event) => {
@@ -4201,7 +4399,7 @@ $("workspace-settings-form").onsubmit = async (event) => {
   try {
     await api(
       "/settings",
-      { humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value, orchestratorGuidance: $("orchestrator-guidance").value },
+      { humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value, orchestratorGuidance: $("orchestrator-guidance").value, randomizeNames: $("randomize-names").checked, taskPrefix: $("task-prefix").value },
       true,
       "PUT",
     );

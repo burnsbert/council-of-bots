@@ -9,7 +9,7 @@ import {
   loadPersona,
   parsePersona,
 } from "./persona.js";
-import { fail } from "./store.js";
+import { fail, roomReadOnly } from "./store.js";
 import { Discussion } from "./discussion.js";
 import { summaryInstructions } from "./summary.js";
 
@@ -77,7 +77,7 @@ export class Participants {
           });
         }
       }
-      if (e.type === "room.updated" && e.payload.archived)
+      if (e.type === "room.updated" && e.payload.ended)
         void this.stopRoom(e.roomId);
       if (e.type === "member.left") {
         const p = this.live.get(e.payload.id);
@@ -342,7 +342,7 @@ export class Participants {
           this.closed ||
           r.active ||
           r.paused ||
-          this.store.room(p.data.roomId).archived ||
+          roomReadOnly(this.store.room(p.data.roomId)) ||
           r.summary?.id !== roundId ||
           r.summary.status !== "pending" ||
           r.summary.memberId !== p.member.id
@@ -542,7 +542,7 @@ export class Participants {
     if (action === "resume") {
       if (p.data.status !== "paused")
         fail(409, "Only paused sessions can resume");
-      if (this.store.room(roomId).archived) fail(409, "Reopen this room first");
+      if (roomReadOnly(this.store.room(roomId))) fail(409, "Reopen this conversation first");
       this.discussion.suspend(p.member, false);
       if (!this.roundState(roomId).active && !this.roundState(roomId).paused)
         this.queue(roomId);
@@ -568,7 +568,7 @@ export class Participants {
     return p.data;
   }
   async pauseRoom(roomId) {
-    if (this.store.room(roomId).archived) fail(409, "Reopen this room first");
+    if (roomReadOnly(this.store.room(roomId))) fail(409, "Reopen this conversation first");
     this.discussion.pause(roomId);
     const targets = [...this.live.values()].filter(
       (p) => p.data.roomId === roomId && p.data.status !== "paused",
@@ -579,7 +579,7 @@ export class Participants {
     return { ok: true, paused: targets.length };
   }
   async resumeRoom(roomId) {
-    if (this.store.room(roomId).archived) fail(409, "Reopen this room first");
+    if (roomReadOnly(this.store.room(roomId))) fail(409, "Reopen this conversation first");
     const targets = [...this.live.values()].filter(
       (p) => p.data.roomId === roomId && p.data.status === "paused",
     );

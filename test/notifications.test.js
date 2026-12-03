@@ -198,7 +198,7 @@ test("helper replacement, session changes, archive and invalid cursors stop deli
     /changed/,
   );
   channels.updateIdentity(id, agent.id, { sessionName: sessionId });
-  channels.archive(id, true);
+  channels.run("UPDATE channels SET archived=1 WHERE id=?", id);
   assert.throws(
     () => channels.notifications.read(agent, two.connectionId),
     /archived/,

@@ -8,8 +8,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { channelIdentityDetails } from "../web/channels.js";
+import { archiveMenuItem, channelIdentityDetails, endMenuItem, endedBanner, parseRoleList, pauseControl, recipientOptions, validateRoles } from "../web/channels.js";
 import { engineNames } from "../src/engines.js";
+import { describeEvent } from "../src/channel-read-link.js";
 
 test("human channel menus can rename archived and ended channels without changing identity", async (t) => {
   const f = await fixture(t), id = await f.create(), path = `/api/channels/${id}`;
@@ -18,13 +19,13 @@ test("human channel menus can rename archived and ended channels without changin
   assert.equal((await f.call(path + "/rename", { title: " " })).status, 400);
   assert.equal((await f.call(path + "/rename", { title: "x".repeat(161) })).status, 400);
   const invite = f.app.channels.channel(id).invite;
-  await f.call(path + "/archive", { archived: true });
+  await f.call(path + "/end", {});
+  assert.equal((await f.call(path + "/archive", { archived: true })).status, 200);
   const renamed = await f.call(path + "/rename", { title: "Renamed project" });
   assert.equal(renamed.status, 200); assert.equal(renamed.data.channel.title, "Renamed project");
   assert.equal(f.app.channels.channel(id).invite, invite);
   assert.equal(renamed.data.agents[0].id, member.self.id);
   await f.call(path + "/archive", { archived: false });
-  await f.call(path + "/end", {});
   assert.equal((await f.call(path + "/rename", { title: "Completed project" })).status, 200);
   await f.restart();
   assert.equal((await f.call(path)).data.channel.title, "Completed project");
@@ -202,7 +203,8 @@ test("ending a work session closes memberships, preserves scoped history, and re
   assert.equal((await f.call("/api/server-status")).data.restartAllowed, true);
   for (const suffix of ["messages", "status", "identity", "notifications/register"])
     assert.equal((await f.call(path + "/" + suffix, {}, alice.token)).status, 401);
-  assert.equal((await f.call(path + "/archive", { archived: false })).status, 409);
+  assert.equal((await f.call(path + "/archive", { archived: true })).status, 200, "an ended session can be archived");
+  assert.equal((await f.call(path + "/archive", { archived: false })).status, 200, "and unarchived, without reopening the session");
   assert.equal((await f.call(path + "/join", { invite: f.app.channels.channel(id).invite, engine: "codex" })).status, 409);
   assert.equal((await f.call(path, undefined, removed.token)).status, 401);
   assert.equal((await f.call(path, undefined, bob.token)).data.self.phase, "done");
@@ -514,14 +516,52 @@ test("broadcasts reach all agents, DMs are scoped, and the human sees the entire
   await f.call(path + "/messages", { text: "New public direction" });
   const wake = await pending;
   assert.deepEqual(texts(wake.data), ["New public direction"]);
-  await f.call(path + "/archive", { archived: true });
+  // Archived by an earlier version: it was never ended, but is read-only.
+  f.app.channels.run("UPDATE channels SET archived=1 WHERE id=?", id);
   assert.equal(
     (await f.call(path + "/messages", { text: "late" }, alice.token)).status,
     409,
   );
-  await f.call(path + "/archive", { archived: false });
+  assert.equal((await f.call(path + "/archive", { archived: false })).status, 200, "an earlier archive can still be reopened");
   await f.call(path + "/agents/" + alice.self.id + "/remove", {});
   assert.equal((await f.call(path, undefined, alice.token)).status, 401);
+});
+
+test("a channel goes active, ended, archived: a refused archive changes nothing, and an ended channel's invite is refused", async (t) => {
+  const f = await fixture(t, {
+    catalog: { resolve: async () => ({ engine: { label: "Fixture", executable: {} }, model: { id: "model" } }) },
+    sessionFactory: () => ({ start: async () => {}, turn: async () => "[quiet]", stop: async () => {} }),
+  });
+  const id = await f.create();
+  const launched = await f.call(`/api/channels/${id}/launch`, { engine: "codex", model: "model", name: "Lucy" });
+  const archive = (archived) => f.call(`/api/channels/${id}/archive`, { archived });
+  const archivedEvents = (after) => f.app.channels.history(id, null, after).events.filter((e) => e.type === "channel.archived");
+  const invite = async () => (await fetch(`${f.app.url}/join-channel/${f.app.channels.channel(id).invite}`)).status;
+  assert.equal(await invite(), 200, "an active channel's invite works");
+
+  // Active to archived is refused, and refusing it must not stop the running session.
+  assert.equal((await archive(true)).status, 409);
+  assert.equal((await archive("yes")).status, 400);
+  assert.ok(f.app.channelSessions.live.has(launched.data.id), "a refused archive stops nothing");
+  assert.equal(f.app.channels.agent(id, launched.data.id).leftAt, null);
+  // Un-archiving a channel that is not archived changes nothing, so it announces nothing.
+  const start = f.app.channels.history(id, null).cursor;
+  assert.equal((await archive(false)).status, 200);
+  assert.equal(archivedEvents(start).length, 0);
+
+  // Ended: the invite is refused, and the channel can be archived, once.
+  await f.call(`/api/channels/${id}/end`, {});
+  assert.equal(await invite(), 409, "an ended channel's invite is refused");
+  assert.equal((await archive(true)).status, 200);
+  assert.equal((await archive(true)).status, 200);
+  assert.deepEqual(archivedEvents(start).map((e) => e.payload.archived), [true], "archiving twice announces once");
+  assert.equal((await archive(false)).status, 200);
+  assert.equal(f.app.channels.channel(id).endedAt != null, true, "unarchiving does not reopen the work session");
+
+  // Unarchiving is announced as that, not as the work session reopening.
+  const describe = (archived) => describeEvent({ type: "channel.archived", payload: { archived } }, { id: "someone" }, () => "x");
+  assert.equal(describe(true), "channel archived");
+  assert.equal(describe(false), "channel unarchived");
 });
 
 test("message retry keys commit atomically before notifying listeners", async (t) => {
@@ -675,6 +715,7 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_history",
     "channel_identity",
     "channel_message",
+    "channel_roles",
     "channel_status",
     "channel_task_create",
     "channel_task_update",
@@ -701,11 +742,22 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
   const accepted = await call("channel_task_update", { taskId: task.id, version: task.version, action: "accept" });
   assert.equal(accepted.acceptedBy, launched.data.id);
   assert.equal((await call("channel_tasks")).tasks[0].id, task.id);
+  assert.equal(task.key, "COB-1", "a task made through the MCP tool is numbered for it");
+  const ticket = await call("channel_task_create", { title: "Ticket work", key: "STAI-5" });
+  assert.equal(ticket.key, "STAI-5", "or named by the agent");
+  const renamed = await call("channel_task_update", { taskId: "stai-5", version: ticket.version, action: "edit", key: "STAI-6" });
+  assert.equal(renamed.key, "STAI-6", "found by its ID, and its ID changed");
   const decision = await call("channel_decision_create", { title: "Scoped agreement", text: "Use a stable contract", reason: "Consumers depend on it" });
   assert.equal(decision.kind, "agreement");
-  const endorsed = await call("channel_decision_update", { decisionId: decision.id, version: decision.version, action: "agree" });
-  assert.equal(endorsed.proposal.agreedBy[0], launched.data.id);
+  assert.equal(decision.status, "active", "the only agent leads, so it decides alone");
+  assert.equal(decision.current.decidedBy, launched.data.id);
   assert.equal((await call("channel_decisions")).decisions[0].id, decision.id);
+  // As orchestrator it also changes agreements directly, through the same tool.
+  f.app.channels.orchestrator(id, launched.data.id);
+  const revised = await call("channel_decision_update", { decisionId: decision.id, version: decision.version, action: "revise", title: "Scoped agreement", text: "Use a stable contract, with a beta header", reason: "The wording missed the header" });
+  assert.equal(revised.current.number, 2);
+  const retired = await call("channel_decision_update", { decisionId: decision.id, version: revised.version, action: "retire", reason: "The contract was dropped" });
+  assert.equal(retired.status, "retired");
   const instruction = f.app.channels.message(id, null, { text: "Review the task" });
   await call("channel_acknowledge", { messageId: instruction.id, note: "Understood" });
   assert.equal(f.app.channels.history(id, null).events.find((e) => e.id === instruction.id).acknowledgments[0].actorId, launched.data.id);
@@ -1009,4 +1061,148 @@ test("stopping a managed coordinator revokes its token before its process exits"
   );
   finishStop();
   await stopping;
+});
+
+test("channel quicksearch can leave message text out and match only names and initial briefs", async (t) => {
+  const f = await fixture(t);
+  const id = await f.create();
+  await f.call(`/api/channels/${id}/messages`, { text: "The uncommonquartz plan is ready." });
+  const ids = async (query) => (await f.call(`/api/channels?${query}`)).data.channels.map((c) => c.id);
+  assert.deepEqual(await ids("q=uncommonquartz"), [id], "message text matches by default");
+  assert.deepEqual(await ids("q=uncommonquartz&contents=0"), [], "off: message text is not searched");
+  assert.deepEqual(await ids("q=project&contents=0"), [id], "off: the name still matches");
+  assert.deepEqual(await ids("q=together&contents=0"), [id], "off: the initial brief still matches");
+});
+
+test("only an ended work session can be archived; ending does not archive it", async (t) => {
+  const f = await fixture(t), id = await f.create(), path = `/api/channels/${id}`;
+  const refused = await f.call(path + "/archive", { archived: true });
+  assert.equal(refused.status, 409);
+  assert.match(refused.data.error, /End the work session/);
+  assert.equal(f.app.channels.channel(id).archived, 0, "still listed");
+  await f.call(path + "/end", {});
+  const ended = f.app.channels.channel(id);
+  assert.ok(ended.endedAt != null);
+  assert.equal(ended.archived, 0, "an ended session stays listed until it is archived");
+  assert.equal((await f.call(path + "/archive", { archived: true })).data.channel.archived, 1);
+  assert.equal((await f.call(path + "/archive", { archived: false })).data.channel.archived, 0);
+  assert.equal((await f.call(path + "/archive", { archived: "yes" })).status, 400);
+});
+
+test("the Archive menu item is offered only for ended work sessions", () => {
+  assert.deepEqual(archiveMenuItem({}), { hidden: true, label: "Archive" }, "an active session cannot be archived");
+  assert.deepEqual(archiveMenuItem({ endedAt: 1 }), { hidden: false, label: "Archive" });
+  assert.deepEqual(archiveMenuItem({ endedAt: 1, archived: 1 }), { hidden: false, label: "Unarchive" });
+  assert.deepEqual(archiveMenuItem({ archived: 1 }), { hidden: false, label: "Reopen" }, "archived by an earlier version");
+});
+
+test("the End session menu item is offered only while the work session is still running", () => {
+  assert.deepEqual(endMenuItem({}), { hidden: false });
+  assert.deepEqual(endMenuItem({ endedAt: null, archived: 0 }), { hidden: false });
+  assert.deepEqual(endMenuItem({ archived: 1 }), { hidden: false }, "archived by an earlier version but never ended");
+  assert.deepEqual(endMenuItem({ endedAt: 1 }), { hidden: true });
+  assert.deepEqual(endMenuItem({ endedAt: 1, archived: 1 }), { hidden: true });
+});
+
+test("pausing tells every agent to reach a stopping point; unpausing tells them to resume", async (t) => {
+  const f = await fixture(t), id = await f.create(), path = `/api/channels/${id}`;
+  const alice = await f.joinAgent(id, "Alice"), bob = await f.joinAgent(id, "Bob");
+  const broadcasts = async (token) =>
+    (await f.call(path + "/history?after=0", undefined, token)).data.events
+      .filter((e) => e.type === "message" && e.authorId === "human" && e.recipientId == null)
+      .map((e) => e.payload.text);
+  assert.equal((await f.call(path + "/pause", { paused: true }, alice.token)).status, 403, "only the human can pause");
+  assert.equal((await f.call(path + "/pause", { paused: "yes" })).status, 400);
+  assert.equal(f.app.channels.channel(id).pausedAt, null);
+
+  const paused = await f.call(path + "/pause", { paused: true });
+  assert.equal(paused.status, 200);
+  assert.ok(paused.data.channel.pausedAt > 0);
+  for (const token of [alice.token, bob.token]) {
+    const [text] = await broadcasts(token);
+    assert.match(text, /PAUSE/);
+    assert.match(text, /stopping point/);
+    assert.match(text, /until the human unpauses/);
+  }
+  await f.call(path + "/pause", { paused: true });
+  assert.equal((await broadcasts(alice.token)).length, 1, "pausing again adds no second message");
+
+  await f.restart();
+  assert.ok((await f.call(path)).data.channel.pausedAt > 0, "the pause survives a restart");
+
+  const resumed = await f.call(path + "/pause", { paused: false });
+  assert.equal(resumed.data.channel.pausedAt, null);
+  const texts = await broadcasts(alice.token);
+  assert.equal(texts.length, 2);
+  assert.match(texts[1], /unpaused/i);
+  assert.match(texts[1], /Resume work/);
+  await f.call(path + "/pause", { paused: false });
+  assert.equal((await broadcasts(alice.token)).length, 2, "unpausing again adds no second message");
+
+  await f.call(path + "/end", {});
+  assert.equal((await f.call(path + "/pause", { paused: true })).status, 409, "an ended session cannot be paused");
+});
+
+test("the Pause button says what it will do and is off for read-only channels", () => {
+  assert.deepEqual(
+    (({ paused, label, disabled }) => ({ paused, label, disabled }))(pauseControl({})),
+    { paused: false, label: "Pause", disabled: false },
+  );
+  assert.match(pauseControl({}).title, /stopping point/);
+  const paused = pauseControl({ pausedAt: 5 });
+  assert.deepEqual((({ paused, label, disabled }) => ({ paused, label, disabled }))(paused), { paused: true, label: "Unpause", disabled: false });
+  assert.match(paused.title, /start work again/);
+  assert.equal(pauseControl({ endedAt: 1 }).disabled, true);
+  assert.equal(pauseControl({ archived: 1 }).disabled, true);
+});
+
+test("the Send to list has Everyone first, the orchestrator second, and only names", () => {
+  const agents = [
+    { id: "a1", name: "Bob", engine: "Codex", model: "gpt-5", effort: "high" },
+    { id: "a2", name: "Atlas", engine: "Claude Code", model: "opus", effort: "high", managed: true },
+    { id: "a3", name: "Carol", engine: "Claude Code", model: "opus", leftAt: 1 },
+    { id: "a4", name: "Dave", engine: "Gemini" },
+  ];
+  assert.deepEqual(
+    recipientOptions(agents, "a2"),
+    [
+      { value: "everyone", label: "Everyone" },
+      { value: "a2", label: "Atlas" },
+      { value: "a1", label: "Bob" },
+      { value: "a4", label: "Dave" },
+    ],
+    "orchestrator second, agents who left are not offered, labels are just names",
+  );
+  assert.deepEqual(
+    recipientOptions(agents, null).map((o) => o.label),
+    ["Everyone", "Bob", "Atlas", "Dave"],
+    "with no orchestrator the roster keeps its order after Everyone",
+  );
+  assert.deepEqual(recipientOptions([], null), [{ value: "everyone", label: "Everyone" }]);
+});
+
+test("the roles field is a comma-separated list: trimmed, blanks dropped", () => {
+  assert.deepEqual(parseRoleList("backend, Tests ,"), ["backend", "Tests"]);
+  assert.deepEqual(parseRoleList(" release notes "), ["release notes"]);
+  assert.deepEqual(parseRoleList(""), []);
+  assert.deepEqual(parseRoleList(" , ,"), []);
+  assert.deepEqual(parseRoleList(undefined), []);
+});
+
+test("the roles field is checked before anything is saved, with the rules the server enforces", () => {
+  assert.equal(validateRoles([]), "");
+  assert.equal(validateRoles(["backend", "unit tests"]), "");
+  assert.equal(validateRoles(["x".repeat(40)]), "");
+  assert.match(validateRoles(["a", "b", "c"]), /up to 2 roles/);
+  assert.match(validateRoles(["x".repeat(41)]), /at most 40 characters/);
+  for (const reserved of ["orchestrator", "Orchestrator", "TEAM  lead", "team lead"]) assert.match(validateRoles([reserved]), /assigns by itself/, reserved);
+  assert.equal(validateRoles(["tests", "TESTS", "docs"]), "", "repeats collapse before counting, as on the server");
+});
+
+test("an ended or archived channel says so in a banner", () => {
+  const when = (ms) => `at ${ms}`;
+  assert.deepEqual(endedBanner({}, when), { hidden: true, text: "" });
+  assert.deepEqual(endedBanner({ endedAt: 5 }, when), { hidden: false, text: "Work session ended at 5 · history is read-only" });
+  assert.deepEqual(endedBanner({ endedAt: 5, archived: 1 }, when), { hidden: false, text: "Work session ended at 5 · archived · history is read-only" });
+  assert.deepEqual(endedBanner({ archived: 1 }, when), { hidden: false, text: "Archived · read-only. Reopen it from the channel menu to work in it again." });
 });

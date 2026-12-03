@@ -4,7 +4,7 @@ import { accessInstructions, readChannelAccess } from "./channel-access.js";
 import { readLinkHelp, readUnread } from "./channel-read-link.js";
 import { startNotificationHelper } from "./notification-client.js";
 import { notificationEngine } from "./channel-notifications.js";
-import { humanAddress } from "./settings.js";
+import { humanAddress, taskPrefix } from "./settings.js";
 import { channelInstructions, channelTextEncoding, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { notificationInvitationFor, invitationPlatform, invitationPlatforms, selfRoutingInvitation } from "./notification-instructions.js";
@@ -30,13 +30,14 @@ export async function channelHttp({
       invitation[1],
     );
     if (!c) fail(404, "Invitation not found");
+    if (c.endedAt != null) fail(409, "This work session has ended");
     if (c.archived) fail(409, "Channel is archived");
     const platform = invitationPlatform(url.searchParams.get("platform") ?? "general").id;
     res.writeHead(200, {
       "Content-Type": "text/plain; charset=utf-8",
       "Referrer-Policy": "no-referrer",
     });
-    res.end(channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions));
+    res.end(channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions, taskPrefix(channels.root)));
     return true;
   }
   const readLink = path.match(/^\/r\/([A-Za-z0-9_-]{16})(\/help)?$/);
@@ -54,7 +55,7 @@ export async function channelHttp({
     if (!isHuman) fail(401, "Human session required");
     if (req.method === "GET") {
       json(res, 200, {
-        channels: channels.list(url.searchParams.get("q") || ""),
+        channels: channels.list(url.searchParams.get("q") || "", { contents: url.searchParams.get("contents") !== "0" }),
       });
       return true;
     }
@@ -75,7 +76,7 @@ export async function channelHttp({
   }
   // Ended external members retain read access and can report their final
   // notice. Removed members and stopped managed credentials remain revoked.
-  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions"].includes(action) || /^(tasks|decisions)\/[a-f0-9-]{36}$/.test(action))) ||
+  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions"].includes(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action))) ||
     (req.method === "POST" && action === "notifications/report");
   const agent = isHuman ? null : channels.auth(id, token, { allowEnded });
   const sessionAccess = agent && !agent.managed ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
@@ -88,9 +89,9 @@ export async function channelHttp({
       return true;
     }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
-    if (/^decisions\/[a-f0-9-]{36}$/.test(action)) { json(res, 200, channels.decisions.get(id, action.split("/")[1])); return true; }
+    if (/^decisions\/[a-f0-9-]{36}$/.test(action)) { json(res, 200, channels.decisions.view(id, action.split("/")[1])); return true; }
     if (action === "tasks") { json(res, 200, { tasks: channels.tasks.list(id) }); return true; }
-    if (/^tasks\/[a-f0-9-]{36}$/.test(action)) { json(res, 200, channels.tasks.get(id, action.split("/")[1])); return true; }
+    if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) { json(res, 200, channels.tasks.get(id, action.split("/")[1])); return true; }
     if (action === "invite") {
       human();
       const platform = invitationPlatform(url.searchParams.get("platform") ?? "general").id;
@@ -101,7 +102,7 @@ export async function channelHttp({
         platforms: invitationPlatforms,
         url: inviteUrl,
         prompt: platform === "general" ? `${selfRoutingInvitation(inviteUrl)}\n\n${channelQuestionGuidance}\n\n${channelWorkGuidance}` : `Join this project work channel from your current session.\nComplete agent instructions: ${inviteUrl}\nFetch and read the complete instructions at that URL with your shell HTTP client, then follow them to join and participate. Keep your current work status updated. ${notificationInvitationFor(platform)} Read new messages and act on relevant directions. ${channelQuestionGuidance}\n\n${channelWorkGuidance} Continue using your existing project tools and permissions.`,
-        instructions: channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions),
+        instructions: channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions, taskPrefix(channels.root)),
       });
       return true;
     }
@@ -216,7 +217,7 @@ export async function channelHttp({
     else if (action === "decisions") result = channels.decisions.create(id, agent, body);
     else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
     else if (action === "tasks") result = channels.tasks.create(id, agent, body);
-    else if (/^tasks\/[a-f0-9-]{36}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
+    else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
     else if (/^messages\/[1-9][0-9]*\/ack$/.test(action)) result = channels.tasks.acknowledge(id, agent, Number(action.split("/")[1]), body);
     else if (action === "notifications/start") {
       if (!agent || notificationEngine(agent.engine) !== "antigravity") fail(403, "This listener belongs to an Antigravity membership");
@@ -246,6 +247,11 @@ export async function channelHttp({
     else if (action === "identity") {
       if (!agent) fail(400, "Session identity belongs to an agent");
       result = channels.updateIdentity(id, agent.id, body);
+    } else if (action === "roles") {
+      // An agent sets its own roles; the team lead and the human name an agent.
+      const target = body.agentId ?? agent?.id;
+      if (typeof target !== "string") fail(400, "Choose an agent with agentId");
+      result = channels.setRoles(id, agent, target, body.roles);
     } else if (action === "status") {
       if (!agent) fail(400, "Work status belongs to an agent");
       result = channels.status(id, agent.id, body);
@@ -267,8 +273,13 @@ export async function channelHttp({
     } else if (action === "delete") {
       human();
       result = await sessions.delete(id);
+    } else if (action === "pause") {
+      human();
+      result = channels.pause(id, body.paused);
     } else if (action === "archive") {
       human();
+      // Check first: a refused request must not stop anything.
+      channels.archivable(id, body.archived);
       if (body.archived === true)
         await Promise.all(
           [...sessions.live.values()]

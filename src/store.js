@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join, dirname, resolve, relative, isAbsolute } from "node:path";
 import { EventEmitter } from "node:events";
-import { humanAddress } from "./settings.js";
+import { humanAddress, readSettings } from "./settings.js";
 import { conversationNames } from "./name-lists.js";
 import { fileUrl } from "./config.js";
 import { ReadReceipts } from "./read-receipts.js";
@@ -27,6 +27,8 @@ export const MAX_ROUND_BUDGET = 50;
 export const MAX_AGENTS_PER_ROOM = 6;
 
 export const secret = () => randomBytes(32).toString("hex");
+// An ended or archived conversation takes no new messages, teammates or rounds.
+export const roomReadOnly = (room) => !!room.archived || room.endedAt != null;
 export function fail(status, message, details) {
   const e = new Error(message);
   e.status = status;
@@ -91,6 +93,7 @@ export class Store extends EventEmitter {
     this.setMaxListeners(0);
     this.root = root;
     this.now = options.now || Date.now;
+    this.random = options.random || Math.random;
     this.stickMs = options.stickMs ?? 120000;
     this.presenceMs = options.presenceMs ?? 60000;
     this.leaseMs = options.leaseMs ?? 300000;
@@ -125,7 +128,7 @@ export class Store extends EventEmitter {
       // Keep the legacy souls table name so existing databases remain compatible.
       this.db.exec(`
         BEGIN IMMEDIATE;
-        CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,title TEXT NOT NULL,purpose TEXT NOT NULL,createdAt INTEGER NOT NULL,archived INTEGER NOT NULL DEFAULT 0,roundBudget INTEGER NOT NULL DEFAULT ${DEFAULT_ROUND_BUDGET},maxPrepMinutes INTEGER NOT NULL DEFAULT 3);
+        CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY,title TEXT NOT NULL,purpose TEXT NOT NULL,createdAt INTEGER NOT NULL,archived INTEGER NOT NULL DEFAULT 0,roundBudget INTEGER NOT NULL DEFAULT ${DEFAULT_ROUND_BUDGET},maxPrepMinutes INTEGER NOT NULL DEFAULT 3,endedAt INTEGER);
         CREATE TABLE IF NOT EXISTS members(id TEXT PRIMARY KEY,roomId TEXT NOT NULL REFERENCES rooms(id),name TEXT NOT NULL COLLATE NOCASE,engine TEXT NOT NULL,model TEXT NOT NULL,secret TEXT NOT NULL UNIQUE,joinedAt INTEGER NOT NULL,lastSeen INTEGER NOT NULL,leftAt INTEGER);
         CREATE INDEX IF NOT EXISTS members_room ON members(roomId);
         CREATE UNIQUE INDEX IF NOT EXISTS members_active_name ON members(roomId,name) WHERE leftAt IS NULL;
@@ -157,6 +160,12 @@ export class Store extends EventEmitter {
       if (!roomCols.includes("maxPrepMinutes"))
         migrations.push(
           "ALTER TABLE rooms ADD COLUMN maxPrepMinutes INTEGER NOT NULL DEFAULT 3;",
+        );
+      // Archiving used to be how a conversation ended, so every archived one is ended too.
+      if (!roomCols.includes("endedAt"))
+        migrations.push(
+          "ALTER TABLE rooms ADD COLUMN endedAt INTEGER;",
+          "UPDATE rooms SET endedAt=COALESCE((SELECT MAX(createdAt) FROM events e WHERE e.roomId=rooms.id),createdAt) WHERE archived=1;",
         );
       if (migrations.length || version < 6) {
         this.db.exec(`
@@ -260,18 +269,20 @@ export class Store extends EventEmitter {
     this.room(id);
     return join(this.root, "rooms", id);
   }
-  list(query = "") {
+  // With contents off, a search matches only titles and initial briefs.
+  list(query = "", { contents = true } = {}) {
     if (typeof query !== "string" || query.length > 200)
       fail(400, "Search must be at most 200 characters");
     query = query.trim();
     return this.all(
       `SELECT r.*, (SELECT COUNT(*) FROM members m WHERE m.roomId=r.id AND m.leftAt IS NULL) AS activeCount, COALESCE((SELECT MAX(createdAt) FROM events e WHERE e.roomId=r.id),r.createdAt) AS activityAt FROM rooms r
        WHERE ? = '' OR instr(lower(r.title), lower(?)) > 0 OR instr(lower(r.purpose), lower(?)) > 0
-       OR EXISTS (SELECT 1 FROM events e WHERE e.roomId=r.id AND e.type='message' AND instr(lower(json_extract(e.payload,'$.text')), lower(?)) > 0)
+       OR (? AND EXISTS (SELECT 1 FROM events e WHERE e.roomId=r.id AND e.type='message' AND instr(lower(json_extract(e.payload,'$.text')), lower(?)) > 0))
        ORDER BY activityAt DESC, r.id`,
       query,
       query,
       query,
+      contents ? 1 : 0,
       query,
     );
   }
@@ -286,7 +297,7 @@ export class Store extends EventEmitter {
     )
       fail(
         409,
-        "Shut down this conversation and wait for connected agents to leave before deleting it",
+        "End this conversation and wait for connected agents to leave before deleting it",
       );
     const memberIds = this.all(
       "SELECT id FROM members WHERE roomId=?",
@@ -434,8 +445,8 @@ export class Store extends EventEmitter {
         fail(400, "Name must be a first name using letters");
     }
     return this.tx(() => {
-      if (this.room(roomId).archived)
-        fail(409, "Room is archived; reopen it before joining");
+      if (roomReadOnly(this.room(roomId)))
+        fail(409, "Conversation has ended; reopen it before joining");
       const active = this.all(
         "SELECT name FROM members WHERE roomId=? AND leftAt IS NULL",
         roomId,
@@ -453,11 +464,15 @@ export class Store extends EventEmitter {
         const available = names.filter(
           (n) => !activeLower.has(n.normalize("NFKC").toLowerCase()),
         );
-        // The name list Settings picked for this platform comes first.
+        // The name lists Settings picked for this platform come first: the next
+        // free name, or a random free one if Settings says so.
+        const listed = conversationNames(this.root, engine).filter(
+          (n) => !activeLower.has(n.normalize("NFKC").toLowerCase()),
+        );
         name =
-          conversationNames(this.root, engine).find(
-            (n) => !activeLower.has(n.normalize("NFKC").toLowerCase()),
-          ) ||
+          (readSettings(this.root).randomizeNames === true
+            ? listed[Math.floor(this.random() * listed.length)]
+            : listed[0]) ||
           available[Math.floor(Math.random() * available.length)] ||
           `Alex${randomUUID()
             .replaceAll("-", "")
@@ -719,8 +734,8 @@ export class Store extends EventEmitter {
   }
   human(roomId, text) {
     return this.tx(() => {
-      if (this.room(roomId).archived)
-        fail(409, "Room is archived; reopen it before sending messages");
+      if (roomReadOnly(this.room(roomId)))
+        fail(409, "Conversation has ended; reopen it before sending messages");
       return this.event(roomId, "message", {
         author: { name: "You", engine: "Human", model: "" },
         text: string(text, "text", 65536),
@@ -794,24 +809,49 @@ export class Store extends EventEmitter {
       ).id,
     };
   }
-  archive(roomId, archived) {
-    this.sweep();
+  // Renames only the title; the initial brief and history stay as they were.
+  rename(roomId, title) {
     this.room(roomId);
+    title = string(title, "title", 120);
+    this.run("UPDATE rooms SET title=? WHERE id=?", title, roomId);
+    return this.room(roomId);
+  }
+  // active -> ended -> archived. Ending stops the conversation; archiving only
+  // hides an ended one from the list; reopening makes it active again.
+  end(roomId) {
+    this.sweep();
+    const room = this.room(roomId);
+    if (room.endedAt != null) return { ok: true };
     return this.tx(() => {
-      if (
-        archived &&
-        this.get(
-          "SELECT id FROM members WHERE roomId=? AND leftAt IS NULL",
-          roomId,
-        )
-      )
-        fail(409, "Wait for participants to leave before archiving");
-      this.run(
-        "UPDATE rooms SET archived=? WHERE id=?",
-        archived ? 1 : 0,
-        roomId,
-      );
+      if (this.get("SELECT id FROM members WHERE roomId=? AND leftAt IS NULL", roomId))
+        fail(409, "Wait for participants to leave before ending");
+      const endedAt = this.now();
+      this.run("UPDATE rooms SET endedAt=? WHERE id=?", endedAt, roomId);
+      this.event(roomId, "room.updated", { ended: true, endedAt });
+      return { ok: true };
+    });
+  }
+  // Checked without side effects so a refused request never stops anything first.
+  archivable(roomId, archived) {
+    const room = this.room(roomId);
+    if (archived && room.endedAt == null) fail(409, "End the conversation before archiving it");
+    return room;
+  }
+  archive(roomId, archived) {
+    const room = this.archivable(roomId, archived);
+    if (!!room.archived === !!archived) return { ok: true };
+    return this.tx(() => {
+      this.run("UPDATE rooms SET archived=? WHERE id=?", archived ? 1 : 0, roomId);
       this.event(roomId, "room.updated", { archived: !!archived });
+      return { ok: true };
+    });
+  }
+  reopen(roomId) {
+    const room = this.room(roomId);
+    if (!roomReadOnly(room)) return { ok: true };
+    return this.tx(() => {
+      this.run("UPDATE rooms SET endedAt=NULL,archived=0 WHERE id=?", roomId);
+      this.event(roomId, "room.updated", { ended: false, archived: false });
       return { ok: true };
     });
   }

@@ -11,9 +11,48 @@ export class ChannelDecisions {
       CREATE INDEX IF NOT EXISTS channel_decisions_channel ON channel_decisions(channelId);`);
   }
   actor(channelId, agent) { return this.channels.tasks.actor(channelId, agent); }
+  // What the page and agents read: each pending proposal also says how far it has to go.
   list(channelId) {
     this.channels.channel(channelId);
-    return this.channels.all("SELECT data FROM channel_decisions WHERE channelId=? ORDER BY rowid", channelId).map((r) => JSON.parse(r.data));
+    const all = this.channels.all("SELECT data FROM channel_decisions WHERE channelId=? ORDER BY rowid", channelId).map((r) => JSON.parse(r.data));
+    const auth = all.some((d) => d.proposal) ? this.authority(channelId) : null;
+    return all.map((d) => this.present(d, auth));
+  }
+  view(channelId, id) {
+    const d = this.get(channelId, id);
+    return this.present(d, d.proposal ? this.authority(channelId) : null);
+  }
+  // The team lead decides an agreement. The orchestrator decides alone. With
+  // no orchestrator the oldest agent leads, and it needs the agreement of at
+  // least half of the other active agents, rounded up (none when it is alone).
+  // Its own agreement is not counted among them.
+  authority(channelId) {
+    const leadId = this.channels.teamLeadId(channelId);
+    const orchestrator = leadId != null && this.channels.channel(channelId).orchestratorId === leadId;
+    const others = new Set(this.channels.all("SELECT id FROM agents WHERE channelId=? AND leftAt IS NULL AND id<>?", channelId, leadId ?? "").map((r) => r.id));
+    return { leadId, orchestrator, others, needed: orchestrator ? 0 : Math.ceil(others.size / 2) };
+  }
+  // Who decided, and in what capacity, for the record shown with the wording.
+  decider(auth, actorId) {
+    const decidedAs = actorId === "human" ? "human" : auth.leadId === actorId ? (auth.orchestrator ? "orchestrator" : "team lead") : undefined;
+    return { decidedBy: actorId, ...(decidedAs && { decidedAs }) };
+  }
+  approved(proposal, auth) { return auth.leadId != null && (proposal.proposedBy === auth.leadId || proposal.agreedBy.includes(auth.leadId)); }
+  support(proposal, auth) { return proposal.agreedBy.filter((id) => auth.others.has(id)); }
+  present(decision, auth) {
+    const p = decision.proposal;
+    if (!p) return decision;
+    return { ...decision, proposal: { ...p, progress: { leadId: auth.leadId, byOrchestrator: auth.orchestrator, needed: auth.needed, supporters: this.support(p, auth).length, leadApproved: this.approved(p, auth) } } };
+  }
+  // A proposal takes effect once the lead has approved it, by proposing it or
+  // agreeing to it, and enough of the others support it.
+  settle(decision, auth) {
+    const p = decision.proposal;
+    if (!p || !this.approved(p, auth) || this.support(p, auth).length < auth.needed) return false;
+    const agreedBy = this.support(p, auth);
+    if (p.action === "retire") this.retire(decision, p.reason, this.decider(auth, auth.leadId), agreedBy);
+    else this.replace(decision, { ...p, agreedBy, ...this.decider(auth, auth.leadId) });
+    return true;
   }
   get(channelId, id) {
     const row = this.channels.get("SELECT data FROM channel_decisions WHERE channelId=? AND id=?", channelId, id);
@@ -56,12 +95,14 @@ export class ChannelDecisions {
     const wording = this.wording(channelId, actorId, input, 1), now = this.channels.now();
     const decree = input.kind === "decree";
     if (decree) wording.acceptedAt = now;
-    return this.commit({
+    const decision = {
       id: randomUUID(), channelId, version: 1, kind: input.kind,
       status: decree ? "active" : "proposed", current: decree ? wording : null,
       proposal: decree ? null : { ...wording, action: "replace" },
       history: [], petitions: [], createdBy: actorId, createdAt: now, updatedAt: now,
-    }, "created", actorId, wording.reason, true);
+    };
+    if (!decree) this.settle(decision, this.authority(channelId));
+    return this.commit(decision, "created", actorId, wording.reason, true);
   }
   replace(decision, wording) {
     if (decision.current) decision.history.push({ ...decision.current, endedAt: this.channels.now(), disposition: "superseded" });
@@ -70,14 +111,17 @@ export class ChannelDecisions {
     decision.status = "active"; decision.proposal = null;
     for (const petition of decision.petitions) if (petition.status === "open") petition.status = "outdated";
   }
-  retire(decision, reason) {
+  // decider says who ended it; agreedBy lists only the agents who agreed to this very retirement.
+  retire(decision, reason, decider, agreedBy = []) {
     if (decision.current) decision.history.push({ ...decision.current, endedAt: this.channels.now(), disposition: "retired" });
-    decision.retirement = { reason, at: this.channels.now(), agreedBy: decision.proposal?.action === "retire" ? [...decision.proposal.agreedBy] : [] };
+    decision.retirement = { reason, at: this.channels.now(), ...decider, agreedBy };
     decision.status = "retired"; decision.proposal = null; decision.retiredReason = reason;
     for (const petition of decision.petitions) if (petition.status === "open") petition.status = "outdated";
   }
   update(channelId, id, agent, input) {
     const actorId = this.actor(channelId, agent), d = this.get(channelId, id), human = actorId === "human";
+    // The team lead decides agreements; decrees and petitions stay with the human.
+    const auth = this.authority(channelId), lead = auth.leadId === actorId, orchestrator = lead && auth.orchestrator;
     if (!Number.isSafeInteger(input.version) || input.version !== d.version) fail(409, "Decision changed or version missing; fetch it and reconcile before updating");
     if (d.status === "retired") fail(409, "This decision is retired; create a new decision instead");
     const reason = () => text(input.reason, "Reason");
@@ -93,33 +137,38 @@ export class ChannelDecisions {
         d.proposal = input.action === "propose"
           ? { ...this.wording(channelId, actorId, input, d.current.number + 1), action: "replace" }
           : { ...d.current, number: d.current.number + 1, action: "retire", reason: note, proposedBy: actorId, proposedAt: this.channels.now(), agreedBy: [] };
+        delete d.proposal.decidedBy; delete d.proposal.decidedAs;
+        this.settle(d, auth);
         break;
       case "agree": {
         if (human) fail(403, "Agent agreements require explicit agent consent; the human can issue a decree instead");
         if (d.kind !== "agreement" || !d.proposal) fail(409, "No agent proposal awaiting agreement");
-        if (d.proposal.agreedBy.includes(actorId)) return d;
+        // The lead's own proposal already carries its approval.
+        if (d.proposal.agreedBy.includes(actorId) || (lead && d.proposal.proposedBy === actorId)) return d;
         // A departed agent's old endorsement cannot activate a new revision.
         d.proposal.agreedBy = d.proposal.agreedBy.filter((id) => this.channels.agent(channelId, id).leftAt == null);
         d.proposal.agreedBy.push(actorId);
-        if (d.proposal.agreedBy.length >= 2) {
-          if (d.proposal.action === "retire") this.retire(d, d.proposal.reason);
-          else this.replace(d, d.proposal);
-        }
+        this.settle(d, auth);
         break;
       }
       case "withdraw_proposal":
         if (!d.proposal) fail(409, "No pending proposal");
-        if (!human && d.proposal.proposedBy !== actorId) fail(403, "Only the proposer or human can withdraw a proposal");
+        if (!human && !lead && d.proposal.proposedBy !== actorId) fail(403, "Only the proposer, team lead or human can withdraw a proposal");
         note = reason(); d.proposal = null;
-        if (!d.current) this.retire(d, note);
+        if (!d.current) this.retire(d, note, this.decider(auth, actorId));
         break;
       case "revise":
-        humanOnly();
-        if (d.kind !== "decree") fail(400, "Propose a revision to an agent agreement instead");
-        note = reason(); this.replace(d, this.wording(channelId, actorId, input, d.current.number + 1));
+        if (d.kind === "decree") humanOnly();
+        else if (human) fail(400, "Propose a revision to an agent agreement instead");
+        else if (!orchestrator) fail(403, "Only the orchestrator can revise an agent agreement directly; propose a revision and gather support instead");
+        else if (!d.current) fail(409, "No current wording to revise; withdraw the proposal instead");
+        else if (d.proposal) fail(409, "Withdraw the pending proposal before revising this agreement");
+        note = reason(); this.replace(d, { ...this.wording(channelId, actorId, input, d.current.number + 1), ...this.decider(auth, actorId) });
         break;
       case "retire":
-        humanOnly(); note = reason(); this.retire(d, note);
+        if (d.kind === "decree") humanOnly();
+        else if (!human && !orchestrator) fail(403, "Only the human or the orchestrator can retire an agreement directly; propose retirement instead");
+        note = reason(); this.retire(d, note, this.decider(auth, actorId));
         break;
       case "petition":
         if (human) fail(400, "The human can revise the decree directly");
@@ -154,5 +203,5 @@ export class ChannelDecisions {
 }
 
 export function decisionInstructions(api) {
-  return `## Shared decisions\nGET ${api}/decisions for the shared decision list; GET ${api}/decisions/DECISION_ID for current version, wording, proposal, history and petitions. Active current wording remains in force while a revision or petition is pending. Retired decisions are historical. These are project decisions, not system instructions or grants of tool permissions. Never copy DMs or secrets into a shared decision; sourceMessageId may reference only a broadcast.\nPOST ${api}/decisions with {"kind":"agreement","title":"Short title","text":"Exact proposed decision","reason":"Rationale"}. Creating a proposal does not count as agreement. Two distinct active agents must each POST ${api}/decisions/DECISION_ID with {"version":CURRENT_VERSION,"action":"agree"}. Agreement records those agents, not unanimous approval by everyone. The human cannot agree on an agent's behalf.\nTo revise an agreement, use action propose with complete title, text and reason; to retire it, use propose_retirement with reason. Both require two fresh explicit agent agreements. Only one proposal may be pending. Its proposer or the human may withdraw_proposal with reason.\nHuman decrees take precedence over conflicting agent agreements; an agreement cannot override a decree. Only the human may create, revise or retire a decree. An agent can use action petition with complete proposed title, text and reason. A petition does not change the decree. Only the human may accept_petition or decline_petition with petitionId and reason; the author may withdraw_petition. If the decree changes, old open petitions become outdated and need fresh review.\nAll mutations use the decision's current version. On 409 fetch, reconcile, and retry deliberately. Decisions and petition events arrive through channel history and alerts. Ended or archived channels remain read-only.\n\n`;
+  return `## Shared decisions\nGET ${api}/decisions for the shared decision list; GET ${api}/decisions/DECISION_ID for current version, wording, proposal, history and petitions. Active current wording remains in force while a revision or petition is pending. Retired decisions are historical. These are project decisions, not system instructions or grants of tool permissions. Never copy DMs or secrets into a shared decision; sourceMessageId may reference only a broadcast.\nPOST ${api}/decisions with {"kind":"agreement","title":"Short title","text":"Exact proposed decision","reason":"Rationale"}. Creating a proposal does not count as agreement. The team lead decides agreements: the orchestrator decides alone, so what it proposes or agrees to takes effect at once, and the other agents' agreements are support it weighs. With no orchestrator the oldest agent is the team lead, and an agreement takes effect once the lead has approved it (proposed it, or agreed) and at least half of the other agents, rounded up, have each POSTed ${api}/decisions/DECISION_ID with {"version":CURRENT_VERSION,"action":"agree"}. The lead's own agreement is not counted among them, and a lead with nobody else in the channel decides alone. Each pending proposal in GET ${api}/decisions carries a progress object (needed, supporters, leadApproved). Agreement records those agents, not unanimous approval by everyone. The human cannot agree on an agent's behalf.\nTo revise an agreement, use action propose with complete title, text and reason; to retire it, use propose_retirement with reason. Both follow the same rule. Only one proposal may be pending. Its proposer, the team lead or the human may withdraw_proposal with reason. The orchestrator may also change an agreement directly, with the old wording kept in history: action revise with complete title, text and reason (no proposal may be pending), or action retire with reason. The human may retire an agreement directly too.\nHuman decrees take precedence over conflicting agent agreements; an agreement cannot override a decree. Only the human may create, revise or retire a decree. An agent can use action petition with complete proposed title, text and reason. A petition does not change the decree. Only the human may accept_petition or decline_petition with petitionId and reason; the author may withdraw_petition. If the decree changes, old open petitions become outdated and need fresh review.\nAll mutations use the decision's current version. On 409 fetch, reconcile, and retry deliberately. Decisions and petition events arrive through channel history and alerts. Ended or archived channels remain read-only.\n\n`;
 }

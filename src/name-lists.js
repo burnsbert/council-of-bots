@@ -6,10 +6,13 @@ import { nameListThemes, platformLabels } from "./name-list-themes.js";
 import { orchestratorName, readSettings, saveSettings } from "./settings.js";
 
 // Name Lists: the library of twelve-name lists agents are named from. Each
-// platform uses one list: its own default list unless Settings picks another.
-// Work-channel slots A-L take the list's names in order. A conversation agent
-// with no persona and no chosen name takes the first free name from the list
-// Settings picked for its platform, and keeps the usual random names otherwise.
+// platform uses one primary list: its own default list unless Settings picks
+// another. A platform can add a secondary list, which makes its names the
+// primary list's twelve followed by the secondary list's twelve.
+// Work-channel slots A-L take the primary names in order, and M-X the secondary
+// ones. A conversation agent with no persona and no chosen name takes the first
+// free name from the lists Settings picked for its platform (or a random one,
+// if Settings says so), and keeps the usual random names otherwise.
 //
 // Built-in lists (each platform's default and the shipped themes) come from
 // the code. name-lists.json records only edits, deleted themes and lists the
@@ -85,10 +88,12 @@ export function listNameLists(root) {
 }
 
 // The lists Settings picked, leaving out any that no longer exist.
-function pickedLists(root, lists) {
+function pick(saved, lists) {
   const ids = new Set(lists.map((list) => list.id));
-  return Object.fromEntries(Object.entries(readSettings(root).nameLists || {}).filter(([, id]) => ids.has(id)));
+  return Object.fromEntries(Object.entries(saved || {}).filter(([, id]) => ids.has(id)));
 }
+const pickedLists = (root, lists) => pick(readSettings(root).nameLists, lists);
+const pickedSecondary = (root, lists) => pick(readSettings(root).secondaryNameLists, lists);
 
 // The list each platform uses, by ID.
 export function assignedLists(root, lists = listNameLists(root)) {
@@ -96,22 +101,37 @@ export function assignedLists(root, lists = listNameLists(root)) {
   return Object.fromEntries(Object.keys(channelNames).map((platform) => [platform, picked[platform] || defaultListId(platform)]));
 }
 
-// Each platform's twelve names, for work-channel slots A-L.
+// The secondary list each platform adds, by ID; blank for none.
+export function assignedSecondaryLists(root, lists = listNameLists(root)) {
+  const picked = pickedSecondary(root, lists);
+  return Object.fromEntries(Object.keys(channelNames).map((platform) => [platform, picked[platform] || ""]));
+}
+
+// A platform's names: its primary list, then its secondary list if it has one.
+function pool(byId, platform, primaryId, secondaryId) {
+  const names = (id) => byId.get(id)?.names || [];
+  const primary = byId.has(primaryId) ? names(primaryId) : channelNames[platform];
+  return [...primary, ...(secondaryId && secondaryId !== primaryId ? names(secondaryId) : [])];
+}
+
+// Each platform's names, for work-channel slots A-L (twenty-four with a secondary list).
 export function resolveNameLists(root) {
   const lists = listNameLists(root);
   const byId = new Map(lists.map((list) => [list.id, list]));
+  const secondary = pickedSecondary(root, lists);
   return Object.fromEntries(Object.entries(assignedLists(root, lists)).map(([platform, id]) =>
-    [platform, [...(byId.get(id)?.names || channelNames[platform])]],
+    [platform, [...pool(byId, platform, id, secondary[platform])]],
   ));
 }
 
-// Names for a conversation agent without a persona: the list Settings picked
+// Names for a conversation agent without a persona: the lists Settings picked
 // for its platform, or none so the usual random names apply.
 export function conversationNames(root, engine) {
   try {
-    const lists = listNameLists(root);
-    const id = pickedLists(root, lists)[channelNamePlatform(engine)];
-    return id ? lists.find((list) => list.id === id).names : [];
+    const lists = listNameLists(root), platform = channelNamePlatform(engine);
+    const primary = pickedLists(root, lists)[platform], secondary = pickedSecondary(root, lists)[platform];
+    if (!primary && !secondary) return [];
+    return pool(new Map(lists.map((list) => [list.id, list])), platform, primary || defaultListId(platform), secondary);
   } catch {
     return [];
   }
@@ -143,18 +163,24 @@ function validateList(input, lists, id) {
 // Several platforms can use the same list: work-channel slots are
 // channel-wide, so each agent takes a different name from it. Different lists
 // in use can't share a name, or two agents could need the same one. None of
-// them can use the orchestrator's name either.
-function checkAssignments(picked, lists, orchestrator) {
+// them can use the orchestrator's name either. Primary and secondary lists
+// count alike, and a platform's two lists must differ.
+function checkAssignments(picked, secondary, lists, orchestrator) {
   const byId = new Map(lists.map((list) => [list.id, list]));
   const names = new Map();
   for (const platform of Object.keys(channelNames)) {
-    const list = byId.get(picked[platform] || defaultListId(platform));
-    if (!list) continue;
-    for (const name of list.names) {
-      const other = names.get(key(name));
-      if (other && other.list !== list)
-        throw listError(409, `${name} is in both ${other.list.title} (${platformLabels[other.platform]}) and ${list.title} (${platformLabels[platform]}). Different lists in use can't share a name.`);
-      if (!other) names.set(key(name), { list, platform });
+    const primaryId = picked[platform] || defaultListId(platform);
+    if (secondary[platform] && secondary[platform] === primaryId)
+      throw listError(409, `${platformLabels[platform]}: the secondary list must be different from the primary list`);
+    for (const [id, label] of [[primaryId, platformLabels[platform]], [secondary[platform], `${platformLabels[platform]} secondary`]]) {
+      const list = byId.get(id);
+      if (!list) continue;
+      for (const name of list.names) {
+        const other = names.get(key(name));
+        if (other && other.list !== list)
+          throw listError(409, `${name} is in both ${other.list.title} (${other.label}) and ${list.title} (${label}). Different lists in use can't share a name.`);
+        if (!other) names.set(key(name), { list, platform, label });
+      }
     }
   }
   const taken = orchestrator && names.get(key(orchestrator));
@@ -165,23 +191,42 @@ function checkAssignments(picked, lists, orchestrator) {
 // Checks a new orchestrator name against the lists platforms use.
 export function checkOrchestratorName(root, name) {
   const lists = listNameLists(root);
-  checkAssignments(pickedLists(root, lists), lists, name);
+  checkAssignments(pickedLists(root, lists), pickedSecondary(root, lists), lists, name);
 }
 
-// Validates the lists picked in Settings and returns them as { platform: id },
-// leaving out platforms that use their own default list.
-export function normalizeAssignments(input, lists, orchestrator) {
+// Reads the lists picked in a request as { platform: id }, leaving out
+// platforms that use their default list (primary) or add no list (secondary).
+function parsePicks(input, lists, { secondary = false } = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw listError(400, "Name lists must map platforms to list IDs");
   const ids = new Set(lists.map((list) => list.id)), picked = {};
   for (const [platform, id] of Object.entries(input)) {
     if (!Object.hasOwn(channelNames, platform)) throw listError(400, `Unknown platform: ${platform}`);
-    if (id === "" || id === null || id === defaultListId(platform)) continue;
+    if (id === "" || id === null || (!secondary && id === defaultListId(platform))) continue;
     if (typeof id !== "string" || !ids.has(id)) throw listError(400, `${platformLabels[platform]}: unknown name list`);
     picked[platform] = id;
   }
-  checkAssignments(picked, lists, orchestrator);
   return picked;
+}
+
+// Validates the lists picked in Settings and returns them as { platform: id },
+// leaving out platforms that use their own default list.
+export function normalizeAssignments(input, lists, orchestrator) {
+  const picked = parsePicks(input, lists);
+  checkAssignments(picked, {}, lists, orchestrator);
+  return picked;
+}
+
+// Validates the primary and secondary lists in a settings request, each checked
+// against the other's saved picks when only one is sent, and returns the
+// settings to save.
+export function normalizePicks(root, body, orchestrator) {
+  const lists = listNameLists(root);
+  const hasPrimary = Object.hasOwn(body, "nameLists"), hasSecondary = Object.hasOwn(body, "secondaryNameLists");
+  const primary = hasPrimary ? parsePicks(body.nameLists, lists) : pickedLists(root, lists);
+  const secondary = hasSecondary ? parsePicks(body.secondaryNameLists, lists, { secondary: true }) : pickedSecondary(root, lists);
+  checkAssignments(primary, secondary, lists, orchestrator);
+  return { ...(hasPrimary && { nameLists: primary }), ...(hasSecondary && { secondaryNameLists: secondary }) };
 }
 
 export function createNameList(root, input) {
@@ -202,7 +247,7 @@ export function updateNameList(root, id, input) {
   const library = readLibrary(root), lists = listNameLists(root);
   const current = existing(lists, id), next = validateList(input, lists, id);
   const after = lists.map((list) => (list.id === id ? { ...list, ...next } : list));
-  checkAssignments(pickedLists(root, after), after, orchestratorName(root));
+  checkAssignments(pickedLists(root, after), pickedSecondary(root, after), after, orchestratorName(root));
   if (!current.builtIn) library.custom = library.custom.map((list) => (list.id === id ? { id, ...next } : list));
   else {
     const original = builtIn.get(id);
@@ -221,29 +266,36 @@ export function resetNameList(root, id) {
   if (!current.builtIn) throw listError(409, "Only built-in lists can be reset");
   const original = builtIn.get(id);
   const after = lists.map((list) => (list.id === id ? { ...list, title: original.title, names: [...original.names] } : list));
-  checkAssignments(pickedLists(root, after), after, orchestratorName(root));
+  checkAssignments(pickedLists(root, after), pickedSecondary(root, after), after, orchestratorName(root));
   delete library.edited[id];
   writeLibrary(root, library);
   return listNameLists(root).find((list) => list.id === id);
 }
 
-// Deletes a theme. Platforms that used it go back to their default list.
+// Deletes a theme. Platforms that used it go back to their default list, and
+// lose a secondary list that was it.
 export function deleteNameList(root, id) {
   const library = readLibrary(root), lists = listNameLists(root);
   const current = existing(lists, id);
   if (current.kind === "default")
     throw listError(409, "A platform's default list can be edited or reset, but not deleted");
   const after = lists.filter((list) => list.id !== id);
-  const picked = pickedLists(root, lists);
-  const freed = Object.keys(picked).filter((platform) => picked[platform] === id);
-  for (const platform of freed) delete picked[platform];
-  checkAssignments(picked, after, orchestratorName(root));
+  const picked = pickedLists(root, lists), secondary = pickedSecondary(root, lists);
+  const freedPrimary = Object.keys(picked).filter((platform) => picked[platform] === id);
+  const freedSecondary = Object.keys(secondary).filter((platform) => secondary[platform] === id);
+  for (const platform of freedPrimary) delete picked[platform];
+  for (const platform of freedSecondary) delete secondary[platform];
+  checkAssignments(picked, secondary, after, orchestratorName(root));
   if (current.builtIn) {
     library.deleted.push(id);
     delete library.edited[id];
   } else library.custom = library.custom.filter((list) => list.id !== id);
   writeLibrary(root, library);
-  if (freed.length) saveSettings(root, { nameLists: picked });
+  const freed = [...new Set([...freedPrimary, ...freedSecondary])];
+  if (freed.length) saveSettings(root, {
+    ...(freedPrimary.length && { nameLists: picked }),
+    ...(freedSecondary.length && { secondaryNameLists: secondary }),
+  });
   return { freed };
 }
 

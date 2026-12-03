@@ -167,6 +167,9 @@ export class Store extends EventEmitter {
           "ALTER TABLE rooms ADD COLUMN endedAt INTEGER;",
           "UPDATE rooms SET endedAt=COALESCE((SELECT MAX(createdAt) FROM events e WHERE e.roomId=rooms.id),createdAt) WHERE archived=1;",
         );
+      // A conversation's project folder came later; older ones have none.
+      if (!roomCols.includes("projectPath"))
+        migrations.push("ALTER TABLE rooms ADD COLUMN projectPath TEXT NOT NULL DEFAULT '';");
       if (migrations.length || version < 6) {
         this.db.exec(`
           BEGIN IMMEDIATE;
@@ -376,6 +379,9 @@ export class Store extends EventEmitter {
       (typeof input.purpose === "string" && !input.purpose.trim())
         ? "Share ideas, ask for help, and collaborate."
         : string(input.purpose, "purpose", 2000);
+    // Optional: the project its agents are told about. They may read it, not change it.
+    const projectPath = input.projectPath == null || (typeof input.projectPath === "string" && !input.projectPath.trim()) ? "" : string(input.projectPath, "projectPath", 2000);
+    if (projectPath && !isAbsolute(projectPath)) fail(400, "Project directory must be an absolute path");
     const roundBudget =
       input.roundBudget === undefined
         ? DEFAULT_ROUND_BUDGET
@@ -391,15 +397,17 @@ export class Store extends EventEmitter {
       );
     return this.tx(() => {
       this.run(
-        "INSERT INTO rooms(id,title,purpose,createdAt,archived,roundBudget,maxPrepMinutes) VALUES(?,?,?,?,0,?,?)",
+        "INSERT INTO rooms(id,title,purpose,createdAt,archived,roundBudget,maxPrepMinutes,projectPath) VALUES(?,?,?,?,0,?,?,?)",
         id,
         title,
         purpose,
         this.now(),
         roundBudget,
         maxPrepMinutes,
+        projectPath,
       );
       mkdirSync(join(this.roomDir(id), "artifacts"), { recursive: true });
+      mkdirSync(join(this.roomDir(id), "files"), { recursive: true, mode: 0o700 });
       this.event(id, "room.created", { title, purpose, roundBudget });
       for (const file of files) this.addAttachment(id, file);
       return this.snapshot(id);

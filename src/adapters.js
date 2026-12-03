@@ -51,7 +51,7 @@ function isScopedCouncilTool(toolCall) {
     candidates.push(toolCall.title);
   return candidates.some((s) => BOUND_COUNCIL_TOOL_RE.test(s.trim()));
 }
-// access is an orchestrator's file access, when it has any.
+// access is the file access of an agent Council launched, when it has any.
 export function acpPermissionOutcome(params, access) {
   const options = Array.isArray(params?.options) ? params.options : [];
   if (isScopedCouncilTool(params?.toolCall) || acpAccessAllowed(params?.toolCall, access)) {
@@ -114,8 +114,7 @@ export class AgentSession {
         systemPrompt = c.baseInstructions || "";
         this.deferredInstructions = c.personaInstructions || c.instructions;
       }
-      // An orchestrator also gets file tools limited to its project folder
-      // (read) and scratch folder (read and write); see session-access.js.
+      // An agent Council launches gets file tools limited by its access; see session-access.js.
       const files = claudeAccess(c.access);
       const allowedTools = [...(bridge ? ["mcp__council_session__*"] : []), ...(files?.rules || [])];
       args = [
@@ -137,6 +136,7 @@ export class AgentSession {
         "dontAsk",
         ...(files ? ["--tools", files.tools.join(",")] : []),
         ...(allowedTools.length ? ["--allowedTools", ...allowedTools] : []),
+        ...(files?.deny.length ? ["--disallowedTools", ...files.deny] : []),
         ...(systemPrompt ? ["--append-system-prompt", systemPrompt] : []),
       ];
     } else if (c.engine === "cursor") {
@@ -268,26 +268,30 @@ export class AgentSession {
     });
     if (c.engine === "codex") {
       await initializeCodex(this.p);
-      // An orchestrator works from its scratch folder, which the sandbox lets it
-      // write along with temp space; everything else stays read-only.
-      const scratch = c.access?.writeDirs?.[0];
-      const r = await this.p.request("thread/start", {
-        model: c.model,
-        cwd: scratch || c.workspace,
-        approvalPolicy: "never",
-        sandbox: scratch ? "workspace-write" : "read-only",
-        developerInstructions: c.instructions,
+      // An agent works from its own folder, which the sandbox lets it write along
+      // with temp space, plus the project for project-write, or everything for
+      // all-write. Codex's sandbox does not limit reading.
+      const access = c.access;
+      const roots = access?.mode === "project-write" ? access.readDirs : [];
+      const config = {
         ...(bridge
           ? {
-              config: {
-                "mcp_servers.council_session": {
-                  ...bridge,
-                  enabled: true,
-                  default_tools_approval_mode: "approve",
-                },
+              "mcp_servers.council_session": {
+                ...bridge,
+                enabled: true,
+                default_tools_approval_mode: "approve",
               },
             }
           : {}),
+        ...(roots.length ? { "sandbox_workspace_write.writable_roots": roots } : {}),
+      };
+      const r = await this.p.request("thread/start", {
+        model: c.model,
+        cwd: access?.folder || c.workspace,
+        approvalPolicy: "never",
+        sandbox: !access ? "read-only" : access.writeAll ? "danger-full-access" : "workspace-write",
+        developerInstructions: c.instructions,
+        ...(Object.keys(config).length ? { config } : {}),
       });
       this.sessionId = r.thread.id;
     } else if (acp) {

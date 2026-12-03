@@ -9,8 +9,8 @@ import { orchestratorName, readSettings, saveSettings } from "./settings.js";
 // platform uses one primary list: its own default list unless Settings picks
 // another. A platform can add a secondary list, which makes its names the
 // primary list's twelve followed by the secondary list's twelve.
-// Work-channel slots A-L take the primary names in order, and M-X the secondary
-// ones. A conversation agent with no persona and no chosen name takes the first
+// Work-channel slots A-L take the primary names in order; the secondary names
+// are more to choose from, and take the first free slot. A conversation agent with no persona and no chosen name takes the first
 // free name from the lists Settings picked for its platform (or a random one,
 // if Settings says so), and keeps the usual random names otherwise.
 //
@@ -114,7 +114,7 @@ function pool(byId, platform, primaryId, secondaryId) {
   return [...primary, ...(secondaryId && secondaryId !== primaryId ? names(secondaryId) : [])];
 }
 
-// Each platform's names, for work-channel slots A-L (twenty-four with a secondary list).
+// Each platform's names, for work-channel slots A-L (twenty-four to choose from with a secondary list; the slots are still twelve).
 export function resolveNameLists(root) {
   const lists = listNameLists(root);
   const byId = new Map(lists.map((list) => [list.id, list]));

@@ -49,8 +49,7 @@ test("every invitation platform has twelve distinct A-L names without default pe
   assert.equal(channelSlotName("GitHub Copilot CLI", 2), "Colin");
   assert.equal(channelSlotName("Claude Code", 2), "Chloe");
   assert.equal(channelSlotName("codex", 11), "Lydia");
-  assert.equal(channelSlotName("codex", 12), undefined, "a default list has no name past the twelfth slot");
-  assert.throws(() => channelSlotName("codex", 24));
+  assert.throws(() => channelSlotName("codex", 12), /Invalid work-channel slot/, "there is no thirteenth slot");
   assert.throws(() => channelSlotName("codex", -1));
 });
 

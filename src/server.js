@@ -10,7 +10,8 @@ import { TeamPlanner } from "./team-planner.js";
 import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { channelHttp } from "./channel-http.js";
-import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress } from "./settings.js";
+import { listFolders } from "./folders.js";
+import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress, validateFileAccess, fileAccess } from "./settings.js";
 import {
   assignedLists,
   assignedSecondaryLists,
@@ -82,6 +83,7 @@ export async function startServer({
       "/channel-decisions.js",
       "/read-receipts.js",
       "/archived-filter.js",
+      "/folder-picker.js",
       "/room-lifecycle.js",
       "/channels.css",
       "/assets/brand/council-of-bots-square.png",
@@ -273,6 +275,11 @@ export async function startServer({
         if (!isBrowser && !isControl) fail(401, "Authentication required");
         return json(res, 200, serverStatus());
       }
+      // The folder picker in the new conversation and work channel forms.
+      if (path === "/api/folders" && req.method === "GET") {
+        if (!isBrowser && !isControl) fail(401, "Authentication required");
+        return json(res, 200, listFolders(url.searchParams.get("path") || ""));
+      }
       if (path === "/api/settings" && ["GET", "PUT"].includes(req.method)) {
         if (!isBrowser && !isControl) fail(401, "Authentication required");
         if (req.method === "PUT") {
@@ -297,6 +304,10 @@ export async function startServer({
           const orchestrator = patch.orchestratorName ?? previousOrchestrator;
           if (Object.hasOwn(body, "taskPrefix")) {
             try { patch.taskPrefix = validateTaskPrefix(body.taskPrefix); }
+            catch (error) { fail(400, error.message); }
+          }
+          if (Object.hasOwn(body, "fileAccess")) {
+            try { patch.fileAccess = validateFileAccess(body.fileAccess); }
             catch (error) { fail(400, error.message); }
           }
           if (Object.hasOwn(body, "randomizeNames")) {
@@ -328,6 +339,7 @@ export async function startServer({
           secondaryNameLists: assignedSecondaryLists(root),
           randomizeNames: settings.randomizeNames === true,
           taskPrefix: taskPrefix(root),
+          fileAccess: fileAccess(root),
           lists: listNameLists(root).map(({ id, title, names, kind }) => ({ id, title, names, kind })),
           namePlatforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
         });

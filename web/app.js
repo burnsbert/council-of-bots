@@ -1,4 +1,5 @@
 import { createChannelUI } from "./channels.js";
+import { createFolderPicker } from "./folder-picker.js";
 import { roundProgress } from "./round-progress.js";
 import { createReadReceipts } from "./read-receipts.js";
 import { archivedFilter, loadSearchOptions, saveSearchOption, splitArchived } from "./archived-filter.js";
@@ -334,6 +335,7 @@ async function api(path, body, retry = true, method) {
     path.startsWith("/channels") ||
     path.startsWith("/name-lists") ||
     path === "/server-status" ||
+    path.startsWith("/folders") ||
     path === "/settings";
   const r = await fetch("/api" + path, {
     method: httpMethod,
@@ -2260,6 +2262,7 @@ $("create-form").onsubmit = safely(async (ev) => {
       purpose: $("purpose").value,
       roundBudget,
       maxPrepMinutes: Number($("create-prep").value),
+      projectPath: $("project-path").value.trim(),
       attachments,
     });
     const failures = [];
@@ -3852,8 +3855,11 @@ setInterval(() => {
     refresh(roomId, loadGeneration).catch(() => {});
 }, 10000);
 
+const folderPicker = createFolderPicker({ api });
+folderPicker.attach($("project-path"), $("project-path-browse"));
 const channelUI = createChannelUI({
   api,
+  folderPicker,
   node,
   toast,
   safely,
@@ -4371,6 +4377,19 @@ $("save-name-assign").onclick = async () => {
     $("save-name-assign").disabled = false;
   }
 };
+// What the chosen File access means, under the choice.
+const fileAccessNotes = {
+  "project-read": "Orchestrators can read the project folder and nothing else, and can't change it.",
+  "all-read": "Orchestrators can read every file on this computer, including Council's own folder with every agent's channel login, and can't change project files.",
+  "project-write": "Orchestrators can read and change files in the project folder. Outside it, they can't read anything.",
+  "all-write": "Orchestrators can read and change any file on this computer, including Council's own folder. Choose this only for work and agents you trust.",
+};
+function fileAccessNote() {
+  const mode = $("file-access").value;
+  const codex = mode.startsWith("project") ? " Codex agents can read every file whatever you choose: their sandbox limits only what they change." : "";
+  $("file-access-note").textContent = `${fileAccessNotes[mode]} They can always write the channel's folder, kept for the next orchestrator, for handoff files and plans.${codex} Applies from an orchestrator's next start. Agents invited to a work channel from their own sessions keep their own permissions. Conversation agents don't use this setting: they can read every file except Council's own folder (Codex agents can read that too) and change only their conversation's shared folder.`;
+}
+$("file-access").onchange = fileAccessNote;
 $("workspace-settings").onclick = safely(async () => {
   const settings = await api("/settings");
   $("human-name").value = settings.humanName || "Human";
@@ -4379,6 +4398,8 @@ $("workspace-settings").onclick = safely(async () => {
   $("orchestrator-default").textContent = settings.defaultOrchestratorGuidance;
   $("randomize-names").checked = settings.randomizeNames === true;
   $("task-prefix").value = settings.taskPrefix || "COB";
+  $("file-access").value = settings.fileAccess || "project-read";
+  fileAccessNote();
   $("workspace-settings-error").hidden = true;
   $("workspace-settings-dialog").showModal();
   $("workspace-settings-dialog").querySelector(".workspace-settings-body").scrollTop = 0;
@@ -4399,7 +4420,7 @@ $("workspace-settings-form").onsubmit = async (event) => {
   try {
     await api(
       "/settings",
-      { humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value, orchestratorGuidance: $("orchestrator-guidance").value, randomizeNames: $("randomize-names").checked, taskPrefix: $("task-prefix").value },
+      { humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value, orchestratorGuidance: $("orchestrator-guidance").value, randomizeNames: $("randomize-names").checked, taskPrefix: $("task-prefix").value, fileAccess: $("file-access").value },
       true,
       "PUT",
     );

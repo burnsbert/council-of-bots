@@ -3,10 +3,9 @@ import { readFileSync, readdirSync } from "node:fs";
 // Slot A-L is independent of platform. These names identify work sessions,
 // not personas, and are distinct across platforms and the default library.
 // The orchestrator doesn't hold a slot, so it doesn't count toward the limit.
-// A platform with a secondary list has twenty-four names, slots A-X, though a
-// channel still holds twelve agents at a time.
+// A platform with a secondary list has twenty-four names to choose from, but a
+// channel still has twelve slots, A-L, and holds twelve agents at a time.
 export const MAX_CHANNEL_AGENTS = 12;
-export const MAX_NAME_SLOTS = 24;
 export const channelNames = {
   codex: ["Alex", "Bianca", "Callum", "Daisy", "Ethan", "Fiona", "Gabriel", "Hannah", "Isaac", "Julia", "Kieran", "Lydia"],
   claude: ["Alice", "Benjamin", "Chloe", "Daniel", "Eliza", "Felix", "Grace", "Henry", "Isabel", "Julian", "Katherine", "Louis"],
@@ -37,9 +36,9 @@ export function channelNamePlatform(value) {
   return typeof platform === "string" ? platform : "general";
 }
 
-// The platform's name for a slot, or undefined when its list is too short to reach it.
+// The platform's name for a slot: the name at that position in its list.
 export function channelSlotName(engine, slot, lists = channelNames) {
-  if (!Number.isInteger(slot) || slot < 0 || slot >= MAX_NAME_SLOTS) throw new Error("Invalid work-channel slot");
+  if (!Number.isInteger(slot) || slot < 0 || slot >= MAX_CHANNEL_AGENTS) throw new Error("Invalid work-channel slot");
   return lists[channelNamePlatform(engine)][slot];
 }
 

@@ -742,11 +742,11 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
   const accepted = await call("channel_task_update", { taskId: task.id, version: task.version, action: "accept" });
   assert.equal(accepted.acceptedBy, launched.data.id);
   assert.equal((await call("channel_tasks")).tasks[0].id, task.id);
-  assert.equal(task.key, "COB-1", "a task made through the MCP tool is numbered for it");
-  const ticket = await call("channel_task_create", { title: "Ticket work", key: "STAI-5" });
-  assert.equal(ticket.key, "STAI-5", "or named by the agent");
-  const renamed = await call("channel_task_update", { taskId: "stai-5", version: ticket.version, action: "edit", key: "STAI-6" });
-  assert.equal(renamed.key, "STAI-6", "found by its ID, and its ID changed");
+  assert.equal(task.id, "COB-1", "a task made through the MCP tool is numbered for it");
+  const ticket = await call("channel_task_create", { title: "Ticket work", id: "STAI-5" });
+  assert.equal(ticket.id, "STAI-5", "or named by the agent");
+  const renamed = await call("channel_task_update", { taskId: "stai-5", version: ticket.version, action: "edit", id: "STAI-6" });
+  assert.equal(renamed.id, "STAI-6", "found by its ID, and its ID changed");
   const decision = await call("channel_decision_create", { title: "Scoped agreement", text: "Use a stable contract", reason: "Consumers depend on it" });
   assert.equal(decision.kind, "agreement");
   assert.equal(decision.status, "active", "the only agent leads, so it decides alone");
@@ -1205,4 +1205,14 @@ test("an ended or archived channel says so in a banner", () => {
   assert.deepEqual(endedBanner({ endedAt: 5 }, when), { hidden: false, text: "Work session ended at 5 · history is read-only" });
   assert.deepEqual(endedBanner({ endedAt: 5, archived: 1 }, when), { hidden: false, text: "Work session ended at 5 · archived · history is read-only" });
   assert.deepEqual(endedBanner({ archived: 1 }, when), { hidden: false, text: "Archived · read-only. Reopen it from the channel menu to work in it again." });
+});
+
+test("every channel agent is told to share one work branch and keep at most one temporary branch", async () => {
+  const { channelWorkGuidance, channelInstructions } = await import("../src/channels.js");
+  assert.match(channelWorkGuidance, /one primary work branch/);
+  assert.match(channelWorkGuidance, /record it in the decision list/);
+  assert.match(channelWorkGuidance, /you may have one temporary branch and\/or worktree of your own at a time/);
+  assert.match(channelWorkGuidance, /Work each task to completion there, merge it into the work branch so the rest of the team can see it, then delete the temporary branch and worktree/);
+  const join = channelInstructions({ id: "c1", title: "T", invite: "i", purpose: "" }, "http://127.0.0.1:1", "claude", "");
+  assert.ok(join.includes(channelWorkGuidance), "agents joining get it");
 });

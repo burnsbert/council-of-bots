@@ -171,9 +171,8 @@ test("the read link shows only unread activity, as short lines, and marks it rea
   assert.match(text, new RegExp(`#${human.id} the human -> everyone: Ship it Friday\\.\\n  All hands\\.\\n`));
   assert.match(text, /#\d+ Bob -> you: Need the logs\?\n/);
   assert.match(text, /#\d+ Bob is working: Writing tests\n/);
-  assert.match(text, new RegExp(`#\\d+ task created by the human: "Write the notes", assignee you, assigned \\[task ${task.key} v1\\]\\n  Cover the new alerts\\n`));
-  assert.match(task.key, /^COB-\d+$/);
-  assert.doesNotMatch(text, new RegExp(task.id), "alerts name a task by its ID, not its long internal id");
+  assert.match(text, new RegExp(`#\\d+ task created by the human: "Write the notes", assignee you, assigned \\[task ${task.id} v1\\]\\n  Cover the new alerts\\n`));
+  assert.match(task.id, /^COB-\d+$/);
   assert.match(text, /#\d+ Charlie is now Casey\n/);
   assert.match(text, /#\d+ Alice is now Orchestrator \(that's you: use your new name\)\n/);
   assert.match(text, /#\d+ you are now the orchestrator\. Coordination brief:\n  \S/);

@@ -3,7 +3,7 @@ export const taskStatusLabels = {
   blocked: "Blocked", handoff_pending: "Handoff awaiting acceptance", completed: "Completed", cancelled: "Cancelled",
 };
 // A task is shown as its ID, then its title.
-export const taskHeading = (task) => task.key ? `${task.key} · ${task.title}` : task.title;
+export const taskHeading = (task) => `${task.id} · ${task.title}`;
 const deliveryLabels = { implemented: "Implemented", committed: "Committed", live: "Running live", not_applicable: "Not applicable" };
 
 export function createTaskUI({ api, node, getState, refresh, showView, historicalLabel, readOnly }) {
@@ -14,7 +14,7 @@ export function createTaskUI({ api, node, getState, refresh, showView, historica
   const dialog = document.createElement("dialog");
   dialog.id = "channel-task-dialog"; dialog.className = "channel-dialog channel-task-dialog";
   dialog.setAttribute("aria-labelledby", "channel-task-heading");
-  dialog.innerHTML = `<form id="channel-task-form"><h2 id="channel-task-heading">New task</h2><p id="channel-task-context" class="channel-help"></p><div id="channel-task-action-group"><label for="channel-task-action">Action</label><select id="channel-task-action"></select></div><div id="channel-task-edit-fields"><label for="channel-task-title">Title</label><input id="channel-task-title" maxlength="200"><label for="channel-task-key">Task ID</label><input id="channel-task-key" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="channel-task-key-help"><p id="channel-task-key-help" class="channel-help"></p><label for="channel-task-description">Scope and acceptance checks</label><textarea id="channel-task-description" rows="4" maxlength="8000"></textarea></div><div id="channel-task-assignee-group"><label for="channel-task-assignee" id="channel-task-assignee-label">Assign to</label><select id="channel-task-assignee"></select></div><div id="channel-task-note-group"><label for="channel-task-note" id="channel-task-note-label">Context / reason</label><textarea id="channel-task-note" rows="3" maxlength="8000"></textarea></div><div id="channel-task-evidence-group"><label for="channel-task-evidence">Completion evidence</label><textarea id="channel-task-evidence" rows="4" maxlength="8000" placeholder="Checks run, results, artifact paths or commits; include any deployment still pending."></textarea><label for="channel-task-delivery">Completion stage</label><select id="channel-task-delivery"><option value="">Choose a stage</option><option value="implemented">Implemented</option><option value="committed">Committed</option><option value="live">Running live</option><option value="not_applicable">Not applicable</option></select></div><p id="channel-task-form-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" id="channel-task-dismiss">Cancel</button><button type="submit" id="channel-task-save" class="primary">Save</button></div></form>`;
+  dialog.innerHTML = `<form id="channel-task-form"><h2 id="channel-task-heading">New task</h2><p id="channel-task-context" class="channel-help"></p><div id="channel-task-action-group"><label for="channel-task-action">Action</label><select id="channel-task-action"></select></div><div id="channel-task-edit-fields"><label for="channel-task-title">Title</label><input id="channel-task-title" maxlength="200"><label for="channel-task-id">Task ID</label><input id="channel-task-id" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="channel-task-id-help"><p id="channel-task-id-help" class="channel-help"></p><label for="channel-task-description">Scope and acceptance checks</label><textarea id="channel-task-description" rows="4" maxlength="8000"></textarea></div><div id="channel-task-assignee-group"><label for="channel-task-assignee" id="channel-task-assignee-label">Assign to</label><select id="channel-task-assignee"></select></div><div id="channel-task-note-group"><label for="channel-task-note" id="channel-task-note-label">Context / reason</label><textarea id="channel-task-note" rows="3" maxlength="8000"></textarea></div><div id="channel-task-evidence-group"><label for="channel-task-evidence">Completion evidence</label><textarea id="channel-task-evidence" rows="4" maxlength="8000" placeholder="Checks run, results, artifact paths or commits; include any deployment still pending."></textarea><label for="channel-task-delivery">Completion stage</label><select id="channel-task-delivery"><option value="">Choose a stage</option><option value="implemented">Implemented</option><option value="committed">Committed</option><option value="live">Running live</option><option value="not_applicable">Not applicable</option></select></div><p id="channel-task-form-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" id="channel-task-dismiss">Cancel</button><button type="submit" id="channel-task-save" class="primary">Save</button></div></form>`;
   document.body.append(dialog);
   const name = (id) => id === "human" ? "Human" : getState()?.agents.find((a) => a.id === id)?.name || "Unassigned";
   const err = (text = "") => { $("channel-task-form-error").textContent = text; $("channel-task-form-error").hidden = !text; };
@@ -25,10 +25,10 @@ export function createTaskUI({ api, node, getState, refresh, showView, historica
     const editing = ["create", "edit"].includes(action), assigning = ["create", "assign", "handoff"].includes(action);
     $("channel-task-edit-fields").hidden = !editing;
     $("channel-task-title").required = editing;
-    $("channel-task-key").required = action === "edit";
-    $("channel-task-key").placeholder = action === "create" ? "Next number" : "";
-    $("channel-task-key-help").textContent = action === "create"
-      ? "Leave blank for the next number, or enter your own, for example a ticket ID."
+    $("channel-task-id").required = action === "edit";
+    $("channel-task-id").placeholder = action === "create" ? "Next number" : "";
+    $("channel-task-id-help").textContent = action === "create"
+      ? "Leave blank for the next number, or follow this project's own naming, for example a ticket ID."
       : "Changing it changes how everyone refers to this task.";
     $("channel-task-assignee-group").hidden = !assigning;
     $("channel-task-assignee-label").textContent = action === "handoff" ? "Hand off to" : "Assign to";
@@ -47,7 +47,7 @@ export function createTaskUI({ api, node, getState, refresh, showView, historica
     selected = task; channelId = state.channel.id; sourceMessageId = message?.id ?? null;
     $("channel-task-form").reset(); err();
     $("channel-task-heading").textContent = task ? taskHeading(task) : "New task";
-    $("channel-task-key").value = task?.key || "";
+    $("channel-task-id").value = task?.id || "";
     $("channel-task-context").textContent = task ? `${taskStatusLabels[task.status]} · ${name(task.assigneeId)}. Changes are recorded in channel activity.` : "Visible to everyone in this work channel. Do not include private messages or secrets.";
     $("channel-task-title").value = task?.title || message?.payload.text.slice(0, 200) || "";
     $("channel-task-description").value = task?.description || "";
@@ -80,7 +80,7 @@ export function createTaskUI({ api, node, getState, refresh, showView, historica
     const body = selected ? { action, version: selected.version } : {};
     if (["create", "edit"].includes(action)) Object.assign(body, { title: $("channel-task-title").value, description: $("channel-task-description").value });
     // Blank on a new task asks for the next number.
-    if (action === "edit" || (action === "create" && $("channel-task-key").value.trim())) body.key = $("channel-task-key").value;
+    if (action === "edit" || (action === "create" && $("channel-task-id").value.trim())) body.id = $("channel-task-id").value;
     if (["create", "assign"].includes(action)) body.assigneeId = $("channel-task-assignee").value || null;
     if (action === "handoff") body.to = $("channel-task-assignee").value;
     if (action !== "create") body.note = $("channel-task-note").value;
@@ -109,7 +109,7 @@ export function createTaskUI({ api, node, getState, refresh, showView, historica
       const card = node("article", undefined, "channel-task-card"); card.dataset.taskId = task.id;
       const heading = node("div", undefined, "channel-task-title-row");
       const title = node("h3");
-      if (task.key) title.append(node("span", task.key, "channel-task-key"));
+      title.append(node("span", task.id, "channel-task-id"));
       title.append(task.title);
       heading.append(title, node("span", taskStatusLabels[task.status], `channel-task-state is-${task.status}`));
       card.append(heading, node("p", `Owner: ${name(task.assigneeId)}${state.agents.find((a) => a.id === task.assigneeId)?.leftAt ? " (left channel; needs reassignment)" : ""}`, "channel-task-owner"));

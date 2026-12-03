@@ -93,14 +93,14 @@ tool("channel_roles", "Roles are optional: lasting parts someone plays on the te
   roles: z.array(z.string()), agentId: z.string().optional(),
 }, "/roles");
 tool("channel_tasks", "Read shared tasks and their versions. Reading does not accept an assignment.", {}, "/tasks", "GET");
-tool("channel_task_create", "Create a shared task; assignment awaits the assignee's explicit acceptance. Do not copy private messages into tasks. Every task has an ID, a prefix set in Settings, a dash and a number: leave key out to get the next number, and pass your own only for a reason, such as a ticket ID the work already has.", {
+tool("channel_task_create", "Create a shared task; assignment awaits the assignee's explicit acceptance. Do not copy private messages into tasks. Every task has exactly one ID, unique in this channel: leave id out to get the next number under the prefix set in Settings, or pass one that follows this project's own naming convention, such as a ticket ID. Never put an ID, step number or plan code in the title.", {
   title: z.string(), description: z.string().optional(), assigneeId: z.string().optional(), sourceMessageId: z.number().int().positive().optional(),
-  key: z.string().optional().describe("The task's ID. Omit it for the next number."),
+  id: z.string().optional().describe("The task's ID. Omit it for the next number."),
 }, "/tasks");
 tool("channel_task_update", "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage. On 409 refresh tasks, reconcile, then retry.", {
-  taskId: z.string().describe("The task's ID (prefix, dash, number) or its long id"), version: z.number().int().positive(),
+  taskId: z.string().describe("The task's ID, such as COB-7"), version: z.number().int().positive(),
   action: z.enum(["edit", "assign", "accept", "decline", "block", "resume", "handoff", "accept_handoff", "decline_handoff", "cancel_handoff", "complete", "cancel", "reopen"]),
-  key: z.string().optional().describe("With action edit: change the task's ID"), title: z.string().optional(), description: z.string().optional(), assigneeId: z.string().nullable().optional(), to: z.string().optional(), note: z.string().optional(), evidence: z.string().optional(), delivery: z.enum(["implemented", "committed", "live", "not_applicable"]).optional(),
+  id: z.string().optional().describe("With action edit: the task's new ID"), title: z.string().optional(), description: z.string().optional(), assigneeId: z.string().nullable().optional(), to: z.string().optional(), note: z.string().optional(), evidence: z.string().optional(), delivery: z.enum(["implemented", "committed", "live", "not_applicable"]).optional(),
 }, (a) => `/tasks/${a.taskId}`);
 tool("channel_acknowledge", "Explicitly acknowledge a received message. This does not accept responsibility or complete a task.", { messageId: z.number().int().positive(), note: z.string().optional() }, (a) => `/messages/${a.messageId}/ack`);
 tool("channel_decisions", "Read current decisions, proposed revisions, petitions and history. Pending proposals never override current wording.", {}, "/decisions", "GET");

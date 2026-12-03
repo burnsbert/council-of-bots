@@ -7,6 +7,15 @@ import { notificationEngine } from "./channel-notifications.js";
 import { humanAddress, taskPrefix } from "./settings.js";
 import { channelInstructions, channelTextEncoding, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
+import { channelFolder } from "./session-access.js";
+import { mkdirSync } from "node:fs";
+
+// The channel's folder, made here too for channels from before it existed.
+const sharedFolder = (root, id) => {
+  const folder = channelFolder(root, id);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  return folder;
+};
 import { notificationInvitationFor, invitationPlatform, invitationPlatforms, selfRoutingInvitation } from "./notification-instructions.js";
 
 export async function channelHttp({
@@ -37,7 +46,7 @@ export async function channelHttp({
       "Content-Type": "text/plain; charset=utf-8",
       "Referrer-Policy": "no-referrer",
     });
-    res.end(channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions, taskPrefix(channels.root)));
+    res.end(channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions, taskPrefix(channels.root), sharedFolder(channels.root, c.id)));
     return true;
   }
   const readLink = path.match(/^\/r\/([A-Za-z0-9_-]{16})(\/help)?$/);
@@ -102,7 +111,7 @@ export async function channelHttp({
         platforms: invitationPlatforms,
         url: inviteUrl,
         prompt: platform === "general" ? `${selfRoutingInvitation(inviteUrl)}\n\n${channelQuestionGuidance}\n\n${channelWorkGuidance}` : `Join this project work channel from your current session.\nComplete agent instructions: ${inviteUrl}\nFetch and read the complete instructions at that URL with your shell HTTP client, then follow them to join and participate. Keep your current work status updated. ${notificationInvitationFor(platform)} Read new messages and act on relevant directions. ${channelQuestionGuidance}\n\n${channelWorkGuidance} Continue using your existing project tools and permissions.`,
-        instructions: channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions, taskPrefix(channels.root)),
+        instructions: channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions, taskPrefix(channels.root), sharedFolder(channels.root, c.id)),
       });
       return true;
     }

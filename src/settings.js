@@ -47,6 +47,18 @@ export function validateTaskPrefix(value) {
   return prefix ? prefix.toUpperCase() : DEFAULT_TASK_PREFIX;
 }
 
+// What orchestrators Council launches for work channels may do on disk. Each also
+// writes its channel's folder. Invited agents keep their own permissions.
+export const FILE_ACCESS = ["project-read", "all-read", "project-write", "all-write"];
+export const DEFAULT_FILE_ACCESS = "project-read";
+export function validateFileAccess(value) {
+  if (!FILE_ACCESS.includes(value)) throw new Error(`File access must be one of ${FILE_ACCESS.join(", ")}`);
+  return value;
+}
+export function fileAccess(root) {
+  return readSettings(root).fileAccess || DEFAULT_FILE_ACCESS;
+}
+
 export function taskPrefix(root) {
   return readSettings(root).taskPrefix || DEFAULT_TASK_PREFIX;
 }
@@ -93,6 +105,7 @@ export function readSettings(root) {
     if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
     if (settings.orchestratorName !== undefined) settings.orchestratorName = validateOrchestratorName(settings.orchestratorName);
     if (settings.taskPrefix !== undefined) settings.taskPrefix = validateTaskPrefix(settings.taskPrefix);
+    if (settings.fileAccess !== undefined) validateFileAccess(settings.fileAccess);
     return settings;
   } catch (e) {
     if (e.code === "ENOENT") return {};
@@ -107,6 +120,7 @@ export function saveSettings(root, patch) {
   if (settings.humanName !== undefined) settings.humanName = validateHumanName(settings.humanName);
   if (settings.orchestratorName !== undefined) settings.orchestratorName = validateOrchestratorName(settings.orchestratorName);
   if (settings.taskPrefix !== undefined) settings.taskPrefix = validateTaskPrefix(settings.taskPrefix);
+  if (settings.fileAccess !== undefined) validateFileAccess(settings.fileAccess);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const temp = join(root, `.settings-${randomUUID()}.tmp`);
   try {

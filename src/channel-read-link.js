@@ -62,8 +62,7 @@ export function describeEvent(e, me, nameOf) {
     let line = `task ${oneLine(action)} by ${who(p.actorId)}: ${quote(t.title)}`;
     if (t.assigneeId) line += `, assignee ${who(t.assigneeId)}`;
     if (t.handoff?.to) line += `, handoff to ${who(t.handoff.to)}`;
-    // A task is named by its ID (COB-7), which works wherever the long id does.
-    line += `, ${oneLine(t.status)} [task ${oneLine(t.key || t.id)} v${t.version}]`;
+    line += `, ${oneLine(t.status)} [task ${oneLine(t.id)} v${t.version}]`;
     if (p.note) line += ` - ${indent(p.note)}`;
     if (["created", "edit"].includes(action) && t.description) line += `\n  ${indent(t.description)}`;
     if (action === "complete" && t.evidence) line += `\n  Evidence (${oneLine(t.delivery)}): ${indent(t.evidence)}`;

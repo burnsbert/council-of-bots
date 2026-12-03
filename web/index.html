@@ -832,6 +832,15 @@
                 ></textarea>
               </div>
 
+              <div class="field-group">
+                <label for="project-path">Project folder <span>optional</span></label>
+                <div class="folder-field">
+                  <input id="project-path" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="Absolute path, or Browse" aria-describedby="project-path-help" />
+                  <button type="button" id="project-path-browse">Browse…</button>
+                </div>
+                <p id="project-path-help" class="channel-help">Agents are told where it is and can read it, but not change it. Each conversation also gets its own folder for the agents' notes and drafts.</p>
+              </div>
+
               <div class="field-row-compact">
                 <div class="budget-field">
                   <label for="create-rounds"
@@ -1741,7 +1750,7 @@
 
         <div id="name-assign" class="library-editor-shell" hidden>
           <div class="dialog-body">
-            <p class="aside-note">Pick the primary list each platform's agents are named from. Work-channel slots A through L take its names in order. Add a secondary list to give that platform twelve more names, slots M through X, after the primary's. Leave it as None to keep just the primary's twelve. A list other than the platform's default also names that platform's conversation agents that have no persona. Several platforms can share a list, but a platform's secondary must differ from its primary. Turn on Pick agent names at random in Workspace settings to take a random unused name instead of the next one up. Saving applies to new members; existing agents keep their names.</p>
+            <p class="aside-note">Pick the primary list each platform's agents are named from. Work-channel slots A through L take its names in order. Add a secondary list to give that platform twelve more names to choose from after the primary's; there are still only twelve slots. Its names are used once the primary's are taken or retired, or when Pick agent names at random is on. Leave it as None to keep just the primary's twelve. A list other than the platform's default also names that platform's conversation agents that have no persona. Several platforms can share a list, but a platform's secondary must differ from its primary. Turn on Pick agent names at random in Workspace settings to take a random unused name instead of the next one up. Saving applies to new members; existing agents keep their names.</p>
             <div id="name-assign-rows" class="name-assign-rows"></div>
             <p id="name-assign-error" class="form-error" role="alert" hidden></p>
           </div>
@@ -1885,6 +1894,14 @@
         <label for="task-prefix">Task ID prefix</label>
         <input id="task-prefix" maxlength="10" placeholder="COB" autocomplete="off" spellcheck="false" aria-describedby="task-prefix-help">
         <p id="task-prefix-help" class="channel-help">Every task in a work channel gets an ID: this prefix, a dash and the next number (COB-7 with the default prefix). Agents use it unless they have a reason to name a task differently. 1 to 10 letters or digits, starting with a letter. Defaults to COB. Applies to new tasks; existing tasks keep their IDs.</p>
+        <label for="file-access">File access for work channel agents Council launches from scratch (does not affect invited agents)</label>
+        <select id="file-access" aria-describedby="file-access-note">
+          <option value="project-read">Read only, project folder</option>
+          <option value="all-read">Read only, full file system</option>
+          <option value="project-write">Read and write, project folder</option>
+          <option value="all-write">Read and write, full file system</option>
+        </select>
+        <p id="file-access-note" class="channel-help" aria-live="polite"></p>
         <label for="orchestrator-guidance">Orchestrator guidance</label>
         <p id="orchestrator-guidance-help" class="channel-help">
           Override the default coordination brief. Leave blank to use the

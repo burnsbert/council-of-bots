@@ -135,7 +135,6 @@ test("only the human can end, reopen or archive a conversation", async (t) => {
 
 test("conversations archived by an earlier version become ended and archived", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "council-lifecycle-migrate-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const first = new Store(root);
   const old = first.create({ title: "Old", purpose: "Archived before ending existed" }).room;
   const live = first.create({ title: "Live", purpose: "Never archived" }).room;
@@ -146,7 +145,11 @@ test("conversations archived by an earlier version become ended and archived", a
   db.prepare("UPDATE rooms SET archived=1 WHERE id=?").run(old.id);
   db.close();
   const next = new Store(root);
-  t.after(() => next.close());
+  // Close the database before removing its folder: Windows can't delete an open file.
+  t.after(() => {
+    next.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const migrated = next.room(old.id);
   assert.equal(migrated.archived, 1);
   assert.ok(migrated.endedAt != null, "an archived conversation was ended");

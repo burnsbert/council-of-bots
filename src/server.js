@@ -84,6 +84,7 @@ export async function startServer({
       "/read-receipts.js",
       "/archived-filter.js",
       "/folder-picker.js",
+      "/markdown-lists.js",
       "/room-lifecycle.js",
       "/channels.css",
       "/assets/brand/council-of-bots-square.png",

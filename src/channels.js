@@ -405,8 +405,6 @@ export class Channels extends EventEmitter {
       ...(agent ? {
         self: this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))),
         identityRequest: identityRequest(this.agent(id, agent.id)),
-        textEncoding: channelTextEncoding,
-        workGuidance: channelWorkGuidance, questionGuidance: channelQuestionGuidance,
       } : {}),
     };
   }
@@ -584,7 +582,13 @@ export class Channels extends EventEmitter {
     const agent = this.agent(id, agentId);
     this.event(id, "agent.joined", this.publicAgent(agent));
     if (orchestrator) this.assignOrchestrator(id, agentId);
-    return { token, ...this.snapshot(id, agent) };
+    return {
+      token,
+      ...this.snapshot(id, agent),
+      textEncoding: channelTextEncoding,
+      workGuidance: channelWorkGuidance,
+      questionGuidance: channelQuestionGuidance,
+    };
   }
   resolveRecipient(id, recipient) {
     if (recipient == null || recipient === "" || recipient === "everyone")
@@ -840,8 +844,6 @@ export class Channels extends EventEmitter {
         ? {
             self: this.publicAgent(this.agent(id, agent.id)),
             identityRequest: identityRequest(this.agent(id, agent.id)),
-            textEncoding: channelTextEncoding,
-            workGuidance: channelWorkGuidance, questionGuidance: channelQuestionGuidance,
             orchestratorId: this.channel(id).orchestratorId,
           }
         : {}),

@@ -408,12 +408,33 @@ test("channel transport preserves Unicode and literal question marks, and reject
   const f = await fixture(t), id = await f.create();
   const agent = await f.joinAgent(id, "Alice");
   assert.match(agent.textEncoding, /do not pipe scripts containing Unicode/i);
+  assert.match(agent.workGuidance, /Read the shared task list/);
+  assert.match(agent.questionGuidance, /lowercase letters/);
   const original = "Applied Bailey’s notes — café 👀. Ready?";
   const sent = await f.call(`/api/channels/${id}/messages`, { text: original }, agent.token);
   assert.equal(sent.data.payload.text, original);
+  assert.equal(sent.data.textEncoding, undefined);
+  assert.equal(sent.data.workGuidance, undefined);
+  assert.equal(sent.data.questionGuidance, undefined);
+  const status = await f.call(`/api/channels/${id}/status`, { work: "Testing", phase: "working" }, agent.token);
+  assert.equal(status.data.textEncoding, undefined);
+  assert.equal(status.data.workGuidance, undefined);
+  assert.equal(status.data.questionGuidance, undefined);
+  const snap = await f.call(`/api/channels/${id}`, undefined, agent.token);
+  assert.equal(snap.data.textEncoding, undefined);
+  assert.equal(snap.data.workGuidance, undefined);
+  assert.equal(snap.data.questionGuidance, undefined);
   const history = await f.call(`/api/channels/${id}/history`, undefined, agent.token);
   assert.equal(history.data.events.find(e => e.id === sent.data.id).payload.text, original);
-  assert.match(history.data.textEncoding, /UTF-8/);
+  assert.equal(history.data.textEncoding, undefined);
+  assert.equal(history.data.workGuidance, undefined);
+  assert.equal(history.data.questionGuidance, undefined);
+  const help = await (await fetch(`${agent.readUrl}/help`)).text();
+  assert.match(help, /channel-request/);
+  assert.match(help, /\/tasks and \/decisions/);
+  const inviteDoc = await (await fetch(`${f.app.url}/join-channel/${f.app.channels.channel(id).invite}`)).text();
+  assert.match(inviteDoc, /Read the shared task list/);
+  assert.match(inviteDoc, /UTF-8/);
   const response = await fetch(`${f.app.url}/api/channels/${id}/messages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${agent.token}`, "Content-Type": "application/json" },

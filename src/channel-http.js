@@ -5,7 +5,7 @@ import { readLinkHelp, readUnread } from "./channel-read-link.js";
 import { startNotificationHelper } from "./notification-client.js";
 import { notificationEngine } from "./channel-notifications.js";
 import { humanAddress, taskPrefix } from "./settings.js";
-import { channelInstructions, channelTextEncoding, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
+import { channelInstructions, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { channelFolder } from "./session-access.js";
 import { mkdirSync } from "node:fs";
@@ -172,6 +172,12 @@ export async function channelHttp({
             e.authorId !== agent.id
           )
             return;
+          if (alerts) {
+            try {
+              if (!channels.notifications.wakesLongPoll(channels.agent(id, agent.id), e))
+                return;
+            } catch {}
+          }
           finish();
         };
         const closed = () => {
@@ -328,7 +334,7 @@ export async function channelHttp({
           member[2] === "remove" ? channels.leave(id, member[1]) : { ok: true };
       }
     }
-    json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)), textEncoding: channelTextEncoding, workGuidance: channelWorkGuidance, questionGuidance: channelQuestionGuidance } : result);
+    json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)) } : result);
     return true;
   }
   fail(404, "Unknown channel operation");

@@ -81,6 +81,12 @@ export async function readChannelAccess(input) {
   if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw new Error("Invalid protected session credential");
   return { ...data, token };
 }
+const CHANNEL_PATH_RE =
+  /^(?:\/(?:history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|summary(?:\/(?:config|refresh))?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?))?(?:\?[^#\s]*)?$/;
+export function isSupportedChannelPath(path) {
+  if (typeof path !== "string" || !CHANNEL_PATH_RE.test(path)) return false;
+  return !path.split("?", 1)[0].includes("..");
+}
 export async function channelRequest(input) {
   const data = await readChannelAccess(input), token = data.token;
   if (input.action === "notifications") {
@@ -88,7 +94,7 @@ export async function channelRequest(input) {
     return startNotificationHelper({ channelUrl: data.channelUrl, token, engine: data.engine, sessionId: data.sessionId, cursor: input.cursor ?? 0 });
   }
   const path = input.path ?? "/history?after=0", method = input.method ?? "GET";
-  if (typeof path !== "string" || !/^(?:\/(?:history|identity|status|leave|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[a-f0-9-]{36})?|decisions(?:\/[a-f0-9-]{36})?|notifications(?:\/(?:register|report|confirm))?))?(?:\?[^#\s]*)?$/.test(path) || !["GET", "POST"].includes(method)) throw new Error("Use a supported path within this work channel");
+  if (!isSupportedChannelPath(path) || !["GET", "POST"].includes(method)) throw new Error("Use a supported path within this work channel");
   const response = await fetch(data.channelUrl + path, {
     method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     ...(method === "POST" ? { body: JSON.stringify(input.body ?? {}) } : {}), redirect: "error", signal: AbortSignal.timeout(30000),

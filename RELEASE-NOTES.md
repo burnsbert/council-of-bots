@@ -1,5 +1,23 @@
 # Release notes
 
+## v0.5.5 (2026-12-05)
+
+Numbered lists keep counting, and a work channel's tasks split into Active and Completed tabs.
+
+### New in this release
+
+- **Numbered lists keep counting.** A list in a message no longer restarts at 1 when blank lines, sub-bullets or indented text come between its items. Indented lines show under the item above them, and a list starts at the number its first item has.
+- **Active and Completed task tabs.** A work channel's tasks are now two tabs, **Active tasks** and **Completed tasks**, each with its count. Cancelled tasks are on **Completed tasks**, marked Cancelled.
+
+### Before you update
+
+- The **Show** menu above the task list is gone; use the two tabs instead.
+- Updating restarts Council if it's running, which stops any orchestrator it launched. Use **Revive** to bring it back.
+
+### Updating
+
+From the `council-of-bots` folder, run `./update.sh` (macOS / Linux) or `.\update.cmd` (Windows). See the [README](README.md#update) for details.
+
 ## v0.5.4 (2026-12-03)
 
 Work channels get a team lead, optional roles and short task IDs; launched orchestrators can read the project; conversations end and archive like channels.

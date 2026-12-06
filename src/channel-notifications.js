@@ -10,6 +10,33 @@ export const notificationEngines = [
   "opencode",
   "opencode2",
 ];
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function mentionsName(text, name) {
+  if (typeof text !== "string" || typeof name !== "string") return false;
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}_])${escapeRegex(trimmed)}(?![\\p{L}\\p{N}_])`,
+    "iu",
+  ).test(text);
+}
+
+function isCandidateAlertType(type) {
+  return (
+    type === "message" ||
+    type === "agent.renamed" ||
+    type === "human.address-changed" ||
+    type === "channel.orchestrator" ||
+    type === "summary.refresh_requested" ||
+    type.startsWith("task.") ||
+    type.startsWith("decision.") ||
+    type.startsWith("question.")
+  );
+}
 export function notificationEngine(value) {
   const name = String(value || "")
     .toLowerCase()
@@ -179,6 +206,177 @@ export class ChannelNotifications {
     }
     return row;
   }
+  relevanceContext(channel, member, teamLeadId) {
+    let workerTaskIds = null;
+    return {
+      channel,
+      teamLeadId,
+      isLead: teamLeadId === member.id,
+      orchestratorId: channel.orchestratorId || null,
+      getWorkerTaskIds: () => {
+        if (!workerTaskIds) {
+          workerTaskIds = new Set(
+            this.channels.tasks
+              .list(channel.id)
+              .filter(
+                (t) =>
+                  t.assigneeId === member.id ||
+                  t.handoff?.to === member.id ||
+                  t.handoff?.from === member.id,
+              )
+              .map((t) => t.id),
+          );
+        }
+        return workerTaskIds;
+      },
+    };
+  }
+  needsWorkerVote(decision, agentId) {
+    const p = decision?.proposal;
+    if (!p) return false;
+    if (p.proposedBy === agentId) return false;
+    if (Array.isArray(p.agreedBy) && p.agreedBy.includes(agentId)) return false;
+    return true;
+  }
+  priorTaskEvent(channelId, beforeId, taskId) {
+    const row = this.channels.get(
+      `SELECT payload FROM channel_events
+       WHERE channelId=? AND id<? AND type LIKE 'task.%'
+       AND LOWER(json_extract(payload, '$.task.id'))=LOWER(?)
+       ORDER BY id DESC LIMIT 1`,
+      channelId,
+      beforeId,
+      taskId,
+    );
+    return row ? JSON.parse(row.payload)?.task : null;
+  }
+  priorDecisionEvent(channelId, beforeId, decisionId) {
+    const row = this.channels.get(
+      `SELECT payload FROM channel_events
+       WHERE channelId=? AND id<? AND type LIKE 'decision.%'
+       AND json_extract(payload, '$.decision.id')=?
+       ORDER BY id DESC LIMIT 1`,
+      channelId,
+      beforeId,
+      decisionId,
+    );
+    return row ? JSON.parse(row.payload)?.decision : null;
+  }
+  isRelevantEvent(event, member, context) {
+    if (!isCandidateAlertType(event.type)) return false;
+    if (event.authorId != null && event.authorId === member.id) return false;
+    if (event.recipientId != null && event.recipientId !== member.id) return false;
+    // The team lead / active orchestrator wakes on all relevant channel activity.
+    if (context.isLead) return true;
+    // Non-lead workers never wake on summary refresh prompts.
+    if (event.type === "summary.refresh_requested") return false;
+    if (
+      event.type === "agent.renamed" ||
+      event.type === "human.address-changed" ||
+      event.type === "channel.orchestrator"
+    )
+      return true;
+    if (event.type === "message") {
+      if (event.recipientId === member.id) return true;
+      if (event.authorId === "human" || event.authorId == null) return true;
+      if (
+        (context.orchestratorId && event.authorId === context.orchestratorId) ||
+        (context.teamLeadId && event.authorId === context.teamLeadId)
+      )
+        return true;
+      return mentionsName(event.payload?.text, member.name);
+    }
+    if (event.type.startsWith("task.")) {
+      const task = event.payload?.task;
+      if (
+        task?.assigneeId === member.id ||
+        task?.handoff?.to === member.id ||
+        task?.handoff?.from === member.id ||
+        event.payload?.to === member.id ||
+        event.payload?.assigneeId === member.id ||
+        event.payload?.previousAssigneeId === member.id
+      )
+        return true;
+      if (task?.id) {
+        const prior = this.priorTaskEvent(context.channel.id, event.id, task.id);
+        if (
+          prior?.assigneeId === member.id ||
+          prior?.handoff?.to === member.id ||
+          prior?.handoff?.from === member.id
+        )
+          return true;
+      }
+      return false;
+    }
+    if (event.type.startsWith("decision.")) {
+      const decision = event.payload?.decision;
+      if (!decision) return false;
+      const action = event.type.slice("decision.".length);
+      if (action === "revise" || action === "retire" || action === "accept_petition")
+        return true;
+      if (action === "created") {
+        if (decision.status === "active" || decision.status === "retired") return true;
+        return !context.orchestratorId && this.needsWorkerVote(decision, member.id);
+      }
+      if (action === "agree") {
+        return !decision.proposal && (decision.status === "active" || decision.status === "retired");
+      }
+      if (action === "propose" || action === "propose_retirement") {
+        if (!decision.proposal) return true;
+        return !context.orchestratorId && this.needsWorkerVote(decision, member.id);
+      }
+      if (action === "withdraw_proposal") {
+        const prior = this.priorDecisionEvent(context.channel.id, event.id, decision.id);
+        return prior?.proposal?.proposedBy === member.id;
+      }
+      if (action === "decline_petition") {
+        const prior = this.priorDecisionEvent(context.channel.id, event.id, decision.id);
+        const priorOpen = new Set(
+          (prior?.petitions || [])
+            .filter((p) => p.status === "open")
+            .map((p) => p.id),
+        );
+        return (decision.petitions || []).some(
+          (p) =>
+            p.status === "declined" &&
+            p.authorId === member.id &&
+            (priorOpen.size === 0 || priorOpen.has(p.id)),
+        );
+      }
+      return false;
+    }
+    if (event.type.startsWith("question.")) {
+      const question = event.payload?.question || event.payload;
+      if (!question) return false;
+      if (event.type === "question.countermanded") return true;
+      if (question.askedBy === member.id) return true;
+      if (Array.isArray(question.blocksTaskIds) && question.blocksTaskIds.length) {
+        const owned = context.getWorkerTaskIds();
+        if (question.blocksTaskIds.some((taskId) => owned.has(taskId))) return true;
+      }
+      return false;
+    }
+    return false;
+  }
+  wakesLongPoll(member, event) {
+    if (
+      event.type === "channel.ended" ||
+      event.type === "notification.reconnected" ||
+      event.type === "notification.verified" ||
+      (event.type === "agent.left" && event.payload?.agentId === member.id) ||
+      (event.type === "agent.access-restored" && event.payload?.agentId === member.id)
+    )
+      return true;
+    const channel = this.channels.channel(member.channelId);
+    const teamLeadId = this.channels.teamLeadId(member.channelId);
+    const context = this.relevanceContext(channel, member, teamLeadId);
+    return this.isRelevantEvent(event, member, context);
+  }
+  formatAlert(event) {
+    if (event.type !== "agent.renamed") return { id: event.id };
+    const { agentId, oldName, name } = event.payload;
+    return { id: event.id, type: event.type, agentId, oldName, name };
+  }
   // Rings once. After an alert, the helper sends nothing more until the agent
   // reads the channel through the present (Channels.recordRead), and the next
   // new event after that rings again. With origin, an alert carries its text.
@@ -194,23 +392,40 @@ export class ChannelNotifications {
     if (row.state === "verifying") return { cursor: row.cursor, alerts: [], hasMore: false, verifying: true };
     if (row.ringAt != null) return { cursor: latest, alerts: [], hasMore: false, ringing: true };
     const member = this.channels.agent(agent.channelId, agent.id);
-    const alerts = this.channels.all(
-      `SELECT id,type,payload FROM channel_events WHERE channelId=? AND id>? AND id<=?
-      AND (authorId IS NULL OR authorId<>?) AND (recipientId IS NULL OR recipientId=?)
-      AND (type IN ('message','agent.renamed','human.address-changed') OR type LIKE 'task.%' OR type LIKE 'decision.%')
-      ORDER BY id LIMIT 100`,
-      agent.channelId, member.readThrough, latest, agent.id, agent.id,
-    ).map((e) => {
-      if (e.type !== "agent.renamed") return { id: e.id };
-      const { agentId, oldName, name } = JSON.parse(e.payload);
-      return { id: e.id, type: e.type, agentId, oldName, name };
-    });
+    const channel = this.channels.channel(agent.channelId);
+    const teamLeadId = this.channels.teamLeadId(agent.channelId);
+    const context = this.relevanceContext(channel, member, teamLeadId);
+    const alerts = [];
+    let after = member.readThrough;
+    while (after < latest && alerts.length < 100) {
+      const rows = this.channels.all(
+        `SELECT id,type,authorId,recipientId,payload FROM channel_events WHERE channelId=? AND id>? AND id<=?
+        AND (authorId IS NULL OR authorId<>?) AND (recipientId IS NULL OR recipientId=?)
+        AND (
+          type IN ('message','agent.renamed','human.address-changed','channel.orchestrator','summary.refresh_requested')
+          OR type LIKE 'task.%'
+          OR type LIKE 'decision.%'
+          OR type LIKE 'question.%'
+        )
+        ORDER BY id LIMIT 200`,
+        agent.channelId, after, latest, agent.id, agent.id,
+      );
+      if (!rows.length) break;
+      for (const item of rows) {
+        after = item.id;
+        const event = { ...item, payload: JSON.parse(item.payload) };
+        if (!this.isRelevantEvent(event, member, context)) continue;
+        alerts.push(this.formatAlert(event));
+        if (alerts.length >= 100) break;
+      }
+      if (rows.length < 200) break;
+    }
     return {
       cursor: latest,
       hasMore: false,
       alerts,
       ...(alerts.length && origin
-        ? { notice: alertNotice(this.channels.channel(agent.channelId).title, alerts.at(-1).id, `${origin}/r/${this.channels.readKey(member)}`) }
+        ? { notice: alertNotice(channel.title, alerts.at(-1).id, `${origin}/r/${this.channels.readKey(member)}`) }
         : {}),
     };
   }

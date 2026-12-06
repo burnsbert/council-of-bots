@@ -19,6 +19,7 @@ import {
   notificationMessage,
 } from "../src/notification-client.js";
 import { alertNotice, readUnread } from "../src/channel-read-link.js";
+import { mentionsName } from "../src/channel-notifications.js";
 import { channelNotificationLabel } from "../web/channels.js";
 
 const sessionId = "12345678-1234-1234-1234-123456789abc";
@@ -664,4 +665,323 @@ test("an alert is one line with the agent's read link and nothing else to parse"
   assert.ok(long.length < 180);
   assert.equal(notificationMessage("http://127.0.0.1:4317/api/channels/example", { notice: "Council: the alert" }), "Council: the alert");
   assert.match(notificationMessage("http://127.0.0.1:4317/api/channels/example", {}), /new activity in work channel http:\/\/127\.0\.0\.1:4317\/api\/channels\/example/);
+});
+
+test("mentionsName matches whole-word case-insensitive mentions without substring false positives", () => {
+  assert.equal(mentionsName("Hey Carol, can you check COB-7?", "Carol"), true);
+  assert.equal(mentionsName("@carol please review", "Carol"), true);
+  assert.equal(mentionsName("CAROL: looks good!", "Carol"), true);
+  assert.equal(mentionsName("Checking with Carol.", "Carol"), true);
+  assert.equal(mentionsName("Carolinian architecture", "Carol"), false);
+  assert.equal(mentionsName("recarol", "Carol"), false);
+  assert.equal(mentionsName("my_carol_var", "Carol"), false);
+  assert.equal(mentionsName("", "Carol"), false);
+  assert.equal(mentionsName("hello", ""), false);
+});
+
+test("relevance-filtered wakes keep non-lead workers quiet on unrelated peer/task chatter while keeping full history readable", (t) => {
+  const { channels, id, add } = store(t);
+  const leadJoin = add("Lead");
+  const bobJoin = add("Bob");
+  const carolJoin = add("Carol");
+  const daveJoin = add("Dave");
+  channels.orchestrator(id, leadJoin.self.id);
+  const me = (join) => channels.agent(id, join.self.id);
+  const regs = new Map();
+  for (const j of [leadJoin, bobJoin, carolJoin, daveJoin]) {
+    const a = me(j);
+    const latest = channels.history(id).cursor;
+    const reg = channels.notifications.register(a, { engine: "antigravity", sessionId: a.sessionName, after: latest });
+    regs.set(j.self.id, reg);
+  }
+  const catchUpAll = () => {
+    const latest = channels.history(id).cursor;
+    for (const j of [leadJoin, bobJoin, carolJoin, daveJoin]) {
+      channels.recordRead(id, j.self.id, { cursor: latest, hasMore: false });
+    }
+  };
+  const pollAlerts = (j) =>
+    channels.notifications.read(me(j), regs.get(j.self.id).connectionId).alerts;
+
+  // 1. Unrelated peer broadcast wakes Lead (Orchestrator) only, not Carol or Dave.
+  catchUpAll();
+  const peerMsg = channels.message(id, me(bobJoin), { text: "Finished parsing tests." });
+  assert.deepEqual(pollAlerts(leadJoin), [{ id: peerMsg.id }]);
+  assert.deepEqual(pollAlerts(carolJoin), []);
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  // Substring match ("Carolinian") does not wake Carol.
+  catchUpAll();
+  channels.message(id, me(bobJoin), { text: "Carolinian formatting is done." });
+  assert.deepEqual(pollAlerts(carolJoin), []);
+  assert.equal(pollAlerts(leadJoin).length, 1);
+
+  // Explicit peer mention wakes Lead and mentioned worker, not Dave.
+  catchUpAll();
+  const mentionMsg = channels.message(id, me(bobJoin), { text: "Hey @carol, ready for review?" });
+  assert.deepEqual(pollAlerts(leadJoin), [{ id: mentionMsg.id }]);
+  assert.deepEqual(pollAlerts(carolJoin), [{ id: mentionMsg.id }]);
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  // Human broadcast and Orchestrator broadcast wake all active workers.
+  catchUpAll();
+  const humanMsg = channels.message(id, null, { text: "Priority change" });
+  assert.deepEqual(pollAlerts(leadJoin), [{ id: humanMsg.id }]);
+  assert.deepEqual(pollAlerts(bobJoin), [{ id: humanMsg.id }]);
+  assert.deepEqual(pollAlerts(carolJoin), [{ id: humanMsg.id }]);
+
+  catchUpAll();
+  const leadMsg = channels.message(id, me(leadJoin), { text: "Sync at noon" });
+  assert.deepEqual(pollAlerts(leadJoin), []);
+  assert.deepEqual(pollAlerts(bobJoin), [{ id: leadMsg.id }]);
+  assert.deepEqual(pollAlerts(carolJoin), [{ id: leadMsg.id }]);
+
+  // DM wakes recipient only.
+  catchUpAll();
+  const dm = channels.message(id, me(bobJoin), { text: "Check my PR", to: "Carol" });
+  assert.deepEqual(pollAlerts(carolJoin), [{ id: dm.id }]);
+  assert.deepEqual(pollAlerts(leadJoin), []);
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  // 2. Tasks: assigned/handed-off/reassigned/prior-owner wake only affected workers + Lead.
+  catchUpAll();
+  const t1 = channels.tasks.create(id, me(leadJoin), { title: "Build parser", assigneeId: bobJoin.self.id });
+  assert.equal(pollAlerts(bobJoin).length, 1);
+  assert.deepEqual(pollAlerts(carolJoin), []);
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  catchUpAll();
+  const t1v2 = channels.tasks.update(id, t1.id, me(bobJoin), { version: t1.version, action: "accept" });
+  const t1v3 = channels.tasks.update(id, t1.id, me(bobJoin), { version: t1v2.version, action: "edit", description: "Added edge cases" });
+  channels.tasks.update(id, t1.id, me(bobJoin), { version: t1v3.version, action: "complete", evidence: "Tests pass", delivery: "committed" });
+  assert.equal(pollAlerts(leadJoin).length, 3);
+  assert.deepEqual(pollAlerts(carolJoin), []);
+  assert.deepEqual(pollAlerts(daveJoin), []);
+  // Full history remains readable by Carol despite having zero alerts!
+  const carolHistory = channels.history(id, me(carolJoin), 0, 500);
+  assert.ok(carolHistory.events.some((e) => e.id === peerMsg.id));
+  assert.ok(carolHistory.events.some((e) => e.type === "task.complete" && e.payload.task.id === t1.id));
+
+  // Handoff + accept_handoff wakes recipient on handoff and prior owner on accept.
+  catchUpAll();
+  const t2 = channels.tasks.create(id, me(leadJoin), { title: "Migrate schema", assigneeId: bobJoin.self.id });
+  const t2v2 = channels.tasks.update(id, t2.id, me(bobJoin), { version: t2.version, action: "accept" });
+  catchUpAll();
+  const t2v3 = channels.tasks.update(id, t2.id, me(bobJoin), { version: t2v2.version, action: "handoff", to: carolJoin.self.id, note: "Over to Carol" });
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.equal(pollAlerts(carolJoin).length, 1);
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  catchUpAll();
+  channels.tasks.update(id, t2.id, me(carolJoin), { version: t2v3.version, action: "accept_handoff" });
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.equal(pollAlerts(bobJoin).length, 1, "prior owner wakes when handoff is accepted");
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  // Reassignment wakes BOTH prior owner and new assignee, not unrelated Dave.
+  catchUpAll();
+  const t3 = channels.tasks.create(id, me(leadJoin), { title: "Audit logs", assigneeId: bobJoin.self.id });
+  catchUpAll();
+  channels.tasks.update(id, t3.id, me(leadJoin), { version: t3.version, action: "assign", assigneeId: carolJoin.self.id, note: "Rebalancing" });
+  assert.equal(pollAlerts(bobJoin).length, 1, "prior owner wakes on reassignment");
+  assert.equal(pollAlerts(carolJoin).length, 1, "new assignee wakes on reassignment");
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  // Cancel handoff wakes both owner and prior handoff target.
+  catchUpAll();
+  const t4 = channels.tasks.create(id, me(leadJoin), { title: "Tune cache", assigneeId: bobJoin.self.id });
+  const t4v2 = channels.tasks.update(id, t4.id, me(bobJoin), { version: t4.version, action: "accept" });
+  const t4v3 = channels.tasks.update(id, t4.id, me(bobJoin), { version: t4v2.version, action: "handoff", to: carolJoin.self.id, note: "Can you take?" });
+  catchUpAll();
+  channels.tasks.update(id, t4.id, me(leadJoin), { version: t4v3.version, action: "cancel_handoff", note: "Keep with Bob" });
+  assert.equal(pollAlerts(bobJoin).length, 1);
+  assert.equal(pollAlerts(carolJoin).length, 1, "former handoff target wakes on cancel_handoff");
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  // 3. Decisions with active Orchestrator: pending proposals wake Lead only; active/revised/retired wake workers.
+  catchUpAll();
+  const prop = channels.decisions.create(id, me(bobJoin), { kind: "agreement", title: "Formatter", text: "Use prettier.", reason: "Consistency" });
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.deepEqual(pollAlerts(carolJoin), []);
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  catchUpAll();
+  const activeDec = channels.decisions.update(id, prop.id, me(leadJoin), { version: prop.version, action: "agree" });
+  assert.equal(activeDec.status, "active");
+  assert.equal(pollAlerts(bobJoin).length, 1);
+  assert.equal(pollAlerts(carolJoin).length, 1);
+  assert.equal(pollAlerts(daveJoin).length, 1);
+
+  // Human decree + petition + decline_petition wakes petitioner and Lead, not unrelated Carol.
+  catchUpAll();
+  const decree = channels.decisions.create(id, null, { kind: "decree", title: "Branch", text: "Use main.", reason: "Policy" });
+  assert.equal(pollAlerts(bobJoin).length, 1);
+  assert.equal(pollAlerts(carolJoin).length, 1);
+
+  catchUpAll();
+  const petitioned = channels.decisions.update(id, decree.id, me(bobJoin), { version: decree.version, action: "petition", title: "Branch", text: "Use dev.", reason: "Safer" });
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.deepEqual(pollAlerts(carolJoin), []);
+
+  catchUpAll();
+  channels.decisions.update(id, decree.id, null, { version: petitioned.version, action: "decline_petition", petitionId: petitioned.petitions[0].id, reason: "Stay on main" });
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.equal(pollAlerts(bobJoin).length, 1, "petitioner wakes when petition is declined");
+  assert.deepEqual(pollAlerts(carolJoin), []);
+
+  // 4. Questions, countermands, and summary.refresh_requested.
+  catchUpAll();
+  channels.event(id, "question.created", {
+    question: { id: "Q-1", status: "unanswered", askedBy: bobJoin.self.id, blocksTaskIds: [t4.id] },
+    actorId: bobJoin.self.id,
+  }, bobJoin.self.id, null);
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.deepEqual(pollAlerts(carolJoin), [], "unrelated worker does not wake on Bob's question");
+
+  catchUpAll();
+  channels.event(id, "question.created", {
+    question: { id: "Q-2", status: "unanswered", askedBy: bobJoin.self.id, blocksTaskIds: [t3.id] },
+    actorId: bobJoin.self.id,
+  }, bobJoin.self.id, null);
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.equal(pollAlerts(carolJoin).length, 1, "worker owning blocked task wakes");
+  assert.deepEqual(pollAlerts(daveJoin), []);
+
+  catchUpAll();
+  channels.event(id, "question.answered", {
+    question: { id: "Q-1", status: "human_answered", askedBy: bobJoin.self.id, blocksTaskIds: [t4.id] },
+    actorId: "human",
+  }, "human", null);
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.equal(pollAlerts(bobJoin).length, 1);
+  assert.deepEqual(pollAlerts(carolJoin), []);
+
+  catchUpAll();
+  channels.event(id, "question.countermanded", {
+    question: { id: "Q-1", status: "human_answered", askedBy: bobJoin.self.id, blocksTaskIds: [t4.id] },
+    actorId: "human",
+  }, "human", null);
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.equal(pollAlerts(bobJoin).length, 1);
+  assert.equal(pollAlerts(carolJoin).length, 1, "countermand wakes all active workers");
+
+  // summary.refresh_requested wakes Lead only (both targeted and broadcast).
+  catchUpAll();
+  channels.event(id, "summary.refresh_requested", { reason: "scheduled" }, null, leadJoin.self.id);
+  assert.equal(pollAlerts(leadJoin).length, 1, "team lead wakes on summary.refresh_requested");
+  assert.deepEqual(pollAlerts(bobJoin), []);
+  assert.deepEqual(pollAlerts(carolJoin), []);
+
+  catchUpAll();
+  channels.event(id, "summary.refresh_requested", { reason: "broadcast-check" }, null, null);
+  assert.equal(pollAlerts(leadJoin).length, 1);
+  assert.deepEqual(pollAlerts(bobJoin), [], "non-lead never wakes on summary.refresh_requested even without recipientId");
+  assert.deepEqual(pollAlerts(carolJoin), []);
+
+  // 5. Starvation guard: relevant DM after >200 irrelevant peer broadcasts still wakes Carol.
+  catchUpAll();
+  for (let i = 0; i < 210; i++) {
+    channels.message(id, me(bobJoin), { text: `Unrelated log line ${i}` });
+  }
+  const lateDm = channels.message(id, me(bobJoin), { text: "Carol urgent", to: "Carol" });
+  const carolLate = pollAlerts(carolJoin);
+  assert.deepEqual(carolLate, [{ id: lateDm.id }]);
+});
+
+test("without an orchestrator, agreement proposals wake non-lead workers needing to vote, not intermediate non-settling agrees", (t) => {
+  const { channels, id, add } = store(t);
+  // Alice is oldest -> interim team lead; Bob, Carol, Dave are non-lead workers (needed = ceil(3/2) = 2).
+  const alice = add("Alice"), bob = add("Bob"), carol = add("Carol"), dave = add("Dave");
+  const me = (j) => channels.agent(id, j.self.id);
+  const regs = new Map();
+  for (const j of [alice, bob, carol, dave]) {
+    const a = me(j);
+    const latest = channels.history(id).cursor;
+    regs.set(j.self.id, channels.notifications.register(a, { engine: "antigravity", sessionId: a.sessionName, after: latest }));
+  }
+  const catchUpAll = () => {
+    const latest = channels.history(id).cursor;
+    for (const j of [alice, bob, carol, dave]) channels.recordRead(id, j.self.id, { cursor: latest, hasMore: false });
+  };
+  const pollAlerts = (j) => channels.notifications.read(me(j), regs.get(j.self.id).connectionId).alerts;
+
+  // Proposal by Bob needs lead approval + 2 non-lead votes -> wakes Alice, Carol, Dave.
+  catchUpAll();
+  const d1 = channels.decisions.create(id, me(bob), { kind: "agreement", title: "Lint", text: "Enable lint.", reason: "Quality" });
+  assert.equal(d1.status, "proposed");
+  assert.equal(pollAlerts(alice).length, 1);
+  assert.equal(pollAlerts(carol).length, 1);
+  assert.equal(pollAlerts(dave).length, 1);
+
+  // Bob agrees (1 supporter, still needs Alice + 1 more) -> wakes lead Alice, does not re-spam Carol or Dave.
+  catchUpAll();
+  const d2 = channels.decisions.update(id, d1.id, me(bob), { version: d1.version, action: "agree" });
+  assert.equal(d2.status, "proposed");
+  assert.equal(pollAlerts(alice).length, 1);
+  assert.deepEqual(pollAlerts(carol), []);
+  assert.deepEqual(pollAlerts(dave), []);
+
+  // Alice approves (leadApproved=true, still needs 1 more non-lead supporter) -> does not spam before settling.
+  catchUpAll();
+  const d3 = channels.decisions.update(id, d1.id, me(alice), { version: d2.version, action: "agree" });
+  assert.equal(d3.status, "proposed");
+  assert.deepEqual(pollAlerts(dave), []);
+
+  // Carol agrees -> settles into active -> wakes Alice, Bob, and Dave!
+  catchUpAll();
+  const d4 = channels.decisions.update(id, d1.id, me(carol), { version: d3.version, action: "agree" });
+  assert.equal(d4.status, "active");
+  assert.equal(pollAlerts(alice).length, 1);
+  assert.equal(pollAlerts(bob).length, 1);
+  assert.equal(pollAlerts(dave).length, 1);
+
+  // Promoting an orchestrator emits channel.orchestrator and wakes workers.
+  catchUpAll();
+  channels.orchestrator(id, alice.self.id);
+  assert.ok(pollAlerts(bob).length >= 1);
+  assert.ok(pollAlerts(carol).length >= 1);
+});
+
+test("HTTP long-poll notifications stay quiet on irrelevant peer activity and wake immediately on relevant events", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "council-longpoll-relevance-"));
+  const app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
+  t.after(async () => {
+    await app.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const c = app.channels.create({ title: "Quiet poll" }).channel;
+  const joinMember = (name) => app.channels.join(c.id, {
+    invite: app.channels.channel(c.id).invite,
+    engine: "antigravity",
+    name,
+    sessionName: randomUUID(),
+  });
+  const lead = joinMember("Lead"), bob = joinMember("Bob"), carol = joinMember("Carol");
+  app.channels.orchestrator(c.id, lead.self.id);
+  const latest = app.channels.history(c.id).cursor;
+  const reg = app.channels.notifications.register(app.channels.agent(c.id, carol.self.id), {
+    engine: "antigravity",
+    sessionId: carol.self.sessionName,
+    after: latest,
+  });
+  // Start a 5-second long poll for Carol.
+  let settled = false;
+  const pollPromise = fetch(
+    `${app.url}/api/channels/${c.id}/notifications?connection=${reg.connectionId}&wait=5`,
+    { headers: { Authorization: `Bearer ${carol.token}` } },
+  ).then(async (r) => {
+    settled = true;
+    return r.json();
+  });
+  // Give the long-poll handler time to register its event listener.
+  await new Promise((r) => setTimeout(r, 80));
+  // Post an unrelated broadcast + unrelated task by Bob: Carol's long poll must stay asleep.
+  app.channels.message(c.id, app.channels.agent(c.id, bob.self.id), { text: "Working on unrelated file." });
+  app.channels.tasks.create(c.id, app.channels.agent(c.id, bob.self.id), { title: "Bob's task", assigneeId: bob.self.id });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(settled, false, "irrelevant peer activity must not wake Carol's long poll");
+  // Now send a DM to Carol: long poll wakes promptly with that alert.
+  const dm = app.channels.message(c.id, app.channels.agent(c.id, bob.self.id), { text: "Need your input", to: "Carol" });
+  const page = await pollPromise;
+  assert.deepEqual(page.alerts, [{ id: dm.id }]);
 });

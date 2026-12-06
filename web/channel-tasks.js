@@ -6,11 +6,14 @@ export const taskStatusLabels = {
 export const taskHeading = (task) => `${task.id} · ${task.title}`;
 const deliveryLabels = { implemented: "Implemented", committed: "Committed", live: "Running live", not_applicable: "Not applicable" };
 
-export function createTaskUI({ api, node, getState, refresh, showView, historicalLabel, readOnly }) {
+// Finished tasks, completed or cancelled, are shown on their own tab.
+export const taskFinished = (task) => task.status === "completed" || task.status === "cancelled";
+
+export function createTaskUI({ api, node, getState, getView, refresh, showView, historicalLabel, readOnly }) {
   const $ = (id) => document.getElementById(id);
   const host = $("channel-task-board");
   let renderKey = "", selected = null, channelId = null, sourceMessageId = null;
-  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Shared tasks</h2><p>Assignment requests responsibility. Acceptance makes it explicit.</p></div><button type="button" id="channel-task-new" class="primary">New task</button></div><label class="channel-task-filter">Show <select id="channel-task-filter"><option value="active">Active tasks</option><option value="all">All tasks</option><option value="completed">Completed</option></select></label><div id="channel-task-list" aria-live="polite"></div>`;
+  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Shared tasks</h2><p>Assignment requests responsibility. Acceptance makes it explicit.</p></div><button type="button" id="channel-task-new" class="primary">New task</button></div><div id="channel-task-list" aria-live="polite"></div>`;
   const dialog = document.createElement("dialog");
   dialog.id = "channel-task-dialog"; dialog.className = "channel-dialog channel-task-dialog";
   dialog.setAttribute("aria-labelledby", "channel-task-heading");
@@ -18,7 +21,6 @@ export function createTaskUI({ api, node, getState, refresh, showView, historica
   document.body.append(dialog);
   const name = (id) => id === "human" ? "Human" : getState()?.agents.find((a) => a.id === id)?.name || "Unassigned";
   const err = (text = "") => { $("channel-task-form-error").textContent = text; $("channel-task-form-error").hidden = !text; };
-  $("channel-task-filter").onchange = () => { renderKey = ""; render(); };
   $("channel-task-dismiss").onclick = () => dialog.close();
   function fields() {
     const action = selected ? $("channel-task-action").value : "create";
@@ -89,22 +91,23 @@ export function createTaskUI({ api, node, getState, refresh, showView, historica
     $("channel-task-save").disabled = true;
     try {
       await api(`/channels/${id}/tasks${selected ? "/" + selected.id : ""}`, body);
-      dialog.close(); renderKey = ""; await refresh(); if (getState()?.channel.id === id) showView("tasks");
+      dialog.close(); renderKey = ""; await refresh(); if (getState()?.channel.id === id) showView(getView() === "completed" ? "completed" : "tasks");
     } catch (error) { err(error.message); }
     finally { $("channel-task-save").disabled = false; }
   };
   function render() {
     const state = getState(); if (!state) return;
-    const tasks = state.tasks || [], active = tasks.filter((t) => !["completed", "cancelled"].includes(t.status));
-    $("channel-tasks-tab").textContent = `Tasks (${active.length})`;
+    const tasks = state.tasks || [], active = tasks.filter((t) => !taskFinished(t)), finished = tasks.filter(taskFinished);
+    $("channel-tasks-tab").textContent = `Active tasks (${active.length})`;
+    $("channel-completed-tab").textContent = `Completed tasks (${finished.length})`;
+    const view = getView() === "completed" ? "completed" : "active";
     $("channel-task-new").disabled = readOnly(state.channel);
     if (channelId && channelId !== state.channel.id && dialog.open) dialog.close();
-    const key = JSON.stringify([tasks, state.agents.map((a) => [a.id, a.name, a.leftAt]), readOnly(state.channel), $("channel-task-filter").value]);
+    const key = JSON.stringify([tasks, state.agents.map((a) => [a.id, a.name, a.leftAt]), readOnly(state.channel), view]);
     if (key === renderKey) return; renderKey = key;
     const list = $("channel-task-list"); list.replaceChildren();
-    const filter = $("channel-task-filter").value;
-    const visible = filter === "all" ? tasks : filter === "completed" ? tasks.filter((t) => t.status === "completed") : active;
-    if (!visible.length) list.append(node("p", filter === "active" ? "No active tasks. Add a deliverable and assign it when ready." : "No tasks in this view.", "channel-help"));
+    const visible = view === "completed" ? finished : active;
+    if (!visible.length) list.append(node("p", view === "active" ? "No active tasks. Add a deliverable and assign it when ready." : "No completed or cancelled tasks yet.", "channel-help"));
     for (const task of visible) {
       const card = node("article", undefined, "channel-task-card"); card.dataset.taskId = task.id;
       const heading = node("div", undefined, "channel-task-title-row");

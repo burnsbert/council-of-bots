@@ -1,5 +1,6 @@
 import { createChannelUI } from "./channels.js";
 import { createFolderPicker } from "./folder-picker.js";
+import { readList } from "./markdown-lists.js";
 import { roundProgress } from "./round-progress.js";
 import { createReadReceipts } from "./read-receipts.js";
 import { archivedFilter, loadSearchOptions, saveSearchOption, splitArchived } from "./archived-filter.js";
@@ -247,29 +248,19 @@ function renderMarkdown(source) {
       continue;
     }
 
-    // Unordered list
-    if (/^\s*[-*+]\s+/.test(line)) {
-      const ul = node("ul");
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+    // List: numbered or bulleted, with what is indented under each item nested in it
+    const list = readList(lines, i);
+    if (list) {
+      const el = node(list.ordered ? "ol" : "ul");
+      if (list.ordered && list.start !== 1) el.start = list.start;
+      for (const item of list.items) {
         const li = node("li");
-        appendInlineMarkdown(li, lines[i].replace(/^\s*[-*+]\s+/, ""));
-        ul.append(li);
-        i++;
+        appendInlineMarkdown(li, item.text);
+        if (item.body.some((l) => l.trim())) li.append(renderMarkdown(item.body.join("\n")));
+        el.append(li);
       }
-      frag.append(ul);
-      continue;
-    }
-
-    // Ordered list
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const ol = node("ol");
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        const li = node("li");
-        appendInlineMarkdown(li, lines[i].replace(/^\s*\d+\.\s+/, ""));
-        ol.append(li);
-        i++;
-      }
-      frag.append(ol);
+      frag.append(el);
+      i = list.next;
       continue;
     }
 

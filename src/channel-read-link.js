@@ -78,6 +78,9 @@ export function describeEvent(e, me, nameOf) {
   }
   if (e.type.startsWith("question.")) {
     const q = p.question || {}, action = e.type.slice(9);
+    if (action === "working_answer_due") {
+      return `question ${oneLine(q.id)} (${quote(q.title)}) has been unanswered for 10 minutes [question ${oneLine(q.id)} v${q.version}]: as orchestrator, you may submit a working answer via POST /questions/${oneLine(q.id)} with {"version":${q.version},"action":"orchestrator_answer",...} (human can countermand later)`;
+    }
     let line = `question ${oneLine(action)} by ${who(p.actorId)}: ${quote(q.title)}, ${oneLine(q.status)} [question ${oneLine(q.id)} v${q.version}]`;
     if (["created", "edited"].includes(action) && q.prompt) line += `\n  ${indent(q.prompt)}`;
     if (["answered", "countermanded"].includes(action) && q.answer) {

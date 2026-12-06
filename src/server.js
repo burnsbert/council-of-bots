@@ -157,6 +157,7 @@ export async function startServer({
   try {
     channels = new Channels(root);
     channels.summary.start();
+    channels.questions.start();
   } catch (error) {
     await teamPlanner.close();
     await participants.close();

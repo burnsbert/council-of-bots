@@ -1,0 +1,101 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Channels } from "../src/channels.js";
+import { ChannelContinue } from "../src/channel-continue.js";
+import { channelFolder } from "../src/session-access.js";
+
+function fixture(t, turn = async () => "# Handoff\nVerify the release.") {
+  const root = mkdtempSync(join(tmpdir(), "council-continue-test-"));
+  const channels = new Channels(root, { identityResolver: { resolve: () => ({}) } });
+  const source = channels.create({ title: "Release", purpose: "Verify release.", projectPath: root }).channel.id;
+  const agent = channels.join(source, { invite: channels.channel(source).invite, engine: "codex", sessionName: "fixture" }).self;
+  channels.message(source, null, { text: "Public direction." });
+  channels.message(source, agent, { to: "human", text: "PRIVATE-DIRECTION" });
+  channels.tasks.create(source, agent, { title: "Check release" });
+  const sessions = [];
+  const flow = new ChannelContinue(channels, {
+    catalog: { resolve: async () => ({ engine: { executable: {} }, model: { defaultEffort: "medium" } }) },
+    sessionFactory: (config) => {
+      const session = { config, stops: 0, start: async () => {}, turn, stop: async () => { session.stops++; } };
+      sessions.push(session);
+      return session;
+    },
+  });
+  t.after(async () => { await flow.close(); channels.close(); rmSync(root, { recursive: true, force: true }); });
+  return { channels, flow, source, dir: channelFolder(root, source), sessions };
+}
+
+test("continuing requires an ended channel and reuses the selected document without a supervisor", async (t) => {
+  const { channels, flow, source, dir, sessions } = fixture(t);
+  assert.throws(() => flow.preview(source), { status: 409 });
+  writeFileSync(join(dir, "HANDOFF-final.md"), "# Ready");
+  channels.end(source);
+  const preview = flow.preview(source);
+  assert.equal(preview.openTasksCount, 1);
+  assert.equal(preview.hasHandoff, true);
+  const input = { key: "retry", handoffId: preview.handoffFiles[0].id };
+  const result = await flow.continue(source, input);
+  assert.deepEqual(await flow.continue(source, input), result);
+  assert.equal(sessions.length, 0);
+  assert.equal(readFileSync(join(channelFolder(channels.root, result.channelId), result.handoffFile), "utf8"), "# Ready");
+  const fresh = channels.snapshot(result.channelId);
+  assert.equal(fresh.agents.length, 0);
+  assert.deepEqual(fresh.tasks, []);
+  assert.equal(fresh.channel.projectPath, channels.root);
+  assert.ok(fresh.channel.purpose.includes(source));
+  assert.ok(fresh.channel.purpose.includes(result.handoffFile));
+});
+
+test("one transient supervisor uses public data, joins no channel, stops, and writes both handoffs", async (t) => {
+  let resolveTurn, prompt, started;
+  const ready = new Promise((resolve) => { started = resolve; });
+  const { channels, flow, source, dir, sessions } = fixture(t, (text) => {
+    prompt = text;
+    started();
+    return new Promise((resolve) => { resolveTurn = resolve; });
+  });
+  channels.end(source);
+  assert.equal(flow.preview(source).hasHandoff, false);
+  const input = { key: "same", engine: "codex", model: "demo", effort: "high" };
+  const a = flow.continue(source, input), b = flow.continue(source, input);
+  await ready;
+  await assert.rejects(flow.continue(source, { ...input, key: "other" }), { status: 409 });
+  assert.ok(prompt.includes("Public direction."));
+  assert.ok(!prompt.includes("PRIVATE-DIRECTION"));
+  assert.ok(!prompt.includes(channels.channel(source).invite));
+  assert.ok(!prompt.includes(channels.root));
+  resolveTurn("# Handoff\nNext step.");
+  const [result, repeated] = await Promise.all([a, b]);
+  assert.deepEqual(result, repeated);
+  assert.equal(sessions.length, 1);
+  assert.equal(sessions[0].config.effort, "high");
+  assert.equal(sessions[0].config.setupOnly, true);
+  assert.equal(sessions[0].stops, 1);
+  assert.equal(existsSync(sessions[0].config.workspace), false);
+  for (const folder of [dir, channelFolder(channels.root, result.channelId)])
+    assert.equal(readFileSync(join(folder, "HANDOFF.md"), "utf8"), "# Handoff\nNext step.\n");
+  assert.equal(channels.snapshot(result.channelId).agents.length, 0);
+});
+
+test("failed model or registration leaves the source intact, without a new channel or orphan files", async (t) => {
+  let failTurn = true;
+  const { channels, flow, source, dir, sessions } = fixture(t, () => {
+    if (failTurn) throw new Error("Model unavailable");
+    return "# Handoff";
+  });
+  channels.end(source);
+  const input = { key: "resubmit", engine: "codex", model: "demo" };
+  await assert.rejects(flow.continue(source, input), /Model unavailable/);
+  assert.equal(sessions[0].stops, 1);
+  failTurn = false;
+  channels.files = { findHandoffFiles: () => [], list: () => [], registerHandoff: () => { throw new Error("File registration failed"); } };
+  await assert.rejects(flow.continue(source, input), /File registration failed/);
+  assert.equal(sessions[1].stops, 1);
+  assert.deepEqual(readdirSync(dir), []);
+  assert.equal(channels.get("SELECT COUNT(*) n FROM channels").n, 1);
+  channels.files = undefined;
+  assert.ok((await flow.continue(source, input)).channelId);
+});

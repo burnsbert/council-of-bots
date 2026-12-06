@@ -113,7 +113,8 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
       header.append(title, node("span", CATEGORY_LABELS[f.category] || f.category, `channel-task-state channel-file-category channel-file-${f.category}`));
       card.append(header);
       if (f.description) card.append(node("p", f.description, "channel-task-text"));
-      card.append(node("code", locationLabel(f), "channel-file-path"));
+      // The path says where the file is; it is left out when the title already says it.
+      if (locationLabel(f) !== f.title) card.append(node("code", locationLabel(f), "channel-file-path"));
       const meta = [authorLabel(f), f.taskId && `Task ${f.taskId}`, f.modifiedAt && `Modified ${new Date(f.modifiedAt).toLocaleString()}`, sizeLabel(f.size)].filter(Boolean).join(" · ");
       card.append(node("small", f.missing ? `${meta} · file no longer exists` : meta));
       const actions = node("div", undefined, "channel-file-actions");

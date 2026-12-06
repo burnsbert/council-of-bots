@@ -23,7 +23,7 @@ export class ChannelSummary {
     return {
       goals: "", progress: "", updatedAt: null, updatedBy: null, updatedByName: null,
       intervalMinutes: DEFAULT_INTERVAL_MINUTES, lastEventIdAtUpdate: 0,
-      refreshRequestedAt: null, refreshRequestedBy: null, refreshReason: null, refreshPending: false,
+      refreshRequestedAt: null, refreshRequestedBy: null, refreshReason: null, refreshRequestedFor: null, refreshPending: false,
     };
   }
   read(channelId) {
@@ -39,7 +39,14 @@ export class ChannelSummary {
   // time comparison: both can happen in the same millisecond.
   present(channelId, data) {
     const { refreshPending, ...rest } = data;
-    return { channelId, ...rest, pending: !!refreshPending };
+    return { channelId, ...rest, pending: this.waiting(channelId, data) };
+  }
+  // Still waiting on the lead who was asked. A lead who left or stopped leading
+  // will not answer, so the request no longer holds up Update now or the
+  // scheduler. Requests from before the lead was recorded keep waiting.
+  waiting(channelId, data) {
+    if (!data.refreshPending) return false;
+    return data.refreshRequestedFor == null || data.refreshRequestedFor === this.channels.teamLeadId(channelId);
   }
   get(channelId) {
     this.channels.channel(channelId);
@@ -95,7 +102,7 @@ export class ChannelSummary {
   ask(channelId, by, reason) {
     const leadId = this.channels.teamLeadId(channelId);
     if (!leadId) fail(409, "There is no team lead to update the summary");
-    const data = { ...this.read(channelId), refreshRequestedAt: this.channels.now(), refreshRequestedBy: by, refreshReason: reason, refreshPending: true };
+    const data = { ...this.read(channelId), refreshRequestedAt: this.channels.now(), refreshRequestedBy: by, refreshReason: reason, refreshRequestedFor: leadId, refreshPending: true };
     this.write(channelId, data);
     this.channels.event(channelId, "summary.refresh_requested", { reason, requestedBy: by, leadId }, by === "human" ? "human" : null, leadId);
     return this.present(channelId, data);
@@ -110,14 +117,23 @@ export class ChannelSummary {
     if (!data.intervalMinutes) return false;
     const interval = data.intervalMinutes * MINUTE, now = this.channels.now();
     if (now - (data.updatedAt ?? channel.createdAt) < interval) return false;
-    if (data.refreshPending && now - data.refreshRequestedAt < interval) return false;
+    if (this.waiting(channel.id, data) && now - data.refreshRequestedAt < interval) return false;
     if (!this.channels.teamLeadId(channel.id)) return false;
     return this.changedSince(channel.id, data.lastEventIdAtUpdate);
+  }
+  // A request whose lead left or stopped leading, passed on to the new lead:
+  // the human, or the schedule, already asked for it.
+  orphaned(channel) {
+    const data = this.read(channel.id);
+    return data.refreshPending && data.refreshRequestedFor != null && !this.waiting(channel.id, data) && !!this.channels.teamLeadId(channel.id);
   }
   // One pass of the scheduler over active channels.
   tick() {
     for (const channel of this.channels.all("SELECT id,createdAt FROM channels WHERE endedAt IS NULL AND pausedAt IS NULL AND archived=0")) {
-      try { if (this.due(channel)) this.ask(channel.id, "scheduler", "scheduled"); }
+      try {
+        if (this.orphaned(channel)) { const data = this.read(channel.id); this.ask(channel.id, data.refreshRequestedBy, data.refreshReason); }
+        else if (this.due(channel)) this.ask(channel.id, "scheduler", "scheduled");
+      }
       catch { /* one channel's trouble must not stop the others */ }
     }
   }

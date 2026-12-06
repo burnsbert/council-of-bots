@@ -62,16 +62,23 @@ test("protected channel access survives process resets, preserves identity, and 
   assert.equal(customTask.id, "STAI-42");
   const completedCustom = await channelRequest({ accessFile, path: "/tasks/STAI-42", method: "POST", body: { version: customTask.version, action: "accept" } });
   assert.equal(completedCustom.status, "in_progress");
+  // Legal custom IDs with internal dots (e.g. Release..2) work identically across HTTP and channelRequest.
+  const dottedTask = await channelRequest({ accessFile, path: "/tasks", method: "POST", body: { id: "Release..2", title: "Dotted ID task", assigneeId: member.self.id } });
+  assert.equal(dottedTask.id, "Release..2");
+  assert.equal((await call("/tasks/Release..2", undefined, member.token)).data.id, "Release..2");
+  assert.equal((await channelRequest({ accessFile, path: "/tasks/Release..2" })).id, "Release..2");
+  assert.equal((await channelRequest({ accessFile, path: "/tasks/Release..2", method: "POST", body: { version: dottedTask.version, action: "accept" } })).status, "in_progress");
   const roled = await channelRequest({ accessFile, path: "/roles", method: "POST", body: { roles: ["API Work"] } });
   assert.ok(roled.roles.includes("API Work"));
   for (const okPath of [
-    "", "/history?after=0", "/roles", "/tasks", "/tasks/COB-7", "/tasks/STAI-42", "/tasks/v1.2_fix",
+    "", "/history?after=0", "/roles", "/tasks", "/tasks/COB-7", "/tasks/STAI-42", "/tasks/v1.2_fix", "/tasks/Release..2",
     "/questions", "/questions/Q-1", "/summary", "/summary/config", "/summary/refresh",
     "/files", "/files/abc123def", "/files/abc123def/content",
   ]) assert.equal(isSupportedChannelPath(okPath), true, `expected allowed: ${okPath}`);
   for (const badPath of [
     "//example.com", "/../join", "/join", "/invite", "/restore-access", "/delete", "/end", "/orchestrator",
-    "/history#x", "/tasks/..", "/tasks/a..b", "/tasks/COB-7/extra", "/questions/a..b", "/files/a..b/content", "/files/abc/raw",
+    "/history#x", "/tasks/.", "/tasks/..", "/tasks/..hidden", "/tasks/../delete", "/tasks/COB-7/extra",
+    "/questions/..", "/files/../content", "/files/./content", "/files/abc/raw",
   ]) {
     assert.equal(isSupportedChannelPath(badPath), false, `expected rejected: ${badPath}`);
     await assert.rejects(channelRequest({ accessFile, path: badPath }), /supported path/);

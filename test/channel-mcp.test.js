@@ -155,6 +155,11 @@ test("council-of-bots mcp exposes typed work-channel tools via accessFile alongs
   const customAccepted = await invoke("channel_task_update", { taskId: "STAI-7", version: customTask.version, action: "accept" });
   assert.equal(customAccepted.status, "in_progress");
 
+  const dottedTask = await invoke("channel_task_create", { id: "Release..2", title: "Dotted custom ID via MCP", assigneeId: alice.self.id });
+  assert.equal(dottedTask.id, "Release..2");
+  const dottedAccepted = await invoke("channel_task_update", { taskId: "Release..2", version: dottedTask.version, action: "accept" });
+  assert.equal(dottedAccepted.status, "in_progress");
+
   // Decisions via MCP.
   const createdDecision = await invoke("channel_decision_create", {
     title: "Prefer local MCP",

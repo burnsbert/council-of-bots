@@ -79,3 +79,54 @@ test("questions are scoped, linked to real tasks, and immutable after withdrawal
   assert.throws(() => ask(), { status: 409 });
   assert.equal(questions.list(id).length, 2);
 });
+
+test("the deadline wakes only the active orchestrator once per version, including across restart", (t) => {
+  const { c, id, asker, other, ask, update, advance, questions } = setup(t);
+  const reminders = [];
+  c.on("event", (event) => { if (event.type === "question.working_answer_due") reminders.push(event); });
+  const q = ask();
+  c.orchestrator(id, other.id);
+  advance(599999);
+  questions.tick();
+  assert.equal(reminders.length, 0);
+  advance(1);
+  questions.tick();
+  const restarted = new ChannelQuestions(c);
+  restarted.tick();
+  assert.equal(reminders.length, 1);
+  assert.equal(reminders[0].recipientId, other.id);
+  assert.equal(reminders[0].payload.question.version, q.version);
+  assert.ok(!c.history(id, asker).events.some((e) => e.id === reminders[0].id));
+  const edited = update(q, asker, "edit", { prompt: "New options?" });
+  c.orchestrator(id, null);
+  advance(600000);
+  restarted.tick();
+  assert.equal(reminders.length, 1);
+  c.orchestrator(id, asker.id);
+  c.pause(id, true);
+  restarted.tick();
+  assert.equal(reminders.length, 1);
+  c.pause(id, false);
+  restarted.tick();
+  assert.equal(reminders.length, 2);
+  assert.equal(reminders[1].recipientId, asker.id);
+  assert.equal(reminders[1].payload.question.version, edited.version);
+});
+
+test("answered, withdrawn and ended questions never trigger deadline notifications", (t) => {
+  const { c, id, asker, ask, update, advance, questions } = setup(t);
+  c.orchestrator(id, asker.id);
+  update(ask(), null, "answer", { text: "Approved" });
+  update(ask(), asker, "withdraw");
+  advance(600000);
+  questions.tick();
+  ask();
+  c.end(id);
+  advance(600000);
+  questions.tick();
+  assert.equal(c.get("SELECT COUNT(*) n FROM channel_events WHERE type='question.working_answer_due'").n, 0);
+  questions.start();
+  assert.equal(questions.timer.hasRef(), false);
+  questions.close();
+  assert.equal(questions.timer, null);
+});

@@ -47,8 +47,11 @@ export class ChannelContinue {
   preview(id) {
     const source = this.ended(id);
     const handoffFiles = this.handoffs(id).map(({ id, title, relPath }) => ({ id, title, relPath }));
+    const continuations = this.channels.all(`SELECT c.id AS channelId,c.title,c.createdAt,c.endedAt,c.archived
+      FROM channel_continuations link JOIN channels c ON c.id=link.child
+      WHERE link.parent=? ORDER BY c.createdAt DESC,link.rowid DESC`, id);
     return {
-      title: source.title, projectPath: source.projectPath, hasHandoff: handoffFiles.length > 0, handoffFiles,
+      continuations, title: source.title, projectPath: source.projectPath, hasHandoff: handoffFiles.length > 0, handoffFiles,
       summary: this.channels.summary?.get(id) ?? null,
       openTasksCount: this.channels.tasks.list(id).filter((t) => !["completed", "cancelled"].includes(t.status)).length,
       activeDecisionsCount: this.channels.decisions.list(id).filter((d) => d.status === "active").length,

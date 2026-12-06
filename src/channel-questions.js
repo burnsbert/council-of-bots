@@ -33,6 +33,51 @@ export class ChannelQuestions {
       channelId TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
       id TEXT NOT NULL COLLATE NOCASE, version INTEGER NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(channelId,id))`);
+    if (!channels.all("PRAGMA table_info(channel_questions)").some((col) => col.name === "notifiedVersion"))
+      channels.db.exec("ALTER TABLE channel_questions ADD COLUMN notifiedVersion INTEGER NOT NULL DEFAULT 0");
+    this.timer = null;
+    channels.once("closing", () => this.close());
+  }
+
+  // Persist the wake and its version marker together. A restart, a second
+  // tick, or a second server must not issue the same reminder twice.
+  tick() {
+    const c = this.channels;
+    const events = [];
+    c.db.exec("BEGIN IMMEDIATE");
+    try {
+      const due = c.all(`SELECT q.channelId,q.id,q.version,q.data,ch.orchestratorId
+        FROM channel_questions q
+        JOIN channels ch ON ch.id=q.channelId
+        JOIN agents a ON a.id=ch.orchestratorId AND a.channelId=ch.id AND a.leftAt IS NULL
+        WHERE ch.endedAt IS NULL AND ch.pausedAt IS NULL AND ch.archived=0
+        AND q.notifiedVersion<>q.version AND json_extract(q.data,'$.status')='unanswered'
+        AND json_extract(q.data,'$.askedAt')<=?`, c.now() - WORKING_ANSWER_DELAY);
+      for (const row of due) {
+        c.run("UPDATE channel_questions SET notifiedVersion=? WHERE channelId=? AND id=?", row.version, row.channelId, row.id);
+        events.push(c.event(row.channelId, "question.working_answer_due",
+          { question: JSON.parse(row.data) }, null, row.orchestratorId, false));
+      }
+      c.db.exec("COMMIT");
+    } catch (error) {
+      c.db.exec("ROLLBACK");
+      throw error;
+    }
+    for (const event of events) c.emit("event", event);
+  }
+
+  start(intervalMs = 5000) {
+    this.close();
+    this.timer = setInterval(() => {
+      try { this.tick(); }
+      catch (error) { process.emitWarning(`Could not schedule question reminders: ${error.message}`); }
+    }, intervalMs);
+    this.timer.unref();
+  }
+
+  close() {
+    clearInterval(this.timer);
+    this.timer = null;
   }
 
   list(channelId) {
@@ -55,7 +100,7 @@ export class ChannelQuestions {
       const actorId = c.tasks.actor(channelId, agent);
       const result = change(actorId, c.now());
       question = result.question;
-      c.run(`INSERT INTO channel_questions VALUES(?,?,?,?) ON CONFLICT(channelId,id)
+      c.run(`INSERT INTO channel_questions(channelId,id,version,data) VALUES(?,?,?,?) ON CONFLICT(channelId,id)
         DO UPDATE SET version=excluded.version,data=excluded.data`,
         channelId, question.id, question.version, JSON.stringify(question));
       event = c.event(channelId, "question." + result.action, { question, actorId }, actorId, null, false);

@@ -99,3 +99,20 @@ test("failed model or registration leaves the source intact, without a new chann
   channels.files = undefined;
   assert.ok((await flow.continue(source, input)).channelId);
 });
+
+test("preview lets the human return to actual child channels with their current names and states", async (t) => {
+  const { channels, flow, source, dir } = fixture(t);
+  writeFileSync(join(dir, "HANDOFF.md"), "# Next");
+  channels.end(source);
+  assert.deepEqual(flow.preview(source).continuations, []);
+  const first = await flow.continue(source, { key: "first" });
+  const second = await flow.continue(source, { key: "second" });
+  channels.renameChannel(first.channelId, "Release verification");
+  channels.end(first.channelId);
+  const children = flow.preview(source).continuations;
+  assert.deepEqual(children.map((child) => child.channelId), [second.channelId, first.channelId]);
+  assert.equal(children[0].endedAt, null);
+  assert.equal(children[1].title, "Release verification");
+  assert.ok(children[1].endedAt);
+  assert.deepEqual(flow.preview(first.channelId).continuations, []);
+});

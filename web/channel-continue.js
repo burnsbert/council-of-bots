@@ -6,6 +6,7 @@ export function createContinueUI({ api, getState, getEngines, onCreated }) {
   dialog.setAttribute("aria-labelledby", "continue-channel-heading");
   dialog.innerHTML = `<form><h2 id="continue-channel-heading">Continue in a new channel</h2>
     <p data-project></p><p data-summary></p>
+    <section data-previous hidden><h3>Existing continuations</h3><ul></ul></section>
     <label data-existing hidden>Handoff file<select name="handoff"></select></label>
     <fieldset hidden><legend>Handoff supervisor</legend>
       <p>No handoff was found. The supervisor writes one from the channel’s shared history and then stops.</p>
@@ -23,6 +24,7 @@ export function createContinueUI({ api, getState, getEngines, onCreated }) {
   const status = form.querySelector("[role=status]");
   const error = form.querySelector("[role=alert]");
   const supervisor = form.querySelector("fieldset");
+  const previous = form.querySelector("[data-previous]");
   const existing = form.querySelector("[data-existing]");
   let engines = [], source = null, requestKey = null, sending = false, generation = 0;
   cancel.onclick = () => dialog.close();
@@ -48,7 +50,8 @@ export function createContinueUI({ api, getState, getEngines, onCreated }) {
     source = getState().channel.id;
     requestKey = crypto.randomUUID();
     engines = [];
-    supervisor.hidden = existing.hidden = true;
+    supervisor.hidden = existing.hidden = previous.hidden = true;
+    submit.textContent = "Continue";
     error.textContent = "";
     status.textContent = "Checking for a handoff…";
     form.querySelector("[data-project]").textContent = getState().channel.title;
@@ -61,6 +64,23 @@ export function createContinueUI({ api, getState, getEngines, onCreated }) {
       if (generation !== version) return;
       form.querySelector("[data-summary]").textContent =
         `${preview.openTasksCount} open tasks · ${preview.activeDecisionsCount} active decisions`;
+      const list = previous.querySelector("ul");
+      list.replaceChildren();
+      for (const child of preview.continuations ?? []) {
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.href = `#channel=${child.channelId}`;
+        link.textContent = child.title;
+        link.onclick = (event) => {
+          if (sending) event.preventDefault();
+          else dialog.close();
+        };
+        const state = child.archived ? "Archived" : child.endedAt != null ? "Ended" : "Active";
+        item.append(link, document.createTextNode(` · ${state} · ${new Date(child.createdAt).toLocaleString()}`));
+        list.append(item);
+      }
+      previous.hidden = !list.childElementCount;
+      if (!previous.hidden) submit.textContent = "Create another channel";
       if (preview.hasHandoff) {
         existing.hidden = false;
         handoff.replaceChildren(...preview.handoffFiles.map((f) => new Option(f.relPath || f.title, f.id)));

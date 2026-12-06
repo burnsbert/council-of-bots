@@ -85,7 +85,7 @@ const CHANNEL_PATH_RE =
   /^(?:\/(?:history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|summary(?:\/(?:config|refresh))?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?))?(?:\?[^#\s]*)?$/;
 export function isSupportedChannelPath(path) {
   if (typeof path !== "string" || !CHANNEL_PATH_RE.test(path)) return false;
-  return !path.split("?", 1)[0].includes("..");
+  return !path.split("?", 1)[0].split("/").some((segment) => segment === "." || segment === "..");
 }
 export async function channelRequest(input) {
   const data = await readChannelAccess(input), token = data.token;

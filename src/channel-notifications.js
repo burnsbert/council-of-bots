@@ -74,10 +74,15 @@ export class ChannelNotifications {
     if (!columns.has("verificationDeadline")) channels.db.exec("ALTER TABLE channel_notifications ADD COLUMN verificationDeadline INTEGER");
     // The cursor of the alert the agent hasn't answered by reading, if any.
     if (!columns.has("ringAt")) channels.db.exec("ALTER TABLE channel_notifications ADD COLUMN ringAt INTEGER");
+    // Notification scan watermark: lets idle workers skip already-inspected
+    // irrelevant events without advancing agents.readThrough or read receipts.
+    if (!columns.has("scannedThrough")) channels.db.exec("ALTER TABLE channel_notifications ADD COLUMN scannedThrough INTEGER NOT NULL DEFAULT 0");
+    if (!columns.has("scannedReadThrough")) channels.db.exec("ALTER TABLE channel_notifications ADD COLUMN scannedReadThrough INTEGER NOT NULL DEFAULT 0");
+    if (!columns.has("scannedLead")) channels.db.exec("ALTER TABLE channel_notifications ADD COLUMN scannedLead INTEGER");
     // A restart rings agents in active channels again: an alert sent before it
     // may never have arrived, and its agent would wait without another one.
     // Agents with nothing unread get no alert.
-    channels.db.exec(`UPDATE channel_notifications SET ringAt=NULL WHERE ringAt IS NOT NULL AND agentId IN
+    channels.db.exec(`UPDATE channel_notifications SET ringAt=NULL,scannedThrough=0,scannedReadThrough=0,scannedLead=NULL WHERE agentId IN
       (SELECT a.id FROM agents a JOIN channels c ON c.id=a.channelId WHERE a.leftAt IS NULL AND c.endedAt IS NULL AND c.archived=0)`);
   }
   status(agent) {
@@ -346,6 +351,7 @@ export class ChannelNotifications {
       return false;
     }
     if (event.type.startsWith("question.")) {
+      if (event.type === "question.working_answer_due") return false;
       const question = event.payload?.question || event.payload;
       if (!question) return false;
       if (event.type === "question.countermanded") return true;
@@ -395,8 +401,16 @@ export class ChannelNotifications {
     const channel = this.channels.channel(agent.channelId);
     const teamLeadId = this.channels.teamLeadId(agent.channelId);
     const context = this.relevanceContext(channel, member, teamLeadId);
+    const leadFlag = context.isLead ? 1 : 0;
+    // Reuse the scan watermark only while role is unchanged and readThrough has
+    // not been rewound (e.g. Codex reconnect replay). Never modifies readThrough.
+    const watermarkValid =
+      row.scannedLead === leadFlag &&
+      row.scannedThrough > member.readThrough &&
+      member.readThrough >= row.scannedReadThrough;
+    const start = watermarkValid ? row.scannedThrough : member.readThrough;
     const alerts = [];
-    let after = member.readThrough;
+    let after = start;
     while (after < latest && alerts.length < 100) {
       const rows = this.channels.all(
         `SELECT id,type,authorId,recipientId,payload FROM channel_events WHERE channelId=? AND id>? AND id<=?
@@ -419,6 +433,24 @@ export class ChannelNotifications {
         if (alerts.length >= 100) break;
       }
       if (rows.length < 200) break;
+    }
+    const nextWatermark = alerts.length ? alerts[0].id - 1 : latest;
+    if (
+      nextWatermark > member.readThrough &&
+      (!watermarkValid || nextWatermark > start)
+    ) {
+      this.channels.run(
+        "UPDATE channel_notifications SET scannedThrough=?,scannedReadThrough=?,scannedLead=? WHERE agentId=?",
+        nextWatermark,
+        member.readThrough,
+        leadFlag,
+        agent.id,
+      );
+    } else if (!watermarkValid && row.scannedThrough !== 0) {
+      this.channels.run(
+        "UPDATE channel_notifications SET scannedThrough=0,scannedReadThrough=0,scannedLead=NULL WHERE agentId=?",
+        agent.id,
+      );
     }
     return {
       cursor: latest,

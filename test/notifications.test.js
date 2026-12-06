@@ -985,3 +985,71 @@ test("HTTP long-poll notifications stay quiet on irrelevant peer activity and wa
   const page = await pollPromise;
   assert.deepEqual(page.alerts, [{ id: dm.id }]);
 });
+
+test("notification scan watermark keeps repeated idle polls bounded without advancing readThrough, and resets on reconnect rewind or role change", (t) => {
+  const { channels, id, add } = store(t);
+  const lead = add("Lead"), bob = add("Bob"), carol = add("Carol");
+  channels.orchestrator(id, lead.self.id);
+  const me = (j) => channels.agent(id, j.self.id);
+  const humanEarly = channels.message(id, null, { text: "Early human note" });
+  const baseline = channels.history(id).cursor;
+  const reg = channels.notifications.register(me(carol), {
+    engine: "antigravity",
+    sessionId: me(carol).sessionName,
+    after: baseline,
+  });
+  assert.equal(me(carol).readThrough, baseline);
+
+  // Create a long backlog of 220 irrelevant events for Carol.
+  for (let i = 0; i < 220; i++) {
+    channels.message(id, me(bob), { text: `Peer chatter ${i}` });
+  }
+
+  let relevanceChecks = 0;
+  const origCheck = channels.notifications.isRelevantEvent.bind(channels.notifications);
+  channels.notifications.isRelevantEvent = (...args) => {
+    relevanceChecks++;
+    return origCheck(...args);
+  };
+
+  // First poll scans the 220 irrelevant events, returns 0 alerts, and leaves readThrough & receipts untouched.
+  const first = channels.notifications.read(me(carol), reg.connectionId);
+  assert.deepEqual(first.alerts, []);
+  assert.equal(relevanceChecks, 220);
+  assert.equal(me(carol).readThrough, baseline, "alert scan must not advance readThrough");
+  assert.equal(channels.history(id).events.find((e) => e.id === humanEarly.id).seenBy.length, 0);
+
+  // Second poll with no new activity does bounded work: zero event scans!
+  relevanceChecks = 0;
+  const second = channels.notifications.read(me(carol), reg.connectionId);
+  assert.deepEqual(second.alerts, []);
+  assert.equal(relevanceChecks, 0, "second idle poll must not re-scan ignored backlog");
+  assert.equal(me(carol).readThrough, baseline);
+
+  // One new relevant DM causes ONLY that 1 new event to be scanned.
+  const dm = channels.message(id, me(bob), { text: "Direct ping", to: "Carol" });
+  relevanceChecks = 0;
+  const third = channels.notifications.read(me(carol), reg.connectionId);
+  assert.deepEqual(third.alerts, [{ id: dm.id }]);
+  assert.equal(relevanceChecks, 1, "poll after watermark only inspects new events");
+  assert.equal(me(carol).readThrough, baseline);
+
+  // Full history still includes the entire ignored backlog plus the new DM.
+  const full = channels.history(id, me(carol), baseline, 500);
+  assert.equal(full.events.length, 221);
+  assert.equal(full.events.at(-1).id, dm.id);
+
+  // Rewind agents.readThrough (simulating Codex reconnect replay): watermark invalidates and replays humanEarly.
+  channels.run("UPDATE agents SET readThrough=? WHERE id=?", humanEarly.id - 1, carol.self.id);
+  const replayed = channels.notifications.read(me(carol), reg.connectionId);
+  assert.ok(replayed.alerts.some((a) => a.id === humanEarly.id), "reconnect rewind must invalidate scan watermark");
+
+  // Role flip (worker -> orchestrator/team lead): watermark invalidates so unread teammate activity wakes the new lead.
+  const latestNow = channels.get("SELECT MAX(id) AS n FROM channel_events WHERE channelId=?", id).n;
+  channels.recordRead(id, carol.self.id, { cursor: latestNow, hasMore: false });
+  const peerAfter = channels.message(id, me(bob), { text: "Teammate update during build" });
+  assert.deepEqual(channels.notifications.read(me(carol), reg.connectionId).alerts, []);
+  channels.orchestrator(id, carol.self.id);
+  const asLead = channels.notifications.read(me(carol), reg.connectionId);
+  assert.ok(asLead.alerts.some((a) => a.id === peerAfter.id), "becoming lead must invalidate worker scan watermark");
+});

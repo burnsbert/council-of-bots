@@ -78,9 +78,11 @@ export function createSummaryUI({ api, node, getState, renderMarkdown, readOnly 
       if (id !== channelId) { summary = null; renderKey = ""; stale = true; }
       if (visible && stale) load(id); else draw();
     },
-    // A summary.* event arrived: fetch now if the tab is open, else when it opens.
+    // A summary.* event arrived, or the lead may have changed (a pending request
+    // to a lead who left no longer holds up Update now): fetch now if the tab is
+    // open, else when it opens.
     event(e) {
-      if (!e.type.startsWith("summary.")) return;
+      if (!e.type.startsWith("summary.") && !["agent.left", "channel.orchestrator"].includes(e.type)) return;
       stale = true;
       if (!host.hidden && getState()?.channel.id) load(getState().channel.id);
     },

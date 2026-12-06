@@ -204,3 +204,22 @@ test("the files routes list, preview and stream raw bytes under headers that sto
   assert.equal(filesReadable("files"), true); assert.equal(filesReadable(`files/${page.id}/raw`), true);
   assert.equal(filesReadable("files/x/raw"), false); assert.equal(filesReadable("tasks"), false);
 });
+
+test("a channel folder redirected elsewhere fails closed for listing, registering, previews and raw", (t) => {
+  const { c, id, files, folder, outside, put, alice } = fixture(t);
+  put(folder, "notes.md", "mine");
+  const [before] = files.list(id);
+  // An agent swaps the whole channel folder for a link to another folder.
+  put(outside, "notes.md", "elsewhere"); put(outside, "HANDOFF.md");
+  rmSync(folder, { recursive: true });
+  symlinkSync(outside, folder);
+  assert.throws(() => files.list(id), status(403));
+  assert.throws(() => files.findHandoffFiles(id), status(403));
+  assert.throws(() => files.register(id, alice, { path: "notes.md" }), status(403));
+  assert.throws(() => files.content(id, before.id), status(403));
+  assert.throws(() => files.raw(id, before.id), status(403));
+  // Restoring a real folder restores the tab.
+  rmSync(folder); mkdirSync(folder); put(folder, "notes.md", "mine");
+  assert.equal(files.content(id, files.list(id)[0].id).text, "mine");
+  c.channel(id);
+});

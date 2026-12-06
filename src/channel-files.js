@@ -43,11 +43,15 @@ export class ChannelFiles {
       channelId TEXT NOT NULL REFERENCES channels(id), id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(channelId,id));`);
   }
   folder(channelId) { return channelFolder(this.channels.root, channelId); }
-  // The real roots a file may live under, by name.
+  // The real roots a file may live under, by name. The channel folder must be
+  // where Council of Bots put it: a folder swapped for a link elsewhere would
+  // otherwise make its destination trusted, so it fails closed.
   roots(channelId) {
     const channel = this.channels.channel(channelId), roots = [];
     const real = (p) => { try { return realpathSync(p); } catch { return null; } };
     const folder = real(this.folder(channelId));
+    if (folder && folder !== channelFolder(realpathSync(this.channels.root), channelId))
+      fail(403, "The channel folder has been redirected; its files are unavailable until it is restored");
     if (folder) roots.push({ name: "channel", path: folder });
     if (channel.projectPath && isAbsolute(channel.projectPath)) {
       const project = real(channel.projectPath);

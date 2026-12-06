@@ -185,3 +185,36 @@ test("the summary routes read, update, configure and request refreshes", (t) => 
   assert.equal(summaryPost(c, id, null, "summary/other", {}), undefined);
   assert.equal(summaryReadable("summary"), true); assert.equal(summaryReadable("summary/config"), false);
 });
+
+test("a refresh asked of a lead who leaves is no longer pending, and the next tick asks the new lead", (t) => {
+  const { c, id, alice, bob, summary, requests } = fixture(t);
+  summary.configure(id, null, { intervalMinutes: 0 });
+  let s = summary.requestRefresh(id, null);
+  assert.equal(s.pending, true); assert.equal(s.refreshRequestedFor, alice.id);
+  c.leave(id, alice.id);
+  assert.equal(summary.get(id).pending, false, "Update now is usable again at once");
+  summary.tick();
+  assert.equal(requests().length, 2, "manual-only still retargets the human's request");
+  assert.equal(requests()[1].recipientId, bob.id);
+  s = summary.get(id);
+  assert.equal(s.pending, true); assert.equal(s.refreshRequestedFor, bob.id); assert.equal(s.refreshReason, "manual");
+  summary.tick();
+  assert.equal(requests().length, 2, "asked once per lead");
+  // With nobody left to lead there is nothing pending and nobody to ask.
+  c.leave(id, bob.id);
+  assert.equal(summary.get(id).pending, false);
+  summary.tick();
+  assert.equal(requests().length, 2);
+});
+
+test("a refresh asked of a lead who stops leading moves to the orchestrator", (t) => {
+  const { c, id, alice, bob, summary, requests } = fixture(t);
+  summary.requestRefresh(id, null);
+  c.orchestrator(id, bob.id);
+  assert.equal(summary.get(id).pending, false);
+  summary.tick();
+  assert.equal(requests().at(-1).recipientId, bob.id);
+  assert.equal(summary.get(id).pending, true);
+  assert.equal(summary.update(id, c.agent(id, bob.id), { progress: "done" }).pending, false);
+  assert.ok(alice);
+});

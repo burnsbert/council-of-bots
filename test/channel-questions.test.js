@@ -1,0 +1,81 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Channels } from "../src/channels.js";
+import { ChannelQuestions } from "../src/channel-questions.js";
+
+function setup(t) {
+  let now = 1000;
+  const dir = mkdtempSync(join(tmpdir(), "council-questions-"));
+  const c = new Channels(dir, { now: () => now, identityResolver: { resolve: () => ({}) } });
+  t.after(() => { c.close(); rmSync(dir, { recursive: true, force: true }); });
+  const { id } = c.create({ title: "Work" }).channel;
+  const joinMember = (name) => c.join(id, { invite: c.channel(id).invite, engine: "codex", name, sessionName: name }).self;
+  const asker = joinMember("Alice"), other = joinMember("Bob");
+  const questions = new ChannelQuestions(c);
+  const inputs = { title: "Budget", prompt: "Which limit applies?", options: [{ key: "a", text: "10 per run" }] };
+  const ask = (fields = {}) => questions.create(id, asker, { ...inputs, ...fields });
+  const update = (q, agent, action, fields = {}) => questions.update(id, q.id, agent, { version: q.version, action, ...fields });
+  return { c, id, asker, other, ask, update, questions, advance: (ms) => { now += ms; } };
+}
+
+test("only the current orchestrator may give a working answer at ten minutes; human has final authority", (t) => {
+  const { c, id, asker, other, ask, update, advance } = setup(t);
+  const q = ask();
+  c.orchestrator(id, asker.id);
+  advance(599999);
+  assert.throws(() => update(q, asker, "orchestrator_answer", { text: "Wait" }), { status: 409, message: /1 second/ });
+  c.orchestrator(id, other.id);
+  advance(1);
+  assert.throws(() => update(q, asker, "orchestrator_answer", { text: "Wait" }), { status: 403 });
+  assert.throws(() => update(q, other, "answer", { text: "Wait" }), { status: 403 });
+  const working = update(q, other, "orchestrator_answer", { optionKey: "a" });
+  assert.equal(working.status, "orchestrator_answered");
+  assert.equal(working.answer.questionVersion, 1);
+  assert.equal(working.answer.optionText, "10 per run");
+  assert.throws(() => update(q, null, "answer", { text: "Concurrent" }), { status: 409 });
+  const final = update(working, null, "countermand", { text: "20 per run" });
+  assert.equal(final.status, "human_answered");
+  assert.deepEqual(final.history[0].answer, working.answer);
+  assert.equal(c.history(id, null).events.at(-1).type, "question.countermanded");
+  assert.throws(() => update(final, other, "orchestrator_answer", { text: "Override" }), { status: 409 });
+  assert.equal(update(final, null, "answer", { text: "Clarified" }).history[1].answer.text, "20 per run");
+});
+
+test("revised wording gets a new version and waiting period; outdated options cannot be answered", (t) => {
+  const { c, id, asker, other, ask, update, advance } = setup(t);
+  const q = ask();
+  advance(600000);
+  assert.throws(() => update(q, other, "edit", { prompt: "Changed" }), { status: 403 });
+  const revised = update(q, asker, "edit", { options: [{ key: "b", text: "5 total" }] });
+  assert.deepEqual(revised.history[0].options, q.options);
+  c.orchestrator(id, other.id);
+  assert.throws(() => update(revised, other, "orchestrator_answer", { optionKey: "b" }), { status: 409 });
+  assert.throws(() => update(q, null, "answer", { optionKey: "a" }), { status: 409 });
+  assert.throws(() => update(revised, null, "answer", { optionKey: "a" }), { status: 400 });
+  const answer = update(revised, null, "answer", { optionKey: "b", text: "Use staging" }).answer;
+  assert.equal(answer.optionText, "5 total");
+  assert.equal(answer.text, "Use staging");
+});
+
+test("questions are scoped, linked to real tasks, and immutable after withdrawal or channel end", (t) => {
+  const { c, id, asker, other, questions, ask, update } = setup(t);
+  assert.throws(() => ask({ blocksTaskIds: ["missing"] }), { status: 404 });
+  assert.throws(() => ask({ options: [{ key: "a", text: "Yes" }, { key: "a", text: "No" }] }), { status: 400 });
+  const task = c.tasks.create(id, asker, { title: "Run test" });
+  const q = ask({ blocksTaskIds: [task.id] });
+  assert.equal(q.id, "Q-1");
+  assert.deepEqual(q.blocksTaskIds, [task.id]);
+  const another = c.create({ title: "Other channel" }).channel.id;
+  assert.throws(() => questions.get(another, q.id), { status: 404 });
+  assert.throws(() => questions.create(another, other, { prompt: "Cross-channel?" }), { status: 404 });
+  assert.equal(questions.create(another, null, { title: "Check", prompt: "Ready?" }).id, "Q-1");
+  const withdrawn = update(q, asker, "withdraw");
+  assert.throws(() => update(withdrawn, null, "answer", { text: "No" }), { status: 409 });
+  assert.equal(ask().id, "Q-2");
+  c.end(id);
+  assert.throws(() => ask(), { status: 409 });
+  assert.equal(questions.list(id).length, 2);
+});

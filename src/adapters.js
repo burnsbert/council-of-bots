@@ -14,7 +14,7 @@ import {
 } from "./engines.js";
 
 const BOUND_COUNCIL_TOOL_RE =
-  /^(?:mcp__council_session__|mcp_council_session\.|council_session(?::\s*|__|[/:._-]))(?:room|history|claim_artifact|renew_artifact|release_artifact|read_artifact|publish_artifact|delete_artifact|channel|channel_history|channel_message|channel_status|channel_identity|channel_tasks|channel_task_create|channel_task_update|channel_acknowledge|channel_decisions|channel_decision_create|channel_decision_update|channel_roles)$/i;
+  /^(?:mcp__council_session__|mcp_council_session\.|council_session(?::\s*|__|[/:._-]))(?:room|history|claim_artifact|renew_artifact|release_artifact|read_artifact|publish_artifact|delete_artifact|channel|channel_history|channel_message|channel_status|channel_identity|channel_tasks|channel_task_create|channel_task_update|channel_acknowledge|channel_decisions|channel_decision_create|channel_decision_update|channel_roles|channel_questions|channel_question_create|channel_question_update|channel_summary|channel_summary_update|channel_files|channel_file_register)$/i;
 
 function mergeAcpToolCall(previous, incoming) {
   const prev = previous && typeof previous === "object" ? previous : {};

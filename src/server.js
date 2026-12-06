@@ -9,6 +9,7 @@ import { Participants } from "./participants.js";
 import { TeamPlanner } from "./team-planner.js";
 import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
+import { ChannelContinue } from "./channel-continue.js";
 import { channelHttp } from "./channel-http.js";
 import { listFolders } from "./folders.js";
 import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress, validateFileAccess, fileAccess } from "./settings.js";
@@ -81,6 +82,10 @@ export async function startServer({
       "/channels.js",
       "/channel-tasks.js",
       "/channel-decisions.js",
+      "/channel-questions.js",
+      "/channel-summary.js",
+      "/channel-files.js",
+      "/channel-continue.js",
       "/read-receipts.js",
       "/archived-filter.js",
       "/folder-picker.js",
@@ -151,6 +156,7 @@ export async function startServer({
   let channels;
   try {
     channels = new Channels(root);
+    channels.summary.start();
   } catch (error) {
     await teamPlanner.close();
     await participants.close();
@@ -160,6 +166,10 @@ export async function startServer({
   }
   const channelSessions = new ChannelSessions(channels, {
     root,
+    catalog: participants.catalog,
+    sessionFactory: participants.sessionFactory,
+  });
+  const channelContinue = new ChannelContinue(channels, {
     catalog: participants.catalog,
     sessionFactory: participants.sessionFactory,
   });
@@ -488,6 +498,7 @@ export async function startServer({
           token,
           channels,
           sessions: channelSessions,
+          continuation: channelContinue,
           origin,
           json,
           waiters,
@@ -940,6 +951,7 @@ export async function startServer({
       });
     });
   } catch (e) {
+    await channelContinue.close();
     await channelSessions.close();
     channels.close();
     await teamPlanner.close();
@@ -977,6 +989,7 @@ export async function startServer({
     clearInterval(sweep);
     try {
       for (const abortWait of [...waiters]) abortWait();
+      await channelContinue.close();
       await channelSessions.close();
       channels.close();
       await teamPlanner.close();

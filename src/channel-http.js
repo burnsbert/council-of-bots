@@ -8,6 +8,8 @@ import { humanAddress, taskPrefix } from "./settings.js";
 import { channelInstructions, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { channelFolder } from "./session-access.js";
+import { summaryGet, summaryPost, summaryReadable } from "./channel-summary.js";
+import { filesGet, filesPost, filesReadable } from "./channel-files.js";
 import { mkdirSync } from "node:fs";
 
 // The channel's folder, made here too for channels from before it existed.
@@ -27,6 +29,7 @@ export async function channelHttp({
   token,
   channels,
   sessions,
+  continuation,
   origin,
   json,
   waiters,
@@ -85,7 +88,7 @@ export async function channelHttp({
   }
   // Ended external members retain read access and can report their final
   // notice. Removed members and stopped managed credentials remain revoked.
-  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions"].includes(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action))) ||
+  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions"].includes(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || summaryReadable(action) || filesReadable(action))) ||
     (req.method === "POST" && action === "notifications/report");
   const agent = isHuman ? null : channels.auth(id, token, { allowEnded });
   const sessionAccess = agent && !agent.managed ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
@@ -98,6 +101,17 @@ export async function channelHttp({
       return true;
     }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
+    if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }
+    if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) { json(res, 200, channels.questions.get(id, action.split("/")[1])); return true; }
+    if (action === "continue-preview") {
+      human();
+      if (!continuation) fail(501, "Channel continuation is not available");
+      json(res, 200, continuation.preview(id));
+      return true;
+    }
+    const extra = summaryGet(channels, id, action) ?? filesGet(channels, id, action, res);
+    if (extra === true) return true;
+    if (extra !== undefined) { json(res, 200, extra); return true; }
     if (/^decisions\/[a-f0-9-]{36}$/.test(action)) { json(res, 200, channels.decisions.view(id, action.split("/")[1])); return true; }
     if (action === "tasks") { json(res, 200, { tasks: channels.tasks.list(id) }); return true; }
     if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) { json(res, 200, channels.tasks.get(id, action.split("/")[1])); return true; }
@@ -230,6 +244,14 @@ export async function channelHttp({
       channels.event(id, "notification.reconnected", { agentId: member.id }, member.id, member.id);
     }
     else if (action === "decisions") result = channels.decisions.create(id, agent, body);
+    else if (action === "questions") result = channels.questions.create(id, agent, body);
+    else if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) result = channels.questions.update(id, action.split("/")[1], agent, body);
+    else if (action === "continue") {
+      human();
+      if (!continuation) fail(501, "Channel continuation is not available");
+      result = await continuation.continue(id, body);
+    }
+    else if ((result = summaryPost(channels, id, agent, action, body) ?? filesPost(channels, id, agent, action, body)) !== undefined) {}
     else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
     else if (action === "tasks") result = channels.tasks.create(id, agent, body);
     else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);

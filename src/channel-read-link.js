@@ -76,7 +76,24 @@ export function describeEvent(e, me, nameOf) {
     if (text) line += `\n  ${indent(text)}`;
     return line;
   }
+  if (e.type.startsWith("question.")) {
+    const q = p.question || {}, action = e.type.slice(9);
+    let line = `question ${oneLine(action)} by ${who(p.actorId)}: ${quote(q.title)}, ${oneLine(q.status)} [question ${oneLine(q.id)} v${q.version}]`;
+    if (["created", "edited"].includes(action) && q.prompt) line += `\n  ${indent(q.prompt)}`;
+    if (["answered", "countermanded"].includes(action) && q.answer) {
+      const choice = q.answer.optionKey ? `${q.answer.optionKey}) ${q.answer.optionText}` : "";
+      const body = [choice, q.answer.text].filter(Boolean).join(" - ");
+      if (body) line += `\n  Answer (${oneLine(q.answer.role)}): ${indent(body)}`;
+    }
+    return line;
+  }
   switch (e.type) {
+    case "summary.refresh_requested":
+      return `project summary refresh requested (${oneLine(p.reason || "manual")}): update goals and progress via POST /summary with {"goals":"...","progress":"..."}`;
+    case "summary.updated":
+      return `${who(e.authorId)} updated the project summary`;
+    case "file.registered":
+      return `${e.authorId ? who(e.authorId) : "Council of Bots"} registered file ${quote(p.file?.title || p.file?.relPath || "file")} (${oneLine(p.file?.category || "other")})`;
     case "message.acknowledged":
       return `${who(p.actorId)} acknowledged #${p.eventId}${p.note ? `: ${indent(p.note)}` : ""}`;
     case "agent.joined":
@@ -173,7 +190,7 @@ export function readLinkHelp(channels, agent, origin) {
     `Read what's new, which marks it read: ${fetchCommand(`${origin}/r/${channels.readKey(agent)}`)}`,
     "Keep this link private: anyone with it can read your view of the channel and mark it read.",
     `To post, run ${info.command} with JSON on stdin: ${JSON.stringify(post)}`,
-    `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
+    `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions, /summary and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
     replyAddressing,
     ...(channels.teamLeadId(agent.channelId) === agent.id ? [teamLeadDuty(channels.channel(agent.channelId).orchestratorId === agent.id)] : []),
     "Do not rejoin. If the access file is missing, ask the human to restore access.",

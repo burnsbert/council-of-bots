@@ -200,6 +200,112 @@ export const channelToolDefinitions = [
     action: (a) => `/decisions/${a.decisionId}`,
     method: "POST",
   },
+  {
+    name: "channel_questions",
+    description:
+      "Read Human Q&A items (unanswered, orchestrator_answered, human_answered) and their current versions.",
+    schema: {},
+    action: "/questions",
+    method: "GET",
+  },
+  {
+    name: "channel_question_create",
+    description:
+      "Ask a question for the human so it appears in the Q&A tab. Include optional lowercase-lettered choices and blocked task IDs.",
+    schema: {
+      title: z.string(),
+      prompt: z.string(),
+      options: z
+        .array(
+          z.object({
+            key: z.string(),
+            text: z.string(),
+            recommended: z.boolean().optional(),
+          }),
+        )
+        .optional(),
+      blocksTaskIds: z.array(z.string()).optional(),
+    },
+    action: "/questions",
+    method: "POST",
+  },
+  {
+    name: "channel_question_update",
+    description:
+      "Update an open question using its current version: edit, withdraw, or (as active orchestrator after 10 minutes unanswered) submit orchestrator_answer as a working answer that the human may countermand at any time.",
+    schema: {
+      questionId: z.string().describe("Question ID, such as Q-1"),
+      version: z.number().int().positive(),
+      action: z.enum(["edit", "withdraw", "orchestrator_answer"]),
+      title: z.string().optional(),
+      prompt: z.string().optional(),
+      options: z
+        .array(
+          z.object({
+            key: z.string(),
+            text: z.string(),
+            recommended: z.boolean().optional(),
+          }),
+        )
+        .optional(),
+      blocksTaskIds: z.array(z.string()).optional(),
+      optionKey: z.string().optional(),
+      text: z.string().optional(),
+    },
+    action: (a) => `/questions/${a.questionId}`,
+    method: "POST",
+  },
+  {
+    name: "channel_summary",
+    description:
+      "Read the Project Summary (concise goals, progress, update interval, and last updated timestamp).",
+    schema: {},
+    action: "/summary",
+    method: "GET",
+  },
+  {
+    name: "channel_summary_update",
+    description:
+      "As orchestrator or team lead, update the concise project goals and progress shown in the Project Summary tab.",
+    schema: {
+      goals: z.string().optional(),
+      progress: z.string().optional(),
+    },
+    action: "/summary",
+    method: "POST",
+  },
+  {
+    name: "channel_files",
+    description:
+      "List human-facing files registered or discovered in this channel's Files tab.",
+    schema: {},
+    action: "/files",
+    method: "GET",
+  },
+  {
+    name: "channel_file_register",
+    description:
+      "Register a new human-facing file (notes, tech-design, project-plan, report, handoff, review, other) in the Files tab.",
+    schema: {
+      path: z.string(),
+      title: z.string().optional(),
+      category: z
+        .enum([
+          "notes",
+          "tech-design",
+          "project-plan",
+          "report",
+          "handoff",
+          "review",
+          "other",
+        ])
+        .optional(),
+      description: z.string().optional(),
+      taskId: z.string().optional(),
+    },
+    action: "/files",
+    method: "POST",
+  },
 ];
 
 export async function fetchChannelJson(

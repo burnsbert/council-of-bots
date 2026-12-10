@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { teamRows, seatState, seatIdentity, nextStartLine, folderLine, previewLine, seatChanges, periodRange, periodTeam, periodTasks } from "../web/channel-team.js";
+import { engineOptions, engineHelp, teamRows, seatState, seatIdentity, nextStartLine, folderLine, previewLine, seatChanges, periodRange, periodTeam, periodTasks } from "../web/channel-team.js";
 
 const seat = (extra = {}) => ({ id: "s1", version: 1, name: "Ada", roles: [], instructions: "", engine: "claude", model: "opus", effort: "high", requestedCwd: "", cwd: "/home/x/.council-of-bots/working-sessions/c/s1", cwdOwner: "council", hostKind: "invited", retiredAt: null, agentId: "a1", ...extra });
 const agent = (extra = {}) => ({ id: "a1", name: "Ada", engine: "claude", model: "opus", effort: "high", seatId: "s1", leftAt: null, endedAt: null, managed: 0, ...extra });
@@ -69,4 +69,19 @@ test("work history rows give the stretch, the team and what got finished", () =>
   const tasks = [{ status: "completed", completedAt: 5 }, { status: "completed", completedAt: 20 }, { status: "in_progress", completedAt: null }, { status: "cancelled", completedAt: null }];
   assert.deepEqual(periodTasks({ startedAt: 1, endedAt: 10 }, tasks), { finished: 1 });
   assert.deepEqual(periodTasks({ startedAt: 1, endedAt: null }, tasks), { finished: 2 });
+});
+
+test("the platform list says it's still checking until the installed-tools check finishes", () => {
+  const catalog = [{ id: "codex", label: "Codex", installed: true }, { id: "vibe", label: "Mistral Vibe", installed: false }];
+  // Still checking: a saved platform shows as saved, with no claim that it's missing.
+  assert.deepEqual(engineOptions([], "codex", false), [{ value: "codex", label: "codex" }]);
+  assert.equal(engineHelp([], "codex", false), "Checking which tools are installed…");
+  // A new member has nothing to show yet, and nothing can be chosen by accident.
+  assert.deepEqual(engineOptions([], "", false), [{ value: "", label: "Checking installed tools…" }]);
+  // Checked: the real list, and a saved platform this computer doesn't offer is called out.
+  assert.deepEqual(engineOptions(catalog, "codex", true), [{ value: "codex", label: "Codex" }, { value: "vibe", label: "Mistral Vibe (not installed)" }]);
+  assert.deepEqual(engineOptions(catalog, "grok", true)[0], { value: "grok", label: "grok (not detected here)" });
+  assert.equal(engineHelp(catalog, "grok", true), "Council doesn't detect this platform here. It's kept as saved.");
+  assert.equal(engineHelp(catalog, "vibe", true), "Mistral Vibe isn't installed on this computer.");
+  assert.equal(engineHelp(catalog, "codex", true), "");
 });

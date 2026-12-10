@@ -75,6 +75,22 @@ export function periodTasks(period, tasks = []) {
   return { finished: tasks.filter((t) => t.status === "completed" && t.completedAt >= period.startedAt && t.completedAt <= end).length };
 }
 
+// The platform choices. Until the installed-tools check has finished, a saved
+// platform is shown as saved, with no claim that this computer lacks it.
+export function engineOptions(catalog = [], selected = "", checked = false) {
+  if (!checked) return [selected ? { value: selected, label: selected } : { value: "", label: "Checking installed tools…" }];
+  const options = catalog.map((e) => ({ value: e.id, label: `${e.label}${e.installed ? "" : " (not installed)"}` }));
+  // A saved platform stays visible even if this computer no longer offers it.
+  if (selected && !catalog.some((e) => e.id === selected)) options.unshift({ value: selected, label: `${selected} (not detected here)` });
+  return options;
+}
+export function engineHelp(catalog = [], selected = "", checked = false) {
+  if (!checked) return "Checking which tools are installed…";
+  const engine = catalog.find((e) => e.id === selected);
+  if (!engine) return "Council doesn't detect this platform here. It's kept as saved.";
+  return engine.installed ? "" : `${engine.label} isn't installed on this computer.`;
+}
+
 const parseRoles = (text = "") => String(text).split(",").map((r) => r.trim()).filter(Boolean);
 
 export function createTeamUI({ api, node, folderPicker, getState, getChannelId, getEngines, refresh, confirmAction, validateRoles, openIdentity }) {
@@ -88,13 +104,10 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
     button.onclick = () => $(button.dataset.close).close();
   const error = (id, text = "") => { $(id).textContent = text; $(id).hidden = !text; };
 
-  let editing = null, draftId = null, catalog = [], previewRequest = 0, previewTimer = null, previewOk = true;
+  let editing = null, draftId = null, catalog = [], checked = false, previewRequest = 0, previewTimer = null, previewOk = true;
 
   function renderEngineOptions(selected) {
-    const options = catalog.map((e) => new Option(`${e.label}${e.installed ? "" : " (not installed)"}`, e.id));
-    // A saved platform stays visible even if this computer no longer offers it.
-    if (selected && !catalog.some((e) => e.id === selected)) options.unshift(new Option(`${selected} (not detected here)`, selected));
-    $("seat-engine").replaceChildren(...options);
+    $("seat-engine").replaceChildren(...engineOptions(catalog, selected, checked).map((o) => new Option(o.label, o.value)));
     if (selected) $("seat-engine").value = selected;
     renderModelOptions();
   }
@@ -103,9 +116,7 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
     const models = engine?.models || [];
     $("seat-model-options").replaceChildren(...models.map((m) => new Option(m.label || m.id, m.id)));
     renderEffortOptions();
-    $("seat-engine-help").textContent = !engine
-      ? "Council doesn't detect this platform here. It's kept as saved."
-      : !engine.installed ? `${engine.label} isn't installed on this computer.` : "";
+    $("seat-engine-help").textContent = engineHelp(catalog, $("seat-engine").value, checked);
   }
   function renderEffortOptions() {
     const engine = catalog.find((e) => e.id === $("seat-engine").value);
@@ -170,13 +181,17 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
     void preview();
     try {
       catalog = await getEngines();
+      checked = true;
       if ($("seat-dialog").open && editing === seat) {
         const model = $("seat-model").value, effort = $("seat-effort").value;
         renderEngineOptions($("seat-engine").value || seat?.engine || catalog.find((e) => e.installed)?.id || "");
         $("seat-model").value = model; $("seat-effort").value = effort; renderEffortOptions();
       }
     } catch (e) {
+      if (!$("seat-dialog").open || editing !== seat) return;
       error("seat-error", `Couldn't list platforms: ${e.message}`);
+      $("seat-engine-help").textContent = "Couldn't check which tools are installed. A saved platform is kept as it is.";
+      if (!$("seat-engine").value) $("seat-engine").options[0].text = "No platforms listed";
     }
   }
   $("seat-edit-identity").onclick = () => {

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { loopbackUrl } from "./notification-adapters.js";
 
 const cli = fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url));
+export const channelRequestCommand = () => `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} channel-request`;
 const uuid = /^[a-f0-9-]{36}$/i;
 // Windows PowerShell 5.1 started from PowerShell 7 inherits 7's module path
 // and can fail or stall loading its own modules, so leave that path out.
@@ -34,7 +35,7 @@ export class ChannelAccess {
     if (!uuid.test(agentId)) throw new Error("Invalid membership ID");
     return join(this.root, agentId + ".json");
   }
-  info(agentId) { return { accessFile: this.file(agentId), command: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} channel-request` }; }
+  info(agentId) { return { accessFile: this.file(agentId), command: channelRequestCommand() }; }
   async remember(agent, token, channelUrl) {
     if (this.removed.has(agent.id)) throw new Error("This membership has been deleted");
     const signature = createHash("sha256").update(JSON.stringify([token, channelUrl, agent.engine, agent.sessionName])).digest("hex");

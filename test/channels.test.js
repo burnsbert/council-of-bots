@@ -746,6 +746,8 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_milestone_create",
     "channel_milestone_update",
     "channel_milestones",
+    "channel_period_reconnect",
+    "channel_period_wrap_up",
     "channel_question_create",
     "channel_question_update",
     "channel_questions",

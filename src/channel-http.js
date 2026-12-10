@@ -87,7 +87,7 @@ export async function channelHttp({
   }
   // Ended external members retain read access and can report their final
   // notice. Removed members and stopped managed credentials remain revoked.
-  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || filesReadable(action))) ||
+  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones", "periods"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || filesReadable(action))) ||
     (req.method === "POST" && action === "notifications/report");
   const agent = isHuman ? null : channels.auth(id, token, { allowEnded });
   const sessionAccess = agent && !agent.managed ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
@@ -102,6 +102,12 @@ export async function channelHttp({
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
     if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }
     if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) { json(res, 200, channels.questions.get(id, action.split("/")[1])); return true; }
+    if (action === "periods") { json(res, 200, { periods: channels.periods.list(id) }); return true; }
+    if (action === "seats/preview") {
+      human();
+      json(res, 200, channels.seats.preview(id, url.searchParams.get("seatId") ?? undefined, url.searchParams.get("requestedCwd") ?? ""));
+      return true;
+    }
     if (action === "continue-preview") {
       human();
       if (!continuation) fail(501, "Channel continuation is not available");
@@ -213,6 +219,12 @@ export async function channelHttp({
     }
   }
   if (req.method === "POST") {
+    if (action === "seats" || /^seats\/[a-f0-9-]{36}$/i.test(action)) {
+      human();
+      const create = action === "seats";
+      json(res, create ? 201 : 200, create ? channels.seats.create(id, body) : channels.seats.update(id, action.split("/")[1], body));
+      return true;
+    }
     if (agent && body.identity !== undefined && !agent.endedAt) {
       if (!body.identity || typeof body.identity !== "object" || Array.isArray(body.identity))
         fail(400, "identity must be an object");
@@ -356,7 +368,7 @@ export async function channelHttp({
       else {
         await sessions.stop(member[1]);
         result =
-          member[2] === "remove" ? channels.leave(id, member[1]) : { ok: true };
+          member[2] === "remove" ? channels.removeMember(id, member[1]) : { ok: true };
       }
     }
     json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)) } : result);

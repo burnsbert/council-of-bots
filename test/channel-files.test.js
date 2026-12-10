@@ -223,3 +223,28 @@ test("a channel folder redirected elsewhere fails closed for listing, registerin
   assert.equal(files.content(id, files.list(id)[0].id).text, "mine");
   c.channel(id);
 });
+
+test("seat folders do not extend the project file registration roots", (t) => {
+  const { c, id, files, outside, put } = fixture(t);
+  const seat = c.seats.create(id, { engine: "codex", name: "Compiler", requestedCwd: outside });
+  assert.equal(seat.cwd, outside);
+  assert.throws(() => files.locate(id, put(seat.cwd, "private.txt")), /folder|outside/i);
+});
+
+test("failed seat event rolls back its saved profile and newly created directory", (t) => {
+  const { c, id } = fixture(t);
+  const draft = c.seats.preview(id);
+  c.db.exec("CREATE TRIGGER reject_seat_event BEFORE INSERT ON channel_events WHEN NEW.type='seat.created' BEGIN SELECT RAISE(ABORT,'fixture write failed'); END");
+  assert.throws(() => c.seats.create(id, { id: draft.id, name: "Editor", engine: "codex" }), /fixture write failed/);
+  assert.equal(c.seats.preview(id, draft.id).exists, false);
+  assert.throws(() => c.seats.get(id, draft.id), status(404));
+});
+
+test("cleanup preserves a generated directory selected as another seat's working directory", (t) => {
+  const { c, id, put } = fixture(t);
+  const owned = c.seats.create(id, { name: "Builder", engine: "codex" });
+  const other = c.create({ title: "Second project" }).channel.id;
+  c.seats.create(other, { name: "Reader", engine: "codex", requestedCwd: owned.cwd });
+  put(owned.cwd, "work.txt");
+  assert.deepEqual(c.seats.foldersToDelete(id), []);
+});

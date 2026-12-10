@@ -5,6 +5,8 @@ import { join, isAbsolute } from "node:path";
 import { fail, secret, string } from "./store.js";
 import { orchestratorGuidance } from "./orchestrator.js";
 import { ReadReceipts } from "./read-receipts.js";
+import { ChannelSeats } from "./channel-seats.js";
+import { ChannelPeriods } from "./channel-periods.js";
 import { ChannelTasks, taskInstructions } from "./channel-tasks.js";
 import { ChannelQuestions } from "./channel-questions.js";
 import { teamLeadInstructions } from "./channel-team-lead.js";
@@ -147,6 +149,11 @@ export class Channels extends EventEmitter {
       this.files = new ChannelFiles(this);
       this.milestones = new ChannelMilestones(this);
       this.access = new ChannelAccess(root);
+      this.atomic(() => {
+        this.periods = new ChannelPeriods(this);
+        this.seats = new ChannelSeats(this);
+        this.seats.backfill();
+      });
       // External memberships survive a restart. Managed bridge credentials do
       // not: a crashed daemon must not leave a surviving tool able to post.
       for (const agent of this.all(
@@ -178,6 +185,25 @@ export class Channels extends EventEmitter {
       throw error;
     }
   }
+  // Defer synchronous event listeners until their complete mutation commits.
+  atomic(work) {
+    if (this.pendingChannelEvents) return work();
+    // A finished-channel continuation creates its child inside its own transaction.
+    this.db.exec("SAVEPOINT channel_mutation");
+    const events = this.pendingChannelEvents = [];
+    let result;
+    try {
+      result = work();
+      this.db.exec("RELEASE channel_mutation");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO channel_mutation; RELEASE channel_mutation");
+      throw error;
+    } finally {
+      this.pendingChannelEvents = null;
+    }
+    for (const event of events) this.emit("event", event);
+    return result;
+  }
   get(sql, ...args) {
     return this.db.prepare(sql).get(...args);
   }
@@ -201,11 +227,11 @@ export class Channels extends EventEmitter {
   }
   publicChannel(c) {
     const { invite, ...safe } = c;
-    return { ...safe, maxAgents: MAX_CHANNEL_AGENTS };
+    return { ...safe, currentPeriodId: this.periods.currentId(c.id), maxAgents: MAX_CHANNEL_AGENTS };
   }
   publicAgent(a) {
     const { secretHash, ...safe } = a;
-    return { ...safe, roles: this.rolesOf(a), assignedRoles: parseStoredRoles(a.roles), slotLetter: a.slot == null ? null : String.fromCharCode(65 + a.slot), notification: this.notifications?.status(a) || { state: "off" } };
+    return { ...safe, seatId: this.seats.seatId(a.id), roles: this.rolesOf(a), assignedRoles: parseStoredRoles(a.roles), slotLetter: a.slot == null ? null : String.fromCharCode(65 + a.slot), notification: this.notifications?.status(a) || { state: "off" } };
   }
   identity(input, current = {}) {
     input = {
@@ -271,7 +297,9 @@ export class Channels extends EventEmitter {
       name,
       agentId,
     );
-    const updated = this.publicAgent(this.agent(id, agentId));
+    const member = this.agent(id, agentId);
+    this.seats.syncProfile(member);
+    const updated = this.publicAgent(member);
     this.event(id, "agent.identity", updated);
     if (name !== a.name) this.event(id, "agent.renamed", {
       agentId, oldName: a.name, name,
@@ -317,32 +345,38 @@ export class Channels extends EventEmitter {
       payload,
       createdAt,
     };
-    if (publish) this.emit("event", e);
+    if (publish) {
+      if (this.pendingChannelEvents) this.pendingChannelEvents.push(e);
+      else this.emit("event", e);
+    }
     return e;
   }
   create(input, { id = randomUUID(), publish = true } = {}) {
-    const title = string(input.title, "title", 160),
-      purpose = input.purpose == null ? "" : String(input.purpose).trim();
-    if (purpose.length > 12000)
-      fail(400, "Project brief must be at most 12000 characters");
-    const projectPath =
-      input.projectPath == null
-        ? ""
-        : string(input.projectPath, "projectPath", 2000);
-    if (projectPath && !isAbsolute(projectPath))
-      fail(400, "Project directory must be an absolute path");
-    this.run(
-      "INSERT INTO channels(id,title,purpose,projectPath,invite,createdAt) VALUES(?,?,?,?,?,?)",
-      id,
-      title,
-      purpose,
-      projectPath,
-      secret(),
-      this.now(),
-    );
-    mkdirSync(channelFolder(this.root, id), { recursive: true, mode: 0o700 });
-    this.event(id, "channel.created", { title }, null, null, publish);
-    return this.snapshot(id);
+    return this.atomic(() => {
+      const title = string(input.title, "title", 160),
+        purpose = input.purpose == null ? "" : String(input.purpose).trim();
+      if (purpose.length > 12000)
+        fail(400, "Project brief must be at most 12000 characters");
+      const projectPath =
+        input.projectPath == null
+          ? ""
+          : string(input.projectPath, "projectPath", 2000);
+      if (projectPath && !isAbsolute(projectPath))
+        fail(400, "Project directory must be an absolute path");
+      this.run(
+        "INSERT INTO channels(id,title,purpose,projectPath,invite,createdAt) VALUES(?,?,?,?,?,?)",
+        id,
+        title,
+        purpose,
+        projectPath,
+        secret(),
+        this.now(),
+      );
+      mkdirSync(channelFolder(this.root, id), { recursive: true, mode: 0o700 });
+      this.periods.open(id, this.channel(id).createdAt);
+      this.event(id, "channel.created", { title }, null, null, publish);
+      return this.snapshot(id);
+    });
   }
   // With contents off, a search matches only names and initial briefs.
   list(query = "", { contents = true } = {}) {
@@ -385,6 +419,7 @@ export class Channels extends EventEmitter {
     if (sameRoles(next, parseStoredRoles(target.roles))) return this.publicAgent(target);
     this.run("UPDATE agents SET roles=? WHERE id=?", JSON.stringify(next), target.id);
     const updated = this.agent(id, target.id);
+    this.seats.syncProfile(updated);
     this.event(id, "agent.roles", { agentId: target.id, name: target.name, roles: this.rolesOf(updated), by: actorId }, actorId === "human" ? null : actorId);
     return this.publicAgent(updated);
   }
@@ -398,8 +433,13 @@ export class Channels extends EventEmitter {
   }
   snapshot(id, agent = null) {
     const channel = this.publicChannel(this.channel(id));
+    const agents = this.all(
+      "SELECT * FROM agents WHERE channelId=? ORDER BY leftAt IS NOT NULL,slot IS NULL,slot,joinedAt,id", id,
+    ).map((a) => this.publicAgent(this.refreshIdentity(a)));
     return {
       channel,
+      seats: this.seats.list(id),
+      currentPeriod: channel.currentPeriodId ? this.periods.list(id)[0] : null,
       teamLeadId: this.teamLeadId(id),
       ...humanAddress(this.root),
       tasks: this.tasks.list(id),
@@ -407,10 +447,7 @@ export class Channels extends EventEmitter {
       decisions: this.decisions.list(id),
       milestones: this.milestones.list(id),
       keyFiles: this.files?.keyFiles?.(id) ?? [],
-      agents: this.all(
-        "SELECT * FROM agents WHERE channelId=? ORDER BY leftAt IS NOT NULL,slot IS NULL,slot,joinedAt,id",
-        id,
-      ).map((a) => this.publicAgent(this.refreshIdentity(a))),
+      agents,
       ...(agent ? {
         self: this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))),
         identityRequest: identityRequest(this.agent(id, agent.id)),
@@ -467,6 +504,7 @@ export class Channels extends EventEmitter {
     const a = this.agent(id, agentId), name = orchestratorName(this.root);
     if (!this.orchestratorNameFree(id, [agentId], name)) fail(409, `${name} is already an agent's name in this channel`);
     this.run("UPDATE agents SET slot=NULL,name=?,autoNamed=0 WHERE id=?", name, agentId);
+    this.seats.syncProfile(this.agent(id, agentId));
     if (name !== a.name) this.event(id, "agent.renamed", {
       agentId, oldName: a.name, name,
       instruction: `${a.name} is now the orchestrator and goes by ${name}. Every agent should use the new name for this member. If this is your membership, adopt ${name} immediately. The membership token and ID are unchanged.`,
@@ -505,6 +543,7 @@ export class Channels extends EventEmitter {
     if (plan.leave) return void this.leave(id, plan.previous.id);
     const { previous, slot, name } = plan;
     this.run("UPDATE agents SET slot=?,name=?,autoNamed=1 WHERE id=?", slot, name, previous.id);
+    this.seats.syncProfile(this.agent(id, previous.id));
     if (name !== previous.name) this.event(id, "agent.renamed", {
       agentId: previous.id, oldName: previous.name, name,
       instruction: `${previous.name} is no longer the orchestrator and is now ${name}. Every agent should use the new name for this member. If this is your membership, adopt ${name} immediately. The membership token and ID are unchanged.`,
@@ -551,53 +590,62 @@ export class Channels extends EventEmitter {
   }
   // A launched orchestrator joins with { orchestrator: true }: it takes the
   // role, and the orchestrator's name, without a slot.
-  join(id, input, managed = false, { orchestrator = false } = {}) {
-    const c = this.writable(id);
-    if (!managed && input.invite !== c.invite)
-      fail(401, "Invalid channel invitation");
-    const plan = orchestrator ? this.demotion(id) : null;
-    const identity = this.identity(input);
-    const seat = orchestrator ? null : this.availableSlot(id, input.name ? undefined : identity.engine);
-    const slot = seat ? seat.slot : null;
-    const name = orchestrator ? orchestratorName(this.root) : this.validName(id, input.name || seat.name);
-    if (orchestrator && !this.orchestratorNameFree(id, [plan?.previous.id].filter(Boolean), name))
-      fail(409, `${name} is already an agent's name in this channel`);
-    const suppliedSession = identity.sessionName;
-    if (suppliedSession && !managed) {
-      const existing = this.all("SELECT * FROM agents WHERE channelId=? AND leftAt IS NULL AND sessionName=?", id, suppliedSession).find((a) => (channelNamePlatform(a.engine) !== "general" ? channelNamePlatform(a.engine) === channelNamePlatform(identity.engine) : key(a.engine) === key(identity.engine)));
-      if (existing) fail(409, `This platform session already joined as ${existing.name}. Reuse its session access file or ask the human to restore access; do not create a duplicate membership.`);
-    }
-    this.demote(id, plan);
-    const agentId = randomUUID(),
-      token = secret(),
-      now = this.now();
-    this.run(
-      "INSERT INTO agents(id,channelId,name,engine,secretHash,updatedAt,lastSeen,joinedAt,managed,model,effort,sessionName,slot,autoNamed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-      agentId,
-      id,
-      name,
-      identity.engine,
-      hash(token),
-      now,
-      now,
-      now,
-      managed ? 1 : 0,
-      identity.model,
-      identity.effort,
-      identity.sessionName,
-      slot,
-      orchestrator || input.name ? 0 : 1,
-    );
-    const agent = this.agent(id, agentId);
-    this.event(id, "agent.joined", this.publicAgent(agent));
-    if (orchestrator) this.assignOrchestrator(id, agentId);
-    return {
-      token,
-      ...this.snapshot(id, agent),
-      textEncoding: channelTextEncoding,
-      workGuidance: channelWorkGuidance,
-      questionGuidance: channelQuestionGuidance,
-    };
+  join(id, input, managed = false, { orchestrator = false, revivedFrom = null } = {}) {
+    return this.atomic(() => {
+      const c = this.writable(id);
+      if (!managed && input.invite !== c.invite)
+        fail(401, "Invalid channel invitation");
+      const plan = orchestrator ? this.demotion(id) : null;
+      const identity = this.identity(input);
+      const seat = orchestrator ? null : this.availableSlot(id, input.name ? undefined : identity.engine);
+      const slot = seat ? seat.slot : null;
+      const name = orchestrator ? orchestratorName(this.root) : this.validName(id, input.name || seat.name);
+      if (orchestrator && !this.orchestratorNameFree(id, [plan?.previous.id].filter(Boolean), name))
+        fail(409, `${name} is already an agent's name in this channel`);
+      const suppliedSession = identity.sessionName;
+      if (suppliedSession && !managed) {
+        const existing = this.all("SELECT * FROM agents WHERE channelId=? AND leftAt IS NULL AND sessionName=?", id, suppliedSession).find((a) => (channelNamePlatform(a.engine) !== "general" ? channelNamePlatform(a.engine) === channelNamePlatform(identity.engine) : key(a.engine) === key(identity.engine)));
+        if (existing) fail(409, `This platform session already joined as ${existing.name}. Reuse its session access file or ask the human to restore access; do not create a duplicate membership.`);
+      }
+      const previousSeat = managed && revivedFrom ? this.seats.seatId(this.agent(id, revivedFrom).id) : null;
+      if (previousSeat) {
+        const previous = this.seats.get(id, previousSeat);
+        if (previous.retiredAt != null || previous.agentId || previous.hostKind !== "managed") fail(409, "This seat cannot be revived");
+      }
+      this.demote(id, plan);
+      const agentId = randomUUID(),
+        token = secret(),
+        now = this.now();
+      this.run(
+        "INSERT INTO agents(id,channelId,name,engine,secretHash,updatedAt,lastSeen,joinedAt,managed,model,effort,sessionName,slot,autoNamed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        agentId,
+        id,
+        name,
+        identity.engine,
+        hash(token),
+        now,
+        now,
+        now,
+        managed ? 1 : 0,
+        identity.model,
+        identity.effort,
+        identity.sessionName,
+        slot,
+        orchestrator || input.name ? 0 : 1,
+      );
+      const agent = this.agent(id, agentId);
+      const seatId = this.seats.adopt(c, agent, previousSeat);
+      this.event(id, previousSeat ? "seat.updated" : "seat.created", { seat: this.seats.get(id, seatId) });
+      this.event(id, "agent.joined", this.publicAgent(agent));
+      if (orchestrator) this.assignOrchestrator(id, agentId);
+      return {
+        token,
+        ...this.snapshot(id, agent),
+        textEncoding: channelTextEncoding,
+        workGuidance: channelWorkGuidance,
+        questionGuidance: channelQuestionGuidance,
+      };
+    });
   }
   resolveRecipient(id, recipient) {
     if (recipient == null || recipient === "" || recipient === "everyone")
@@ -703,6 +751,7 @@ export class Channels extends EventEmitter {
     name = this.validName(id, name, agentId);
     if (name === a.name) return this.publicAgent(a);
     this.run("UPDATE agents SET name=?,autoNamed=0 WHERE id=?", name, agentId);
+    this.seats.syncProfile(this.agent(id, agentId));
     this.event(id, "agent.renamed", {
       agentId,
       oldName: a.name,
@@ -731,12 +780,31 @@ export class Channels extends EventEmitter {
       agentId ? orchestratorGuidance(this.root) : "",
       id,
     );
+    const leadSeatId = this.seats.seatId(agentId);
+    this.run("UPDATE channel_seats SET leadKind=NULL,version=version+1 WHERE channelId=? AND leadKind IS NOT NULL AND id IS NOT ?", id, leadSeatId);
+    if (leadSeatId) this.run("UPDATE channel_seats SET leadKind='orchestrator',version=version+1 WHERE id=? AND leadKind IS NULL", leadSeatId);
+    this.run("UPDATE channels SET leadSeatId=? WHERE id=?", leadSeatId, id);
     this.event(id, "channel.orchestrator", {
       agentId: agentId || null,
       name: agentId ? this.agent(id, agentId).name : null,
       guidance: this.channel(id).orchestratorGuidance,
     });
     return this.snapshot(id);
+  }
+  removeMember(id, agentId) {
+    this.writable(id);
+    return this.atomic(() => {
+      const member = this.agent(id, agentId);
+      // The managed orchestrator's existing Stop control uses this same route.
+      if (member.managed) return this.leave(id, agentId);
+      const seatId = this.seats.seatId(member.id);
+      const result = this.leave(id, agentId);
+      if (seatId) {
+        const seat = this.seats.get(id, seatId);
+        if (!seat.agentId && seat.retiredAt == null) this.seats.update(id, seatId, { action: "retire", version: seat.version });
+      }
+      return result;
+    });
   }
   leave(id, agentId) {
     const a = this.agent(id, agentId);
@@ -907,6 +975,7 @@ export class Channels extends EventEmitter {
     const channel = this.archivable(id, archived);
     if (!!channel.archived === archived) return this.snapshot(id);
     this.run("UPDATE channels SET archived=? WHERE id=?", archived ? 1 : 0, id);
+    if (!archived && channel.endedAt == null && !this.periods.currentId(id)) this.atomic(() => this.seats.backfill());
     this.event(id, "channel.archived", { archived });
     return this.snapshot(id);
   }
@@ -939,6 +1008,7 @@ export class Channels extends EventEmitter {
         endedAt,
         text: "The human ended this work session. Stop monitoring and coordinating in this channel. No reply or acknowledgment is needed. Your independent session remains under its existing instructions; this does not end unrelated work.",
       }, "human", null, false);
+      this.run("UPDATE channel_periods SET endedAt=? WHERE channelId=? AND endedAt IS NULL", endedAt, id);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");

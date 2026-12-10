@@ -123,6 +123,16 @@ export async function channelHttp({
     json(res, 201, { ...joined, sessionAccess: access, accessInstructions: accessInstructions(access), readUrl: `${origin}/r/${channels.readKey(channels.agent(id, joined.self.id))}` });
     return true;
   }
+  const claimSeat = req.method === "POST" && action.match(/^seats\/([a-f0-9-]{36})\/claim$/i);
+  if (claimSeat) {
+    // The claim secret stands in for a bearer token; the token itself never leaves the server.
+    const { token, ...joined } = channels.join(id, body, false, { seatClaim: { seatId: claimSeat[1] } });
+    const member = channels.agent(id, joined.self.id);
+    const access = await channels.access.remember(member, token, `${origin}/api/channels/${id}`);
+    await channels.launch.consumed(body.startId);
+    json(res, 201, { ...joined, sessionAccess: access, accessInstructions: accessInstructions(access), readUrl: `${origin}/r/${channels.readKey(member)}` });
+    return true;
+  }
   // Ended external members retain read access and can report their final
   // notice. Removed members and stopped managed credentials remain revoked.
   const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones", "periods"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || filesReadable(action))) ||
@@ -196,6 +206,7 @@ export async function channelHttp({
         if (alerts) return history;
         if (agent) {
           channels.markSeen(id, agent.id, history.events);
+          channels.launch.ready(agent.id);
           // A bounded catch-up page may end earlier than the live inbox.
           if (!url.searchParams.has("throughEventId") || history.cursor >= channels.get("SELECT MAX(id) AS n FROM channel_events WHERE channelId=?",id).n)
             channels.recordRead(id, agent.id, history);
@@ -265,6 +276,11 @@ export async function channelHttp({
     }
   }
   if (req.method === "POST") {
+    if (/^seats\/[a-f0-9-]{36}\/renew-claim$/i.test(action)) {
+      human();
+      json(res, 200, await channels.launch.renew(id, action.split("/")[1], body.startId));
+      return true;
+    }
     if (action === "seats" || /^seats\/[a-f0-9-]{36}$/i.test(action)) {
       human();
       const create = action === "seats";

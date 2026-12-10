@@ -76,7 +76,7 @@ test("the first prompt names the join file and holds no secret; it never starts 
   assert.match(text, /pending\/x\.json/);
   assert.match(text, /Front End/);
   assert.match(text, /Build the panel\./);
-  assert.match(text, /claim/);
+  assert.match(text, /"action":"claim","joinFile":"\/home\/u\/\.council-of-bots\/session-access\/pending\/x\.json"/);
   assert.doesNotMatch(text, /token|secret/i);
   assert.match(firstPrompt({ seat: seat(), channelTitle: "T", joinFile: "/j", command: "c", suggestTeam: true }), /propose/i);
   assert.ok(Object.keys(launchProfiles).includes("claude"));

@@ -23,6 +23,7 @@ import { notificationInstructions } from "./notification-instructions.js";
 import { SessionIdentityResolver, knownIdentityValue, identityRequest } from "./session-identity.js";
 import { channelFolder } from "./session-access.js";
 import { mkdirSync } from "node:fs";
+import { ChannelLaunch } from "./channel-launch.js";
 import { periodInstructions } from "./channel-period-guidance.js";
 
 const hash = (value) =>
@@ -154,6 +155,7 @@ export class Channels extends EventEmitter {
       this.atomic(() => {
         this.periods = new ChannelPeriods(this);
         this.seats = new ChannelSeats(this);
+        this.launch = new ChannelLaunch(this);
         this.seats.backfill();
       });
       // External memberships survive a restart. Managed bridge credentials do
@@ -602,17 +604,19 @@ export class Channels extends EventEmitter {
   }
   // A launched orchestrator joins with { orchestrator: true }: it takes the
   // role, and the orchestrator's name, without a slot.
-  join(id, input, managed = false, { orchestrator = false, revivedFrom = null, attempt = null } = {}) {
+  join(id, input, managed = false, { orchestrator = false, revivedFrom = null, attempt = null, seatClaim = null } = {}) {
     return this.atomic(() => {
       const c = this.writable(id);
       if (c.stoppingAt != null || c.stoppedAt != null) fail(409, "The project is stopping or stopped");
-      if (!managed && input.invite !== c.invite)
+      // A seat claim replaces the invite with a one-time secret (channel-launch.js).
+      const claimed = seatClaim ? this.launch.check(id, seatClaim.seatId, input) : null;
+      if (!managed && !claimed && input.invite !== c.invite)
         fail(401, "Invalid channel invitation");
       const plan = orchestrator ? this.demotion(id) : null;
       const identity = this.identity(input);
-      const seat = orchestrator ? null : this.availableSlot(id, input.name ? undefined : identity.engine);
+      const seat = orchestrator || claimed ? null : this.availableSlot(id, input.name ? undefined : identity.engine);
       const slot = seat ? seat.slot : null;
-      const name = orchestrator ? orchestratorName(this.root) : this.validName(id, input.name || seat.name);
+      const name = orchestrator ? orchestratorName(this.root) : this.validName(id, claimed ? claimed.seat.name : input.name || seat.name);
       if (orchestrator && !this.orchestratorNameFree(id, [plan?.previous.id].filter(Boolean), name))
         fail(409, `${name} is already an agent's name in this channel`);
       const suppliedSession = identity.sessionName;
@@ -644,10 +648,13 @@ export class Channels extends EventEmitter {
         identity.effort,
         identity.sessionName,
         slot,
-        orchestrator || input.name ? 0 : 1,
+        orchestrator || claimed || input.name ? 0 : 1,
       );
       const agent = this.agent(id, agentId);
-      if (attempt && managed) {
+      if (claimed) {
+        this.launch.bind(id, agent, claimed, input);
+        this.event(id, "seat.updated", { seat: this.seats.get(id, claimed.seat.id) });
+      } else if (attempt && managed) {
         this.periods.attachManaged(id, attempt, agent, join(this.root, "channel-sessions", agent.id));
       } else {
         const seatId = this.seats.adopt(c, agent, previousSeat);

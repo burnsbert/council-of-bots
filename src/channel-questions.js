@@ -108,7 +108,7 @@ export class ChannelQuestions {
       c.run(`INSERT INTO channel_questions(channelId,id,version,data) VALUES(?,?,?,?) ON CONFLICT(channelId,id)
         DO UPDATE SET version=excluded.version,data=excluded.data`,
         channelId, question.id, question.version, JSON.stringify(question));
-      event = c.event(channelId, "question." + result.action, { question, actorId }, actorId, null, false);
+      event = c.event(channelId, "question." + result.action, { question, actorId }, actorId, result.recipientId ?? null, false);
       c.db.exec("COMMIT");
     } catch (error) {
       c.db.exec("ROLLBACK");
@@ -135,8 +135,17 @@ export class ChannelQuestions {
       if (q.status === "withdrawn") fail(409, "This question has been withdrawn");
       const human = actorId === "human";
       const orchestrator = this.channels.channel(channelId).orchestratorId === actorId;
-      let action;
-      if (input.action === "edit" || input.action === "withdraw") {
+      let action, recipientId = null;
+      if (input.action === "endorse") {
+        // The human makes the working answer final. Agents already act on it,
+        // so the record is the human's own: no agent is woken or alerted.
+        if (!human) fail(403, "Only the human can endorse a working answer");
+        if (q.status !== "orchestrator_answered") fail(409, "No working answer to endorse");
+        q.answer = { ...q.answer, endorsedAt: now };
+        q.status = "human_answered";
+        action = "endorsed";
+        recipientId = "human";
+      } else if (input.action === "edit" || input.action === "withdraw") {
         if (!human && actorId !== q.askedBy && !orchestrator) fail(403, "Only the asker, human or orchestrator may change the question");
         if (q.status !== "unanswered") fail(409, "Only unanswered questions can change");
         if (input.action === "edit") {
@@ -175,7 +184,7 @@ export class ChannelQuestions {
         q.status = role + "_answered";
       }
       q.version++;
-      return { action, question: q };
+      return { action, question: q, recipientId };
     });
   }
 }

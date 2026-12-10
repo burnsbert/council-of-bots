@@ -72,13 +72,14 @@ test("protected channel access survives process resets, preserves identity, and 
   assert.ok(roled.roles.includes("API Work"));
   for (const okPath of [
     "", "/history?after=0", "/roles", "/tasks", "/tasks/COB-7", "/tasks/STAI-42", "/tasks/v1.2_fix", "/tasks/Release..2",
-    "/questions", "/questions/Q-1", "/summary", "/summary/config", "/summary/refresh",
+    "/questions", "/questions/Q-1",
     "/files", "/files/abc123def", "/files/abc123def/content",
   ]) assert.equal(isSupportedChannelPath(okPath), true, `expected allowed: ${okPath}`);
   for (const badPath of [
     "//example.com", "/../join", "/join", "/invite", "/restore-access", "/delete", "/end", "/orchestrator",
     "/history#x", "/tasks/.", "/tasks/..", "/tasks/..hidden", "/tasks/../delete", "/tasks/COB-7/extra",
     "/questions/..", "/files/../content", "/files/./content", "/files/abc/raw",
+    "/summary", "/summary/config", "/summary/refresh",
   ]) {
     assert.equal(isSupportedChannelPath(badPath), false, `expected rejected: ${badPath}`);
     await assert.rejects(channelRequest({ accessFile, path: badPath }), /supported path/);

@@ -58,8 +58,8 @@ test("all six revised-work-channel features work together over HTTP, MCP, static
 
   const { root, app, call } = await startFixture(t, { sessionFactory: fakeFactory, catalog: fakeCatalog });
 
-  // 1. All four new UI assets are served cleanly (no 404).
-  for (const asset of ["/channel-questions.js", "/channel-summary.js", "/channel-files.js", "/channel-continue.js"]) {
+  // 1. The new UI assets are served cleanly (no 404).
+  for (const asset of ["/channel-questions.js", "/channel-files.js", "/channel-continue.js"]) {
     const r = await fetch(`${app.url}${asset}`);
     assert.equal(r.status, 200, `${asset} should serve 200`);
   }
@@ -86,8 +86,9 @@ test("all six revised-work-channel features work together over HTTP, MCP, static
   const tools = (await mcp.listTools()).tools.map((tool) => tool.name);
   for (const expected of [
     "channel_connect", "channel_questions", "channel_question_create", "channel_question_update",
-    "channel_summary", "channel_summary_update", "channel_files", "channel_file_register",
+    "channel_files", "channel_file_register",
   ]) assert.ok(tools.includes(expected), `missing MCP tool ${expected}`);
+  assert.equal(tools.some((name) => name.startsWith("channel_summary")), false, "the project summary was removed");
 
   const connectRes = await mcp.callTool({ name: "channel_connect", arguments: { accessFile: orch.data.sessionAccess.accessFile } });
   assert.equal(connectRes.isError, undefined);
@@ -130,21 +131,11 @@ test("all six revised-work-channel features work together over HTTP, MCP, static
   assert.equal(counter.data.history.length, 1);
   assert.equal(counter.data.history[0].answer.role, "orchestrator");
 
-  // 4. Summary via MCP + manual refresh + configurable interval.
-  const cfg = await call(`/api/channels/${id}/summary/config`, { intervalMinutes: 30 });
-  assert.equal(cfg.status, 200);
-  assert.equal(cfg.data.intervalMinutes, 30);
-  const refresh = await call(`/api/channels/${id}/summary/refresh`, {});
-  assert.equal(refresh.status, 200);
-  const sumUpd = await mcp.callTool({
-    name: "channel_summary_update",
-    arguments: { goals: "Deliver 6 features", progress: "Q&A verified" },
-  });
-  assert.equal(sumUpd.isError, undefined);
-  const sumGet = await call(`/api/channels/${id}/summary`);
-  assert.equal(sumGet.status, 200);
-  assert.equal(sumGet.data.goals, "Deliver 6 features");
-  assert.ok(sumGet.data.updatedAt > 0);
+  // 4. The project summary and its scheduled refresh are gone.
+  assert.equal((await fetch(`${app.url}/channel-summary.js`)).status, 404);
+  for (const path of ["summary", "summary/config", "summary/refresh"]) {
+    assert.equal((await call(`/api/channels/${id}/${path}`, path === "summary" ? undefined : {})).status, 404, path);
+  }
 
   // 5. Files tab registration via MCP + safe content preview.
   const folder = channelFolder(root, id);

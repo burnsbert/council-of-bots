@@ -8,7 +8,6 @@ import { humanAddress, taskPrefix } from "./settings.js";
 import { channelInstructions, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { channelFolder } from "./session-access.js";
-import { summaryGet, summaryPost, summaryReadable } from "./channel-summary.js";
 import { filesGet, filesPost, filesReadable } from "./channel-files.js";
 import { mkdirSync } from "node:fs";
 
@@ -88,7 +87,7 @@ export async function channelHttp({
   }
   // Ended external members retain read access and can report their final
   // notice. Removed members and stopped managed credentials remain revoked.
-  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || summaryReadable(action) || filesReadable(action))) ||
+  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || filesReadable(action))) ||
     (req.method === "POST" && action === "notifications/report");
   const agent = isHuman ? null : channels.auth(id, token, { allowEnded });
   const sessionAccess = agent && !agent.managed ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
@@ -109,7 +108,7 @@ export async function channelHttp({
       json(res, 200, continuation.preview(id));
       return true;
     }
-    const extra = summaryGet(channels, id, action) ?? filesGet(channels, id, action, res);
+    const extra = filesGet(channels, id, action, res);
     if (extra === true) return true;
     if (extra !== undefined) { json(res, 200, extra); return true; }
     if (/^decisions\/[a-f0-9-]{36}$/.test(action)) { json(res, 200, channels.decisions.view(id, action.split("/")[1])); return true; }
@@ -253,7 +252,7 @@ export async function channelHttp({
       if (!continuation) fail(501, "Channel continuation is not available");
       result = await continuation.continue(id, body);
     }
-    else if ((result = summaryPost(channels, id, agent, action, body) ?? filesPost(channels, id, agent, action, body)) !== undefined) {}
+    else if ((result = filesPost(channels, id, agent, action, body)) !== undefined) {}
     else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
     else if (action === "tasks") result = channels.tasks.create(id, agent, body);
     else if (action === "milestones") result = channels.milestones.create(id, agent, body);

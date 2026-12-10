@@ -262,8 +262,6 @@ export class ChannelNotifications {
     if (event.recipientId != null && event.recipientId !== member.id) return false;
     // The team lead / active orchestrator wakes on all relevant channel activity.
     if (context.isLead) return true;
-    // Non-lead workers never wake on summary refresh prompts.
-    if (event.type === "summary.refresh_requested") return false;
     if (
       event.type === "agent.renamed" ||
       event.type === "human.address-changed" ||

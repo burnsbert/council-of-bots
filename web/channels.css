@@ -691,14 +691,10 @@
 .folder-picker-empty { padding: 6px 8px; opacity: 0.7; }
 .folder-picker-row select { width: auto; flex: none; }
 
-/* The project summary and the files agents made for the human. */
-#channel-summary-board, #channel-files-board { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px; }
-#channel-summary-board[hidden], #channel-files-board[hidden], #channel-summary-board [hidden], #channel-files-board [hidden], .channel-file-dialog [hidden] { display: none; }
-.channel-summary-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; font-size: 12px; }
-.channel-summary-actions select { width: auto; }
-.channel-summary-section { border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 16px 0 0; overflow-wrap: anywhere; }
-.channel-summary-section h3 { margin: 0 0 8px; font-size: 15px; }
-#channel-summary-error, #channel-files-error { color: var(--danger); }
+/* The files agents made for the human. */
+#channel-files-board { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px; }
+#channel-files-board[hidden], #channel-files-board [hidden], .channel-file-dialog [hidden] { display: none; }
+#channel-files-error { color: var(--danger); }
 .channel-file-card .channel-task-title-row { align-items: center; }
 .channel-task-card .channel-file-title { margin: 0; padding: 0; border: 0; background: none; color: var(--accent); font: 600 15px inherit; text-align: left; cursor: pointer; }
 .channel-file-title:hover:not(:disabled), .channel-file-title:focus-visible { text-decoration: underline; }
@@ -707,7 +703,7 @@
 .channel-file-dialog { width: min(900px, calc(100vw - 32px)); }
 .channel-file-body { max-height: 65vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; overflow-wrap: anywhere; }
 .channel-file-text { margin: 0; white-space: pre-wrap; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-@media (max-width: 700px) { .channel-summary-actions { flex-wrap: wrap; } #channel-summary-board, #channel-files-board { padding: 16px; } }
+@media (max-width: 700px) { #channel-files-board { padding: 16px; } }
 
 /* With no orchestrator: what waits on the human, above the tabs. */
 .channel-needs-you { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 10px 24px; background: var(--tint); border-bottom: 1px solid var(--tint-border); flex-shrink: 0; font-size: 13px; }
@@ -772,8 +768,9 @@
 .channel-milestone-tasks { margin: 6px 0; padding-left: 18px; font-size: 13px; color: var(--text-secondary); }
 .channel-milestone-closed { margin-top: 18px; }
 .channel-milestone-closed summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.channel-milestone-task-list { margin-top: 6px; }
+.channel-milestone-task-list summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; }
 .channel-task-milestone { display: inline-block; margin-right: 8px; padding: 1px 6px; border: 1px dashed var(--line-strong); border-radius: 5px; color: var(--text-secondary); font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; vertical-align: 2px; }
-.channel-summary-milestone { margin: 12px 0 0; font-size: 13px; color: var(--text-secondary); }
 
 /* Key documents at the top of the Files tab. */
 .channel-files-key { margin: 0 0 8px; padding: 12px 14px; border: 1px solid var(--tint-border); border-radius: 10px; background: var(--tint); }
@@ -791,4 +788,11 @@
 #channel-question-board fieldset > label:has(> input[type="radio"]) { display: flex; align-items: center; gap: 8px; margin: 0; }
 #channel-question-board input[type="radio"] { width: auto; margin: 0; flex: none; }
 #channel-question-board fieldset > button { justify-self: start; }
+#channel-question-board form[hidden] { display: none; }
+#channel-question-board form { margin-top: 10px; }
+#channel-question-board article > details { margin-top: 8px; font-size: 13px; }
+.channel-question-answer { margin: 10px 0 0; padding: 10px 12px; border: 1px solid var(--tint-border); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--tint); }
+.channel-question-answer p { margin: 0; }
+.channel-question-answer-label { font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 4px !important; }
+.channel-question-answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 700px) { #channel-question-board { min-height: 300px; padding: 16px; } }

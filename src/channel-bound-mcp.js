@@ -15,7 +15,7 @@ const ACCESS_FILE_FIELD = z
 
 // Shared work-channel tool definitions used by both managed orchestrators
 // (COUNCIL_BINDING) and local external sessions (council-of-bots mcp via
-// accessFile). Additional tools (e.g. questions, summary, files) can be
+// accessFile). Additional tools (e.g. questions, files) can be
 // appended here or passed via registerChannelTools(..., { extraTools }).
 export const channelToolDefinitions = [
   {
@@ -306,25 +306,6 @@ export const channelToolDefinitions = [
       text: z.string().optional(),
     },
     action: (a) => `/questions/${a.questionId}`,
-    method: "POST",
-  },
-  {
-    name: "channel_summary",
-    description:
-      "Read the Project Summary (concise goals, progress, update interval, and last updated timestamp).",
-    schema: {},
-    action: "/summary",
-    method: "GET",
-  },
-  {
-    name: "channel_summary_update",
-    description:
-      "As orchestrator or team lead, update the concise project goals and progress shown in the Project Summary tab.",
-    schema: {
-      goals: z.string().optional(),
-      progress: z.string().optional(),
-    },
-    action: "/summary",
     method: "POST",
   },
   {

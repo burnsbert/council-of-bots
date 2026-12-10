@@ -5,7 +5,7 @@
 
 export const milestoneStatusLabels = { planned: "Planned", active: "Active", done: "Done", dropped: "Dropped" };
 export const progressText = (m) => `${m.tasks?.finished ?? 0}/${m.tasks?.total ?? 0}`;
-// The active milestone, for the channel header and the Summary tab.
+// The active milestone, for the channel header.
 export const activeMilestone = (state) => (state?.milestones || []).find((m) => m.status === "active") || null;
 export function headerLine(state) {
   const m = activeMilestone(state);
@@ -35,6 +35,13 @@ export function createMilestoneUI({ api, node, getState, refresh, showView, read
   const $ = (id) => document.getElementById(id);
   const host = $("channel-milestone-board");
   let renderKey = "", target = null, action = null;
+  // What the human opened stays open when the list is drawn again.
+  const opened = new Set();
+  const remembered = (details, key) => {
+    details.open = opened.has(key);
+    details.ontoggle = () => (details.open ? opened.add(key) : opened.delete(key));
+    return details;
+  };
   host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Milestones</h2><p class="channel-help">The project's stages, in order. One is active at a time, and each says when it's done.</p></div><button type="button" id="channel-milestone-new" class="primary">New milestone</button></div><div id="channel-milestone-list" aria-live="polite"></div>`;
   const dialog = document.createElement("dialog");
   dialog.id = "channel-milestone-dialog"; dialog.className = "channel-dialog";
@@ -106,7 +113,7 @@ export function createMilestoneUI({ api, node, getState, refresh, showView, read
     const b = node("button", label, extra); b.type = "button"; b.onclick = onclick; parent.append(b); return b;
   };
   // prev and next: the planned milestones on either side, which the move buttons step past.
-  function card(m, state, { expanded = false, prev = null, next = null } = {}) {
+  function card(m, state, { prev = null, next = null } = {}) {
     const article = node("article", undefined, `channel-task-card channel-milestone-card is-${m.status}${m.tentative ? " is-tentative" : ""}`);
     article.dataset.milestoneId = m.id;
     const heading = node("div", undefined, "channel-task-title-row");
@@ -121,10 +128,14 @@ export function createMilestoneUI({ api, node, getState, refresh, showView, read
     if (m.completedWithoutVerify && m.status === "done") article.append(node("p", "Completed by the human without a passing verify.", "channel-help"));
     if (m.status === "done" && m.evidence) article.append(node("p", `Evidence: ${m.evidence}`, "channel-task-text channel-task-evidence"));
     for (const n of m.notes || []) article.append(node("p", `${name(n.by)} ${n.action === "undo" ? "undid a change" : n.action === "drop" ? "dropped it" : "reopened it"}: ${n.text}`, "channel-help"));
-    if (expanded && tasks.length) {
+    // The task list starts collapsed.
+    if (tasks.length) {
+      const box = remembered(node("details", undefined, "channel-milestone-task-list"), "tasks:" + m.id);
+      box.append(node("summary", `Tasks (${tasks.length})`));
       const list = node("ul", undefined, "channel-milestone-tasks");
       for (const t of tasks) list.append(node("li", `${t.id} · ${t.title} · ${t.status === "completed" ? "Done" : t.status.replaceAll("_", " ")}`));
-      article.append(list);
+      box.append(list);
+      article.append(box);
     }
     if (m.tentative) {
       const box = node("div", undefined, "channel-milestone-tentative");
@@ -160,22 +171,24 @@ export function createMilestoneUI({ api, node, getState, refresh, showView, read
     const state = getState(); if (!state) return;
     const milestones = state.milestones || [];
     const active = milestones.filter((m) => m.status === "active"), planned = milestones.filter((m) => m.status === "planned");
-    const closed = milestones.filter((m) => m.status === "done" || m.status === "dropped");
     $("channel-milestones-tab").textContent = `Milestones (${active.length + planned.length})`;
     $("channel-milestone-new").disabled = readOnly(state.channel);
     const key = JSON.stringify([milestones, (state.tasks || []).map((t) => [t.id, t.title, t.status, t.milestoneId]), state.agents.map((a) => [a.id, a.name]), readOnly(state.channel)]);
     if (key === renderKey) return; renderKey = key;
     const list = $("channel-milestone-list"); list.replaceChildren();
     if (!milestones.length) { list.append(node("p", "No milestones yet. The team lead plans them, or add one here.", "channel-help")); return; }
-    for (const m of active) list.append(card(m, state, { expanded: true }));
+    for (const m of active) list.append(card(m, state));
     if (planned.length) list.append(node("h3", "Planned", "channel-milestone-section"));
     planned.forEach((m, i) => list.append(card(m, state, { prev: planned[i - 1] || null, next: planned[i + 1] || null })));
-    if (closed.length) {
-      const details = node("details", undefined, "channel-milestone-closed");
-      details.append(node("summary", `Done and dropped (${closed.length})`));
-      for (const m of closed) details.append(card(m, state));
+    for (const [status, label] of [["done", "Done"], ["dropped", "Dropped"]]) {
+      const items = milestones.filter((m) => m.status === status);
+      if (!items.length) continue;
+      const details = remembered(node("details", undefined, "channel-milestone-closed"), "section:" + status);
+      details.dataset.status = status;
+      details.append(node("summary", `${label} (${items.length})`));
+      for (const m of items) details.append(card(m, state));
       list.append(details);
     }
   }
-  return { render, reset() { renderKey = ""; if (dialog.open) dialog.close(); } };
+  return { render, reset() { renderKey = ""; opened.clear(); if (dialog.open) dialog.close(); } };
 }

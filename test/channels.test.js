@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { archiveMenuItem, channelIdentityDetails, endMenuItem, endedBanner, parseRoleList, pauseControl, recipientOptions, validateRoles } from "../web/channels.js";
 import { engineNames } from "../src/engines.js";
 import { describeEvent } from "../src/channel-read-link.js";
+import { Channels } from "../src/channels.js";
 
 test("human channel menus can rename archived and ended channels without changing identity", async (t) => {
   const f = await fixture(t), id = await f.create(), path = `/api/channels/${id}`;
@@ -748,8 +749,6 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_questions",
     "channel_roles",
     "channel_status",
-    "channel_summary",
-    "channel_summary_update",
     "channel_task_create",
     "channel_task_update",
     "channel_tasks",
@@ -1252,4 +1251,21 @@ test("every channel agent is told to share one work branch and keep at most one 
   assert.match(channelWorkGuidance, /Work each task to completion there, merge it into the work branch so the rest of the team can see it, then delete the temporary branch and worktree/);
   const join = channelInstructions({ id: "c1", title: "T", invite: "i", purpose: "" }, "http://127.0.0.1:1", "claude", "");
   assert.ok(join.includes(channelWorkGuidance), "agents joining get it");
+});
+
+test("a channel deletes cleanly with or without the old project summary table", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "council-no-summary-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const c = new Channels(dir);
+  const fresh = c.create({ title: "Fresh" }).channel.id;
+  assert.equal(c.get("SELECT 1 AS n FROM sqlite_master WHERE name='channel_summaries'"), undefined, "new databases have no summary table");
+  c.remove(fresh);
+  // A database from before summaries were removed still has the table, and its rows block the delete.
+  const old = c.create({ title: "Old" }).channel.id;
+  c.db.exec("CREATE TABLE channel_summaries(channelId TEXT PRIMARY KEY REFERENCES channels(id), data TEXT NOT NULL)");
+  c.run("INSERT INTO channel_summaries(channelId,data) VALUES(?,?)", old, "{}");
+  c.remove(old);
+  assert.equal(c.get("SELECT COUNT(*) AS n FROM channel_summaries").n, 0);
+  assert.throws(() => c.channel(old), (e) => e.status === 404);
+  c.close();
 });

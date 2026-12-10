@@ -1,6 +1,6 @@
 const groups = [
   ["unanswered", "Unanswered"],
-  ["orchestrator_answered", "Orchestrator answered · countermandable"],
+  ["orchestrator_answered", "Orchestrator answered"],
   ["human_answered", "Human answered"],
   ["withdrawn", "Withdrawn"],
 ];
@@ -10,6 +10,31 @@ function formatAnswer(answer) {
     answer.optionKey && `${answer.optionKey}) ${answer.optionText}`,
     answer.text,
   ].filter(Boolean).join(" — ");
+}
+
+// Who gave the answer now in force, as its heading on the card.
+export function answerLabel(answer) {
+  if (answer.role === "human") return "Your answer";
+  return answer.endorsedAt ? "Orchestrator's answer · endorsed by you" : "Orchestrator's working answer";
+}
+
+// The Activity line for a question event.
+export function questionActivity(type, question, actor) {
+  const q = question || {};
+  const name = `${q.id} "${q.title}"`;
+  const full = q.answer ? formatAnswer(q.answer) : "";
+  const answer = full.length > 300 ? full.slice(0, 299) + "…" : full;
+  switch (type) {
+    case "question.created": return `${actor} asked ${name}${q.requiresHuman ? " (needs your answer)" : ""}`;
+    case "question.edited": return `${actor} reworded ${name}`;
+    case "question.withdrawn": return `${actor} withdrew ${name}`;
+    case "question.working_answer_due": return `${name} has waited 10 minutes; the orchestrator may now give a working answer`;
+    case "question.answered":
+      return q.answer?.role === "orchestrator" ? `${actor} gave a working answer to ${name}: ${answer}` : `${actor} answered ${name}: ${answer}`;
+    case "question.countermanded": return `${actor} replaced the orchestrator's working answer to ${name}: ${answer}`;
+    case "question.endorsed": return `${actor} endorsed the orchestrator's working answer to ${name}: ${answer}`;
+    default: return `${actor}: question ${type.slice(9).replaceAll("_", " ")} - ${name}`;
+  }
 }
 
 // The line under an unanswered question: who may answer, and when.
@@ -35,7 +60,7 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
   function answerForm(channelId, question) {
     const form = document.createElement("form");
     const controls = document.createElement("fieldset");
-    controls.append(node("legend", question.answer ? "Your updated answer" : "Your answer"));
+    controls.append(node("legend", question.answer ? "Your new answer" : "Your answer"));
     for (const option of question.options) {
       const label = document.createElement("label");
       const radio = document.createElement("input");
@@ -51,7 +76,7 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
     text.rows = 2;
     label.append(text);
     const working = question.status === "orchestrator_answered";
-    const submit = node("button", working ? "Countermand working answer" : question.answer ? "Update answer" : "Answer");
+    const submit = node("button", working ? "Submit answer" : question.answer ? "Update answer" : "Answer");
     submit.type = "submit";
     const error = node("p", "", "channel-help");
     error.setAttribute("role", "alert");
@@ -81,6 +106,42 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
     return form;
   }
 
+  // An answered question: its answer form opens from a button. A working
+  // answer can also be endorsed as it stands.
+  function answerActions(channelId, question) {
+    const row = node("div", undefined, "channel-decision-review-actions");
+    const form = answerForm(channelId, question);
+    form.hidden = true;
+    const working = question.status === "orchestrator_answered";
+    const toggle = node("button", working ? "Provide user answer" : "Change answer");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.onclick = () => {
+      form.hidden = !form.hidden;
+      toggle.setAttribute("aria-expanded", String(!form.hidden));
+      if (!form.hidden) form.querySelector("input, textarea")?.focus();
+    };
+    row.append(toggle);
+    const error = node("p", "", "channel-help");
+    error.setAttribute("role", "alert");
+    if (working) {
+      const endorse = node("button", "Endorse current answer", "primary");
+      endorse.type = "button";
+      endorse.onclick = async () => {
+        endorse.disabled = true;
+        try {
+          await api(`/channels/${channelId}/questions/${question.id}`, { action: "endorse", version: question.version });
+          if (getState()?.channel.id === channelId) await refresh();
+        } catch (err) {
+          error.textContent = err.message;
+          endorse.disabled = false;
+        }
+      };
+      row.append(endorse);
+    }
+    return [row, error, form];
+  }
+
   function cardFor(channelId, question, locked) {
     const card = node("article", undefined, `channel-task-card${question.requiresHuman ? " is-human-only" : ""}`);
     const heading = node("h4", `${question.id} · ${question.title}`);
@@ -89,9 +150,11 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
     if (question.blocksTaskIds.length) card.append(node("p", "Blocks " + question.blocksTaskIds.join(", "), "channel-help"));
     const clock = node("p", "", "channel-help");
     if (question.status === "unanswered") card.append(clock);
+    // The answer in force is always shown in full.
     if (question.answer) {
-      const who = question.answer.role === "human" ? "Human answer" : "Orchestrator working answer";
-      card.append(node("p", `${who}: ${formatAnswer(question.answer)}`));
+      const box = node("div", undefined, "channel-question-answer");
+      box.append(node("p", answerLabel(question.answer), "channel-question-answer-label"), node("p", formatAnswer(question.answer), "channel-question-answer-text"));
+      card.append(box);
     }
     const superseded = question.history.filter((entry) => entry.answer);
     if (superseded.length) {
@@ -101,7 +164,8 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
         details.append(node("p", `${answer.role} · ${new Date(answer.answeredAt).toLocaleString()} · ${formatAnswer(answer)}`));
       card.append(details);
     }
-    if (!locked && question.status !== "withdrawn") card.append(answerForm(channelId, question));
+    if (!locked && question.status === "unanswered") card.append(answerForm(channelId, question));
+    else if (!locked && question.status !== "withdrawn") card.append(...answerActions(channelId, question));
     else for (const option of question.options) card.append(node("p", `${option.key}) ${option.text}`));
     return { card, clock, version: question.version, locked };
   }

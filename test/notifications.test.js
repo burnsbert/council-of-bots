@@ -829,7 +829,7 @@ test("relevance-filtered wakes keep non-lead workers quiet on unrelated peer/tas
   assert.equal(pollAlerts(bobJoin).length, 1, "petitioner wakes when petition is declined");
   assert.deepEqual(pollAlerts(carolJoin), []);
 
-  // 4. Questions, countermands, and summary.refresh_requested.
+  // 4. Questions and countermands.
   catchUpAll();
   channels.event(id, "question.created", {
     question: { id: "Q-1", status: "unanswered", askedBy: bobJoin.self.id, blocksTaskIds: [t4.id] },
@@ -864,19 +864,6 @@ test("relevance-filtered wakes keep non-lead workers quiet on unrelated peer/tas
   assert.equal(pollAlerts(leadJoin).length, 1);
   assert.equal(pollAlerts(bobJoin).length, 1);
   assert.equal(pollAlerts(carolJoin).length, 1, "countermand wakes all active workers");
-
-  // summary.refresh_requested wakes Lead only (both targeted and broadcast).
-  catchUpAll();
-  channels.event(id, "summary.refresh_requested", { reason: "scheduled" }, null, leadJoin.self.id);
-  assert.equal(pollAlerts(leadJoin).length, 1, "team lead wakes on summary.refresh_requested");
-  assert.deepEqual(pollAlerts(bobJoin), []);
-  assert.deepEqual(pollAlerts(carolJoin), []);
-
-  catchUpAll();
-  channels.event(id, "summary.refresh_requested", { reason: "broadcast-check" }, null, null);
-  assert.equal(pollAlerts(leadJoin).length, 1);
-  assert.deepEqual(pollAlerts(bobJoin), [], "non-lead never wakes on summary.refresh_requested even without recipientId");
-  assert.deepEqual(pollAlerts(carolJoin), []);
 
   // 5. Starvation guard: relevant DM after >200 irrelevant peer broadcasts still wakes Carol.
   catchUpAll();

@@ -52,7 +52,6 @@ export class ChannelContinue {
       WHERE link.parent=? ORDER BY c.createdAt DESC,link.rowid DESC`, id);
     return {
       continuations, title: source.title, projectPath: source.projectPath, hasHandoff: handoffFiles.length > 0, handoffFiles,
-      summary: this.channels.summary?.get(id) ?? null,
       openTasksCount: this.channels.tasks.list(id).filter((t) => !["completed", "cancelled"].includes(t.status)).length,
       activeDecisionsCount: this.channels.decisions.list(id).filter((d) => d.status === "active").length,
     };
@@ -66,7 +65,7 @@ export class ChannelContinue {
     const tasks = c.tasks.list(id);
     const active = tasks.filter((t) => !["completed", "cancelled"].includes(t.status));
     return {
-      title: source.title, brief: source.purpose, summary: c.summary?.get(id) ?? null,
+      title: source.title, brief: source.purpose,
       tasks: [...active, ...tasks.filter((t) => t.status === "completed").reverse()].slice(0, 80)
         .map(({ id, title, status, evidence, blocker }) => ({ id, title, status, evidence: evidence?.slice(0, 500), blocker })),
       decisions: c.decisions.list(id).filter((d) => d.status === "active").slice(-60)
@@ -159,12 +158,11 @@ export class ChannelContinue {
       if (!file && this.handoffs(id).length) fail(409, "A handoff appeared during generation. Refresh the preview.");
       const name = file ? basename(file.path) : "HANDOFF.md";
       const title = source.title.slice(0, 148) + " (continued)";
-      const summary = c.summary?.get(id);
       const prefix = `Continues channel ${id}. Read the handoff in this channel's Files tab: ${name}.\n\n`;
       // Milestones still to reach; the new team recreates them as it replans.
       const remaining = (c.milestones?.list(id) ?? []).filter((m) => m.status === "planned" || m.status === "active");
       const milestones = remaining.length && "Milestones not yet done:\n" + remaining.map((m) => `- ${m.title}${m.status === "active" ? " (was active)" : ""}: done when ${m.outcome}`).join("\n");
-      const purpose = [prefix, source.purpose, summary?.goals && "Goals: " + summary.goals, summary?.progress && "Progress: " + summary.progress, milestones].filter(Boolean).join("\n").slice(0, 12000);
+      const purpose = [prefix, source.purpose, milestones].filter(Boolean).join("\n").slice(0, 12000);
       const childId = randomUUID();
       childDir = channelFolder(c.root, childId);
       const events = [];

@@ -48,7 +48,7 @@ const roleBullets = `What keeping roles in order covers:
 // orchestrator acts on its own and the interim lead shares the call with the human.
 const planningShared = `- Run one milestone at a time. Assign build work, and tasks with no kind, only from the active milestone (schedule a task with action edit and milestoneId). Research and design for the next milestone may run ahead.
 - Before completing a milestone, a verify task must check its "done when" and pass. Give review and verify tasks to someone other than the builder when you can. When a check fails, open build tasks for what failed and verify again.
-- When a milestone completes, re-read the remaining milestones against what the team learned: reorder, split or drop them. Then start the next one, and update the summary, in the same turn. Nothing starts the next milestone for you.
+- When a milestone completes, re-read the remaining milestones against what the team learned: reorder, split or drop them. Then start the next one in the same turn. Nothing starts the next milestone for you.
 - Open a research task whenever the plan rests on a guess, at any point in the project.
 - Give a task a kind when one fits, and leave it empty when none does. Don't add kinds to older tasks.
 - Keep key documents to the canonical references, such as the current requirements and design. Supersede old versions, and leave working notes unmarked.`;

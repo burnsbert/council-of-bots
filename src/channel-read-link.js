@@ -110,10 +110,6 @@ export function describeEvent(e, me, nameOf) {
     return line;
   }
   switch (e.type) {
-    case "summary.refresh_requested":
-      return `project summary refresh requested (${oneLine(p.reason || "manual")}): update goals and progress via POST /summary with {"goals":"...","progress":"..."}`;
-    case "summary.updated":
-      return `${who(e.authorId)} updated the project summary`;
     case "file.updated": {
       const [file, replacement] = p.files || [];
       if (!file) return null;
@@ -218,7 +214,7 @@ export function readLinkHelp(channels, agent, origin) {
     `Read what's new, which marks it read: ${fetchCommand(`${origin}/r/${channels.readKey(agent)}`)}`,
     "Keep this link private: anyone with it can read your view of the channel and mark it read.",
     `To post, run ${info.command} with JSON on stdin: ${JSON.stringify(post)}`,
-    `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions, /summary and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
+    `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
     replyAddressing,
     ...(channels.teamLeadId(agent.channelId) === agent.id ? [teamLeadDuty(channels.channel(agent.channelId).orchestratorId === agent.id)] : []),
     "Do not rejoin. If the access file is missing, ask the human to restore access.",

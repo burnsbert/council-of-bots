@@ -1,24 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { INTERVAL_CHOICES, updatedLabel, pendingLabel } from "../web/channel-summary.js";
 import { rawBlobType, sizeLabel, locationLabel, authorLabel } from "../web/channel-files.js";
-
-const at = (ms) => `t${ms}`;
-
-test("the summary says when it was last updated and by whom, or that it never was", () => {
-  assert.equal(updatedLabel(null), "Not updated yet");
-  assert.equal(updatedLabel({ updatedAt: null }), "Not updated yet");
-  assert.equal(updatedLabel({ updatedAt: 5, updatedByName: "Alice" }, at), "Last updated: t5 (by Alice)");
-  assert.equal(updatedLabel({ updatedAt: 5, updatedByName: null }, at), "Last updated: t5 (by a former member)");
-});
-
-test("a pending refresh says who is being waited on; the menu offers 5 to 60 minutes or manual only", () => {
-  assert.equal(pendingLabel({ pending: false }), "");
-  assert.equal(pendingLabel({ pending: true, refreshReason: "manual", refreshRequestedAt: 9 }, at), "Update requested at t9 · waiting for the team lead");
-  assert.equal(pendingLabel({ pending: true, refreshReason: "scheduled", refreshRequestedAt: 9 }, at), "Scheduled update requested at t9 · waiting for the team lead");
-  assert.deepEqual(INTERVAL_CHOICES.map(([m]) => m), [5, 15, 30, 60, 0]);
-  assert.equal(INTERVAL_CHOICES.find(([m]) => m === 0)[1], "Manual only");
-});
 
 test("raw files never open as a type the browser would run", () => {
   assert.equal(rawBlobType("text/html; charset=utf-8"), "text/plain; charset=utf-8");

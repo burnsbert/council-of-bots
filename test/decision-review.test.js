@@ -145,7 +145,6 @@ test("the orchestrator still wakes on coordination work, notices, its own messag
   assert.equal(wakesOrchestrator(ev("question.created"), o), true);
   assert.equal(wakesOrchestrator(ev("milestone.created"), o), true);
   assert.equal(wakesOrchestrator(ev("agent.renamed"), o), true);
-  assert.equal(wakesOrchestrator(ev("summary.refresh_requested"), o), true);
   assert.equal(wakesOrchestrator(ev("question.working_answer_due", { authorId: null, recipientId: o }), o), true);
   assert.equal(wakesOrchestrator(ev("task.created", { authorId: o }), o), false, "its own work");
   assert.equal(wakesOrchestrator(ev("message"), o), false, "an agent's broadcast");

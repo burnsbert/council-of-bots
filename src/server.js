@@ -83,7 +83,6 @@ export async function startServer({
       "/channel-tasks.js",
       "/channel-decisions.js",
       "/channel-questions.js",
-      "/channel-summary.js",
       "/channel-files.js",
       "/channel-continue.js",
       "/channel-attention.js",
@@ -158,7 +157,6 @@ export async function startServer({
   let channels;
   try {
     channels = new Channels(root);
-    channels.summary.start();
     channels.questions.start();
   } catch (error) {
     await teamPlanner.close();

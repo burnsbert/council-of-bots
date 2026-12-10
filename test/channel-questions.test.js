@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Channels } from "../src/channels.js";
 import { ChannelQuestions } from "../src/channel-questions.js";
+import { answerLabel, questionActivity } from "../web/channel-questions.js";
 
 function setup(t) {
   let now = 1000;
@@ -42,6 +43,35 @@ test("only the current orchestrator may give a working answer at ten minutes; hu
   assert.equal(c.history(id, null).events.at(-1).type, "question.countermanded");
   assert.throws(() => update(final, other, "orchestrator_answer", { text: "Override" }), { status: 409 });
   assert.equal(update(final, null, "answer", { text: "Clarified" }).history[1].answer.text, "20 per run");
+});
+
+test("the human can endorse a working answer: it becomes final, and no agent is woken or alerted", (t) => {
+  const { c, id, asker, other, ask, update, advance } = setup(t);
+  const regs = [asker, other].map((a) => [a, c.notifications.register(a, { engine: "codex", sessionId: a.sessionName })]);
+  const q = ask();
+  assert.throws(() => update(q, null, "endorse"), { status: 409, message: /No working answer to endorse/ });
+  c.orchestrator(id, other.id);
+  advance(600000);
+  const working = update(q, other, "orchestrator_answer", { optionKey: "a", text: "Cheapest" });
+  for (const [a, reg] of regs) c.notifications.read(a, reg.connectionId);
+  assert.throws(() => update(working, asker, "endorse"), { status: 403 });
+  assert.throws(() => update(working, other, "endorse"), { status: 403 });
+  const events = []; c.on("event", (e) => events.push(e));
+  const endorsed = update(working, null, "endorse");
+  assert.equal(endorsed.status, "human_answered");
+  assert.equal(endorsed.version, working.version + 1);
+  assert.deepEqual({ ...endorsed.answer, endorsedAt: undefined }, { ...working.answer, endorsedAt: undefined });
+  assert.equal(endorsed.answer.endorsedAt, 1000 + 600000);
+  assert.deepEqual(endorsed.history, working.history, "the working answer stays the answer");
+  assert.deepEqual(events.map((e) => [e.type, e.recipientId]), [["question.endorsed", "human"]]);
+  for (const [a, reg] of regs) {
+    assert.equal(c.notifications.read(a, reg.connectionId).alerts.some((x) => x.id === events[0].id), false, `${a.name} is not alerted`);
+    assert.equal(c.history(id, a).events.some((e) => e.type === "question.endorsed"), false);
+  }
+  assert.ok(c.history(id, null).events.some((e) => e.type === "question.endorsed"), "the human sees it");
+  assert.throws(() => update(endorsed, null, "endorse"), { status: 409 });
+  // The human can still change it afterwards.
+  assert.equal(update(endorsed, null, "answer", { text: "Actually 5" }).history.at(-1).answer.endorsedAt, 1000 + 600000);
 });
 
 test("revised wording gets a new version and waiting period; outdated options cannot be answered", (t) => {
@@ -129,4 +159,22 @@ test("answered, withdrawn and ended questions never trigger deadline notificatio
   assert.equal(questions.timer.hasRef(), false);
   questions.close();
   assert.equal(questions.timer, null);
+});
+
+test("Activity says plainly what happened to a question, with the answer", () => {
+  const base = { id: "Q-1", title: "Budget", requiresHuman: false, answer: null };
+  const human = { ...base, answer: { role: "human", optionKey: "a", optionText: "10 per run", text: "for now" } };
+  const working = { ...base, answer: { role: "orchestrator", optionKey: null, optionText: null, text: "20 per run" } };
+  assert.equal(questionActivity("question.created", { ...base, requiresHuman: true }, "Alice"), 'Alice asked Q-1 "Budget" (needs your answer)');
+  assert.equal(questionActivity("question.answered", human, "Human"), 'Human answered Q-1 "Budget": a) 10 per run — for now');
+  assert.equal(questionActivity("question.answered", working, "Orchestrator"), 'Orchestrator gave a working answer to Q-1 "Budget": 20 per run');
+  assert.equal(questionActivity("question.countermanded", human, "Human"), 'Human replaced the orchestrator\'s working answer to Q-1 "Budget": a) 10 per run — for now');
+  assert.equal(questionActivity("question.endorsed", working, "Human"), 'Human endorsed the orchestrator\'s working answer to Q-1 "Budget": 20 per run');
+  assert.equal(questionActivity("question.working_answer_due", base, "Agent"), 'Q-1 "Budget" has waited 10 minutes; the orchestrator may now give a working answer');
+  assert.equal(questionActivity("question.withdrawn", base, "Bob"), 'Bob withdrew Q-1 "Budget"');
+  const long = questionActivity("question.answered", { ...base, answer: { role: "human", text: "x".repeat(500) } }, "Human");
+  assert.ok(long.endsWith("…") && long.length < 360, "a long answer is shortened");
+  assert.equal(answerLabel(human.answer), "Your answer");
+  assert.equal(answerLabel(working.answer), "Orchestrator's working answer");
+  assert.equal(answerLabel({ ...working.answer, endorsedAt: 5 }), "Orchestrator's answer · endorsed by you");
 });

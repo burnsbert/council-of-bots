@@ -7,6 +7,12 @@ import { fail, string } from "./store.js";
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const optional = (value, label, max) => value === "" || value == null ? "" : string(value, label, max);
 
+const memberLeftTrigger = `CREATE TRIGGER IF NOT EXISTS member_binding_ended AFTER UPDATE OF leftAt ON agents
+      WHEN NEW.leftAt IS NOT NULL AND OLD.leftAt IS NULL BEGIN
+        UPDATE channel_period_bindings SET revokedAt=NEW.leftAt WHERE agentId=NEW.id AND revokedAt IS NULL;
+        UPDATE channel_seat_runs SET state='left' WHERE agentId=NEW.id AND state='joined';
+      END;`;
+
 // Memberships carry credentials and history. A seat holds the durable configuration.
 export class ChannelSeats {
   constructor(channels) {
@@ -22,7 +28,7 @@ export class ChannelSeats {
       CREATE INDEX IF NOT EXISTS seats_by_channel ON channel_seats(channelId);
       CREATE TABLE IF NOT EXISTS channel_seat_runs(
         id TEXT PRIMARY KEY,seatId TEXT NOT NULL REFERENCES channel_seats(id) ON DELETE CASCADE,
-        periodId TEXT NOT NULL REFERENCES channel_periods(id) ON DELETE CASCADE,agentId TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+        periodId TEXT NOT NULL REFERENCES channel_periods(id) ON DELETE CASCADE,agentId TEXT REFERENCES agents(id) ON DELETE CASCADE,
         state TEXT NOT NULL,cliVersion TEXT,nativeSessionId TEXT,actualCwd TEXT,ownerHandle TEXT,processStartedAt INTEGER,lastVerifiedAt INTEGER);
       CREATE TABLE IF NOT EXISTS channel_period_bindings(
         periodId TEXT NOT NULL REFERENCES channel_periods(id) ON DELETE CASCADE,
@@ -32,12 +38,35 @@ export class ChannelSeats {
       CREATE UNIQUE INDEX IF NOT EXISTS live_seat_binding ON channel_period_bindings(seatId) WHERE revokedAt IS NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS live_member_binding ON channel_period_bindings(agentId) WHERE revokedAt IS NULL;
       CREATE INDEX IF NOT EXISTS member_seat_history ON channel_period_bindings(agentId);
-      CREATE TRIGGER IF NOT EXISTS member_binding_ended AFTER UPDATE OF leftAt ON agents
-      WHEN NEW.leftAt IS NOT NULL AND OLD.leftAt IS NULL BEGIN
-        UPDATE channel_period_bindings SET revokedAt=NEW.leftAt WHERE agentId=NEW.id AND revokedAt IS NULL;
-        UPDATE channel_seat_runs SET state='left' WHERE agentId=NEW.id AND state='joined';
-      END;
+      ${memberLeftTrigger}
     `);
+    this.allowReservedRuns();
+  }
+  // M-1 made a run's agentId NOT NULL. A launch reserves its run before any member
+  // exists, so rebuild the table once with it nullable, keeping every row, column
+  // (including ones other modules added later) and index, and the leave trigger.
+  allowReservedRuns() {
+    const db = this.channels.db;
+    const column = this.channels.all("PRAGMA table_info(channel_seat_runs)").find((c) => c.name === "agentId");
+    if (!column?.notnull) return;
+    const { sql } = this.channels.get("SELECT sql FROM sqlite_master WHERE type='table' AND name='channel_seat_runs'");
+    const rebuilt = sql
+      .replace(/^CREATE TABLE (?:IF NOT EXISTS )?"?channel_seat_runs"?/i, "CREATE TABLE channel_seat_runs_rebuild")
+      .replace(/agentId TEXT NOT NULL REFERENCES/i, "agentId TEXT REFERENCES");
+    if (rebuilt === sql || /agentId TEXT NOT NULL/i.test(rebuilt)) throw new Error("Unexpected channel_seat_runs schema");
+    const indexes = this.channels.all("SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='channel_seat_runs' AND sql IS NOT NULL");
+    db.exec("SAVEPOINT reserved_runs");
+    try {
+      db.exec(`DROP TRIGGER IF EXISTS member_binding_ended; ${rebuilt};
+        INSERT INTO channel_seat_runs_rebuild SELECT * FROM channel_seat_runs;
+        DROP TABLE channel_seat_runs; ALTER TABLE channel_seat_runs_rebuild RENAME TO channel_seat_runs;
+        ${indexes.map((i) => i.sql + ";").join("\n")}
+        ${memberLeftTrigger}`);
+      db.exec("RELEASE reserved_runs");
+    } catch (error) {
+      db.exec("ROLLBACK TO reserved_runs; RELEASE reserved_runs");
+      throw error;
+    }
   }
   syncProfile(agent) {
     this.channels.run(`UPDATE channel_seats SET name=?,roles=?,

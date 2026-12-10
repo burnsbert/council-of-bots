@@ -37,6 +37,10 @@ export class ChannelSessions {
           this.quietState(p, p.busy ? "still_stopping" : "session_open");
         } else if ((wakesOrchestrator(e, p.id) || (e.type === "period.seat-outcome" && e.payload.outcome === "confirmed" && e.recipientId === p.id))
             && channels.periods.enabled(p.channelId,p.id)) {
+          if (e.type === "period.seat-outcome") {
+            p.catchUp = channels.periods.catchUp(p.channelId,channels.agent(p.channelId,p.id),e.payload.periodId);
+            p.contextThrough = p.catchUp.throughEventId;
+          }
           p.pending = true;
           void this.pump(p);
         }
@@ -226,6 +230,8 @@ export class ChannelSessions {
           void this.pump(p);
         } catch (e) {
           if (!p.stopped) await this.error(p, e);
+          if (attempt && !this.closed && this.channels.get("SELECT 1 FROM channels WHERE id=?",channelId))
+            this.channels.periods.failedAttempt(channelId,attempt.id,e.message);
         }
       })();
       return this.channels.publicAgent(this.channels.agent(channelId, id));

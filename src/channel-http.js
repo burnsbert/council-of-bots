@@ -57,6 +57,8 @@ export async function channelHttp({
   url,
   body,
   isHuman,
+  isBrowser,
+  terminalHost,
   token,
   channels,
   sessions,
@@ -110,6 +112,14 @@ export async function channelHttp({
   const match = path.match(/^\/api\/channels\/([a-f0-9-]{36})(?:\/(.*))?$/);
   if (!match) return false;
   const [, id, action = ""] = match;
+  const terminal = /^seats\/([a-f0-9-]{36})\/terminal(?:\/(claim|input|resize|detach|close))?$/.exec(action);
+  if (terminal) {
+    if (!isBrowser) fail(403, "Browser credential required", { code: "browser_required" });
+    if (req.method === "GET" && !terminal[2]) terminalHost.attach(id, terminal[1], res);
+    else if (req.method === "POST" && terminal[2]) json(res, 200, await terminalHost.action(id, terminal[1], terminal[2], body));
+    else fail(405, "Unsupported terminal operation");
+    return true;
+  }
   channels.channel(id);
   if (req.method === "GET" && action === "help/reconnect") {
     const help = await import("./channel-read-link.js");
@@ -134,7 +144,9 @@ export async function channelHttp({
   };
   if (req.method === "GET") {
     if (!action) {
-      json(res, 200, { ...channels.snapshot(id, agent), ...(url.searchParams.get("catchUp") === "1" && agent && channels.periods.grant(id,agent.id) ?
+      const snapshot = channels.snapshot(id, agent);
+      if (isBrowser) for (const seat of snapshot.seats) seat.terminal = terminalHost.browserSummary(id, seat.id);
+      json(res, 200, { ...snapshot, ...(url.searchParams.get("catchUp") === "1" && agent && channels.periods.grant(id,agent.id) ?
         { catchUp:channels.periods.catchUp(id,agent,channels.periods.currentId(id)) } : {}), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
       return true;
     }
@@ -367,7 +379,10 @@ export async function channelHttp({
         : channels.notifications.report(channels.agent(id, agent.id), body);
     } else if (action === "leave") {
       if (!agent) fail(400, "Use agent removal for a human action");
+      const leavingSeat = channels.seats.seatId(agent.id);
       result = channels.leave(id, agent.id);
+      const leavingTerminal = terminalHost.get(id, leavingSeat);
+      if (leavingTerminal) await terminalHost.close(id, leavingSeat, leavingTerminal.launchId);
     } else if (action === "orchestrator") {
       human();
       result = channels.orchestrator(id, body.agentId);
@@ -390,6 +405,10 @@ export async function channelHttp({
       human();
       // Check first: a refused request must not stop anything.
       channels.archivable(id, body.archived);
+      if (body.archived) {
+        await terminalHost.closeChannel(id);
+        if (terminalHost.owners(id).length) fail(409, "Confirm terminal exit before archiving");
+      }
       if (body.archived === true)
         await Promise.all(
           [...sessions.live.values()]
@@ -429,9 +448,12 @@ export async function channelHttp({
       else if (member[2] === "revive")
         result = await sessions.revive(id, member[1]);
       else {
+        const removingSeat = channels.seats.seatId(member[1]);
         await sessions.stop(member[1]);
         result =
           member[2] === "remove" ? channels.removeMember(id, member[1]) : { ok: true };
+        const removingTerminal = terminalHost.get(id, removingSeat);
+        if (removingTerminal) await terminalHost.close(id, removingSeat, removingTerminal.launchId);
       }
     }
     json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)) } : result);

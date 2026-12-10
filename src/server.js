@@ -10,6 +10,7 @@ import { TeamPlanner } from "./team-planner.js";
 import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { ChannelContinue } from "./channel-continue.js";
+import { ChannelTerminalHost } from "./channel-terminal-host.js";
 import { channelHttp } from "./channel-http.js";
 import { listFolders } from "./folders.js";
 import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress, validateFileAccess, fileAccess } from "./settings.js";
@@ -108,6 +109,11 @@ export async function startServer({
       ];
     }),
   );
+  for (const [route, specifier, type] of [
+    ["/vendor/xterm.mjs", "@xterm/xterm/lib/xterm.mjs", types[".js"]],
+    ["/vendor/xterm.css", "@xterm/xterm/css/xterm.css", types[".css"]],
+    ["/vendor/addon-fit.mjs", "@xterm/addon-fit/lib/addon-fit.mjs", types[".js"]],
+  ]) assets.set(route, { content: readFileSync(new URL(import.meta.resolve(specifier))), type });
   ensureHome(root);
   // An OS-backed SQLite lock has no stale PID or stale-directory takeover race.
   // Keep it on a separate database so ordinary state transactions can commit.
@@ -167,6 +173,8 @@ export async function startServer({
     authority.close();
     throw error;
   }
+  const terminalHost = new ChannelTerminalHost(channels);
+  channels.terminalHost = terminalHost;
   const channelSessions = new ChannelSessions(channels, {
     root,
     catalog: participants.catalog,
@@ -194,7 +202,9 @@ export async function startServer({
       teamPlanner.active ||
       mutations > ownMutation
     );
+    const ownedTerminals = terminalHost.owners().length;
     const busy = !!(
+      ownedTerminals ||
       participants.live.size ||
       channelSessions.live.size ||
       settling
@@ -203,6 +213,7 @@ export async function startServer({
       instance,
       activeRooms,
       activeChannels,
+      ownedTerminals,
       busy,
       restartAllowed:
         !stopping &&
@@ -394,6 +405,12 @@ export async function startServer({
               : "Restart unavailable while rooms, work channels, or setup tasks are active",
           );
         restartPending = true;
+        if (status.ownedTerminals) {
+          try {
+            await Promise.all(terminalHost.owners().map(r => terminalHost.close(r.channelId, r.seatId, r.launchId)));
+            if (terminalHost.owners().length) fail(409, "Could not confirm all terminal exits. Reconcile them before restart.");
+          } catch (error) { restartPending = false; throw error; }
+        }
         json(res, 202, { ok: true, instance });
         setTimeout(async () => {
           try {
@@ -498,6 +515,8 @@ export async function startServer({
           url,
           body,
           isHuman: isControl || isBrowser,
+          isBrowser,
+          terminalHost,
           token,
           channels,
           sessions: channelSessions,
@@ -955,6 +974,7 @@ export async function startServer({
       });
     });
   } catch (e) {
+    await terminalHost.shutdown();
     await channelContinue.close();
     await channelSessions.close();
     channels.close();
@@ -993,6 +1013,7 @@ export async function startServer({
     clearInterval(sweep);
     try {
       for (const abortWait of [...waiters]) abortWait();
+      await terminalHost.shutdown();
       await channelContinue.close();
       await channelSessions.close();
       channels.close();
@@ -1027,6 +1048,7 @@ export async function startServer({
     participants,
     channels,
     channelSessions,
+    terminalHost,
     url: origin,
     control,
     browserToken,

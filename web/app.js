@@ -3896,13 +3896,13 @@ async function refreshServerStatus() {
     if (restartingServer) return;
     const confirmFirst = !status.restartAllowed && !!status.forceAllowed;
     restartNeedsConfirm = confirmFirst
-      ? { rooms: status.activeRooms, channels: status.activeChannels }
+      ? { rooms: status.activeRooms, channels: status.activeChannels, terminals: status.ownedTerminals }
       : null;
     button.disabled = !status.restartAllowed && !confirmFirst;
     note.textContent = status.restartAllowed
       ? "Server is ready. Restart when you need to load an update."
       : confirmFirst
-        ? `${activeWorkSummary(status.activeRooms, status.activeChannels)} Restarting stops their agents, so you'll be asked to confirm.`
+        ? `${activeWorkSummary(status.activeRooms, status.activeChannels, status.ownedTerminals)} Restarting stops their agents, so you'll be asked to confirm.`
         : "Restart unavailable while setup or another operation is in progress.";
     button.title = note.textContent;
     setSidebarRestart(
@@ -3916,8 +3916,9 @@ async function refreshServerStatus() {
     setSidebarRestart(note.textContent);
   }
 }
-function activeWorkSummary(rooms, channels) {
+function activeWorkSummary(rooms, channels, terminals) {
   const parts = [
+    terminals && `${terminals} Council terminal${terminals === 1 ? "" : "s"}`,
     rooms && `${rooms} active conversation${rooms === 1 ? "" : "s"}`,
     channels && `${channels} active work channel${channels === 1 ? "" : "s"}`,
   ].filter(Boolean);
@@ -3932,8 +3933,8 @@ function requestRestart() {
     toast("Restarting server. This page will reconnect automatically…");
     return void restartServer(false);
   }
-  const { rooms, channels } = restartNeedsConfirm;
-  $("restart-confirm-summary").textContent = activeWorkSummary(rooms, channels);
+  const { rooms, channels, terminals } = restartNeedsConfirm;
+  $("restart-confirm-summary").textContent = activeWorkSummary(rooms, channels, terminals);
   $("restart-confirm-rooms").hidden = !rooms;
   $("restart-confirm-channels").hidden = !channels;
   $("restart-confirm-dialog").showModal();

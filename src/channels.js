@@ -952,6 +952,8 @@ export class Channels extends EventEmitter {
   }
   remove(id) {
     this.channel(id);
+    if (this.terminalHost?.owners(id).length) fail(409, "Confirm every terminal exit before deleting this project and its folders");
+    for (const seat of this.seats.list(id)) this.terminalHost?.forget(seat.id);
     const members = this.all("SELECT id FROM agents WHERE channelId=?", id).map((a) => a.id);
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -991,6 +993,7 @@ export class Channels extends EventEmitter {
   archive(id, archived) {
     const channel = this.archivable(id, archived);
     if (!!channel.archived === archived) return this.snapshot(id);
+    if (archived && this.terminalHost?.owners(id).length) fail(409, "Confirm terminal exits before archiving");
     this.run("UPDATE channels SET archived=? WHERE id=?", archived ? 1 : 0, id);
     if (!archived && channel.stoppedAt == null && channel.endedAt == null && !this.periods.currentId(id)) this.atomic(() => this.seats.backfill());
     this.event(id, "channel.archived", { archived });

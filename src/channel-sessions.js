@@ -420,8 +420,10 @@ export class ChannelSessions {
   }
   async end(channelId) {
     if (this.endTasks.has(channelId)) return this.endTasks.get(channelId);
-    if (this.channels.channel(channelId).endedAt != null)
+    if (this.channels.channel(channelId).endedAt != null) {
+      await this.channels.terminalHost?.closeChannel(channelId);
       return this.channels.snapshot(channelId);
+    }
     const running = [...this.live.values()].filter((p) => p.channelId === channelId);
     for (const p of running) p.ending = true;
     try {
@@ -431,6 +433,7 @@ export class ChannelSessions {
       throw error;
     }
     const task = (async () => {
+      const terminalExits = this.channels.terminalHost?.closeChannel(channelId);
       await Promise.all(running.map(async (p) => {
         // An idle owned runtime can accept a final notice. Never start a
         // competing turn in a busy runtime or wait indefinitely for inference.
@@ -449,6 +452,7 @@ export class ChannelSessions {
         }
         await this.stop(p.id);
       }));
+      await terminalExits;
       return this.channels.snapshot(channelId);
     })();
     this.endTasks.set(channelId, task);

@@ -135,6 +135,7 @@ export class ChannelTasks {
   // before runs first in the same transaction and returns events of its own.
   commit(task, action, actorId, note, fresh = false, was = task.id, before = null) {
     const c = this.channels;
+    c.seats.taskReferences(task);
     const events = [];
     c.db.exec("BEGIN IMMEDIATE");
     try {

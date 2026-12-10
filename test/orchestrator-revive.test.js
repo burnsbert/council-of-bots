@@ -202,7 +202,12 @@ test("over HTTP, only the human can revive an orchestrator", async (t) => {
   const c = app.channels.create({ title: "HTTP revive" }).channel;
   const member = app.channels.join(c.id, { invite: app.channels.channel(c.id).invite, engine: "codex", name: "Bob", sessionName: randomUUID() });
   const first = await app.channelSessions.launch(c.id, { engine: "claude", model: "opus" });
-  await app.channelSessions.stop(first.id);
+  const stop = await fetch(`${app.url}/api/channels/${c.id}/agents/${first.id}/remove`, {
+    method: "POST", headers: { Authorization: `Bearer ${app.control}`, "Content-Type": "application/json" }, body: "{}",
+  });
+  assert.equal(stop.status, 200);
+  const seatId = app.channels.seats.seatId(first.id);
+  assert.equal(app.channels.seats.get(c.id, seatId).retiredAt, null);
   const revive = (token) => fetch(`${app.url}/api/channels/${c.id}/agents/${first.id}/revive`, {
     method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: "{}",
   });
@@ -212,4 +217,6 @@ test("over HTTP, only the human can revive an orchestrator", async (t) => {
   const revived = await response.json();
   assert.equal(revived.revivedFrom, first.id);
   assert.equal(app.channels.channel(c.id).orchestratorId, revived.id);
+  assert.equal(app.channels.seats.seatId(revived.id), seatId);
+  assert.equal(app.channels.seats.get(c.id, seatId).agentId, revived.id);
 });

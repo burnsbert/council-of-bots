@@ -402,7 +402,9 @@ test("channels are separate hubs with invitation instructions and durable first-
   assert.equal(restored.data.self.work, "Implementing API in src/api.js");
   assert.equal(restored.data.channel.orchestratorId, alice.self.id);
   assert.ok(!JSON.stringify(restored.data).includes("secretHash"));
-  assert.ok(!JSON.stringify(restored.data).includes("invite"));
+  // A seat may have hostKind "invited"; neither the secret nor an invite field is public.
+  assert.doesNotMatch(JSON.stringify(restored.data), /"invite"\s*:/);
+  assert.ok(!JSON.stringify(restored.data).includes(f.app.channels.channel(id).invite));
 });
 
 test("channel transport preserves Unicode and literal question marks, and rejects damaged UTF-8", async (t) => {
@@ -1268,4 +1270,82 @@ test("a channel deletes cleanly with or without the old project summary table", 
   assert.equal(c.get("SELECT COUNT(*) AS n FROM channel_summaries").n, 0);
   assert.throws(() => c.channel(old), (e) => e.status === 404);
   c.close();
+});
+
+test("project record upgrade twice preserves existing identities, private events, handoffs and finished history", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "council-project-upgrade-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const before = new DatabaseSync(join(root, "channels.sqlite"));
+  before.exec(`
+    CREATE TABLE channels(id TEXT PRIMARY KEY,title TEXT,purpose TEXT,projectPath TEXT,invite TEXT UNIQUE,createdAt INTEGER,archived INTEGER,orchestratorId TEXT,endedAt INTEGER);
+    CREATE TABLE agents(id TEXT PRIMARY KEY,channelId TEXT,name TEXT,engine TEXT,secretHash TEXT UNIQUE,work TEXT,phase TEXT,updatedAt INTEGER,lastSeen INTEGER,joinedAt INTEGER,leftAt INTEGER,managed INTEGER,runtime TEXT);
+    CREATE TABLE channel_tasks(channelId TEXT,id TEXT COLLATE NOCASE,version INTEGER,data TEXT,PRIMARY KEY(channelId,id));
+    CREATE TABLE channel_events(id INTEGER PRIMARY KEY AUTOINCREMENT,channelId TEXT,type TEXT,authorId TEXT,recipientId TEXT,payload TEXT,createdAt INTEGER);
+    INSERT INTO channels VALUES ('active','Active','','','original-invite',1,0,'lead',NULL),('finished','Done','','','done-invite',1,0,NULL,22);
+    INSERT INTO agents VALUES ('owner','active','Ada','codex','owner-hash','','idle',3,3,2,NULL,0,''),
+      ('lead','active','Lead','claude','lead-hash','','idle',3,3,2,NULL,1,''),
+      ('next','active','Ben','codex','next-hash','','idle',4,4,3,NULL,0,''),
+      ('left','active','Gone','codex','gone-hash','','idle',4,4,2,4,0,'');
+    INSERT INTO channel_events VALUES (12,'active','message','owner','next','{"text":"For the recipient"}',8);
+  `);
+  const oldTask = { id: "COB-6", channelId: "active", version: 4, title: "Carry on", status: "handoff_pending",
+    assigneeId: "owner", acceptedBy: "owner", acceptedAt: 5, handoff: { to: "next", from: "owner", note: "Finish it" } };
+  before.prepare("INSERT INTO channel_tasks VALUES(?,?,?,?)").run("active", oldTask.id, oldTask.version, JSON.stringify(oldTask));
+  before.close();
+  let currentPeriod, seat, link;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const c = new Channels(root, { identityResolver: { resolve: () => ({}) } });
+    try {
+      const active = c.snapshot("active"), finished = c.snapshot("finished");
+      assert.equal(active.seats.length, 3);
+      assert.equal(active.agents.find((a) => a.id === "left").seatId, null);
+      assert.equal(active.seats.find((s) => s.hostKind === "managed").agentId, null);
+      assert.equal(active.currentPeriod.id, currentPeriod ??= active.currentPeriod.id);
+      assert.equal(c.channel("active").invite, "original-invite");
+      const owner = c.agent("active", "owner");
+      assert.equal(c.reader(link ??= c.readKey(owner)).id, "owner");
+      const task = c.tasks.get("active", oldTask.id);
+      assert.equal(task.version, 4);
+      assert.equal(task.acceptedBy, "owner");
+      assert.equal(task.assigneeSeatId, seat ??= active.agents.find((a) => a.id === "owner").seatId);
+      assert.equal(task.handoff.toSeatId, active.agents.find((a) => a.id === "next").seatId);
+      assert.equal(c.history("active", owner).events.find((e) => e.id === 12).authorId, "owner");
+      assert.equal(finished.currentPeriod, null);
+      assert.deepEqual(finished.seats, []);
+      assert.deepEqual(c.periods.list("finished"), []);
+      assert.deepEqual(c.all("PRAGMA foreign_key_check"), []);
+    } finally { c.close(); }
+  }
+});
+
+test("saved seat folders and profiles survive restart and leave; Remove retires invited seats", async (t) => {
+  const f = await fixture(t), id = await f.create(), path = "/api/channels/" + id;
+  const member = await f.joinAgent(id, "Alice");
+  const seatPath = path + "/seats/" + member.self.seatId;
+  const { root } = f.app.channels, chosen = join(root, "my-project");
+  mkdirSync(chosen);
+  const selected = await f.call(seatPath, {
+    action: "edit", version: member.seats[0].version, name: "June", roles: ["Editor"], model: "next-model", requestedCwd: chosen,
+  });
+  assert.equal(selected.status, 200);
+  const managedDir = (await f.call(path + "/seats", { name: "Builder", engine: "codex" })).data;
+  writeFileSync(join(managedDir.cwd, "work.txt"), "draft");
+  assert.equal((await f.call(path + "/seats/preview?requestedCwd=missing")).status, 400);
+  await f.call(path + "/identity", { model: "live-model", effort: "high" }, member.token);
+  await f.restart();
+  const snapshot = (await f.call(path)).data;
+  const profile = snapshot.seats.find((s) => s.id === member.self.seatId);
+  assert.equal(profile.cwd, chosen);
+  assert.equal(profile.model, "next-model");
+  assert.equal(profile.effort, "high");
+  assert.equal(snapshot.agents[0].name, "June");
+  assert.deepEqual(snapshot.agents[0].assignedRoles, ["Editor"]);
+  assert.ok(existsSync(join(managedDir.cwd, "work.txt")));
+  await f.call(path + "/agents/" + member.self.id + "/remove", {});
+  const retired = (await f.call(path)).data.seats.find((s) => s.id === profile.id);
+  assert.equal(retired.agentId, null);
+  assert.ok(retired.retiredAt);
+  await f.call(path + "/delete", {});
+  assert.ok(existsSync(chosen));
+  assert.equal(existsSync(managedDir.cwd), false);
 });

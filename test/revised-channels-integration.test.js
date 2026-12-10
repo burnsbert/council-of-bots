@@ -181,3 +181,37 @@ test("all six revised-work-channel features work together over HTTP, MCP, static
   assert.equal((await call(`/api/channels/${cont.data.channelId}/delete`, {})).status, 200);
   assert.equal((await call(`/api/channels/${id}/delete`, {})).status, 200);
 });
+
+test("seat preview, save, edit and retire use the Human channel API", async (t) => {
+  const { call, root, app } = await startFixture(t);
+  const id = (await call("/api/channels", { title: "Project records" })).data.channel.id;
+  const path = "/api/channels/" + id;
+  const member = (await call(path + "/join", { invite: app.channels.channel(id).invite, engine: "codex" })).data;
+  const preview = await call(path + "/seats/preview");
+  assert.equal(preview.status, 200);
+  const { id: seatId, cwd } = preview.data;
+  assert.equal(cwd, join(root, "working-sessions", id, seatId));
+  assert.equal(existsSync(cwd), false);
+  const input = { id: seatId, name: "Editor", engine: "codex" };
+  assert.equal((await call(path + "/seats", input, member.token)).status, 403);
+  const created = await call(path + "/seats", input);
+  assert.equal(created.status, 201);
+  assert.equal(created.data.cwd, cwd);
+  assert.ok(existsSync(cwd));
+  const editPath = path + "/seats/" + seatId;
+  const edit = { action: "edit", version: created.data.version, requestedCwd: root };
+  const changed = await call(editPath, edit);
+  assert.equal(changed.status, 200);
+  assert.equal(changed.data.cwdOwner, "human");
+  assert.equal((await call(editPath, edit)).status, 409);
+  assert.equal((await call(editPath, { action: "retire", version: changed.data.version })).status, 200);
+  assert.ok(existsSync(cwd));
+  const periods = (await call(path + "/periods", undefined, member.token)).data.periods;
+  assert.equal(periods.length, 1);
+  assert.ok(periods[0].firstEventId);
+  await call(path + "/end", {});
+  assert.ok((await call(path + "/periods", undefined, member.token)).data.periods[0].endedAt);
+  assert.equal((await call(path + "/delete", {})).status, 200);
+  assert.equal(existsSync(cwd), false);
+  assert.ok(existsSync(root));
+});

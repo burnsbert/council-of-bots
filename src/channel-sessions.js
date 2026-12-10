@@ -98,7 +98,7 @@ export class ChannelSessions {
           effort: input.effort || selection.model.defaultEffort || "default",
         },
         true,
-        { orchestrator: true },
+        { orchestrator: true, revivedFrom },
       );
       const id = joined.self.id,
         workspace = join(this.root, "channel-sessions", id),
@@ -362,8 +362,10 @@ export class ChannelSessions {
   }
   async delete(channelId) {
     await this.end(channelId);
+    const ownedFolders = this.channels.seats.foldersToDelete(channelId);
     const members = this.channels.remove(channelId);
     let cleanupPending = await this.channels.access.forget(members);
+    try { cleanupPending = this.channels.seats.cleanup(channelId, ownedFolders) || cleanupPending; } catch { cleanupPending = true; }
     for (const id of members) {
       // Only generated membership workspaces, never the channel's projectPath.
       if (!/^[a-f0-9-]{36}$/.test(id)) { cleanupPending = true; continue; }

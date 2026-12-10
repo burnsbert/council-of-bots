@@ -32,7 +32,7 @@ export class ChannelPeriods {
         deadlineAt INTEGER NOT NULL, closedAt INTEGER);
       CREATE TABLE IF NOT EXISTS channel_stop_notes(
         periodId TEXT NOT NULL REFERENCES channel_stops(periodId) ON DELETE CASCADE,
-        seatId TEXT NOT NULL,agentId TEXT NOT NULL,submissionId TEXT,note TEXT,savedAt INTEGER,
+        seatId TEXT NOT NULL,agentId TEXT NOT NULL,submissionId TEXT,note TEXT,savedAt INTEGER,quietState TEXT NOT NULL DEFAULT 'unknown',
         PRIMARY KEY(periodId,seatId));
       CREATE TABLE IF NOT EXISTS channel_continues(
         periodId TEXT PRIMARY KEY REFERENCES channel_periods(id) ON DELETE CASCADE,
@@ -42,7 +42,7 @@ export class ChannelPeriods {
         id TEXT PRIMARY KEY,periodId TEXT NOT NULL REFERENCES channel_continues(periodId) ON DELETE CASCADE,
         seatId TEXT NOT NULL,agentId TEXT,expectedCwd TEXT NOT NULL,nativeSessionId TEXT,
         expiresAt INTEGER NOT NULL,outcome TEXT NOT NULL,reason TEXT NOT NULL,plan TEXT NOT NULL,
-        confirmedMode TEXT,superseded INTEGER NOT NULL DEFAULT 0,requestId TEXT, retryOf TEXT);
+        confirmedMode TEXT,superseded INTEGER NOT NULL DEFAULT 0,requestId TEXT, retryOf TEXT, launchClaimed INTEGER NOT NULL DEFAULT 0);
       CREATE UNIQUE INDEX IF NOT EXISTS channel_current_attempt ON channel_reconnects(periodId,seatId) WHERE superseded=0;
       CREATE INDEX IF NOT EXISTS channel_member_attempt ON channel_reconnects(agentId,periodId);
       CREATE TRIGGER IF NOT EXISTS channel_period_event AFTER INSERT ON channel_events BEGIN
@@ -102,7 +102,7 @@ export class ChannelPeriods {
   }
   stopOperation(stop) {
     return { kind: "stop", phase: stop.closedAt == null ? "stopping" : "stopped", periodId: stop.periodId, deadlineAt: stop.deadlineAt,
-      seats: this.notes(stop.periodId).map(({ seatId, agentId, savedAt }) => ({ seatId, agentId, noteStatus: savedAt != null ? "saved" : stop.closedAt == null ? "waiting" : "missing" })) };
+      seats: this.notes(stop.periodId).map(({ seatId, agentId, savedAt, quietState }) => ({ seatId, agentId, quietState, noteStatus: savedAt != null ? "saved" : stop.closedAt == null ? "waiting" : "missing" })) };
   }
   stop(id, body) {
     const c = this.channels;
@@ -112,8 +112,9 @@ export class ChannelPeriods {
       if (periodId !== this.currentId(id) || ch.stoppedAt != null) fail(409, "Refresh the channel before stopping this period");
       const now = c.now();
       c.run("INSERT INTO channel_stops VALUES(?,?,NULL)", periodId, now + STOP_WINDOW);
-      c.run(`INSERT INTO channel_stop_notes(periodId,seatId,agentId)
-        SELECT periodId,seatId,agentId FROM channel_period_bindings WHERE periodId=? AND revokedAt IS NULL`, periodId);
+      c.run(`INSERT INTO channel_stop_notes(periodId,seatId,agentId,quietState)
+        SELECT b.periodId,b.seatId,b.agentId,CASE WHEN a.managed=1 THEN 'still_stopping' ELSE 'externally_controlled' END
+        FROM channel_period_bindings b JOIN agents a ON a.id=b.agentId WHERE b.periodId=? AND b.revokedAt IS NULL`, periodId);
       c.run("UPDATE channels SET stoppingAt=? WHERE id=?", now, id);
       c.event(id, "period.stopping", { periodId, deadlineAt: now + STOP_WINDOW,
         text: "Stop for now: submit final task updates and wrap-up notes before the deadline. Start no new work." }, "human");
@@ -188,10 +189,10 @@ export class ChannelPeriods {
       plan = "unavailable"; outcome = "offline";
       reason = seat.hostKind === "managed" ? "Process exit is unconfirmed. Reconcile it before starting a replacement." : "No original membership is available. Use a manual invitation.";
     }
-    if (plan !== "fresh_context" && !sameDirectory(expectedCwd, expectedCwd) && agent?.leftAt == null) {
+    if (plan !== "fresh_context" && !sameDirectory(expectedCwd, expectedCwd) && agent && agent.leftAt == null) {
       plan = "unavailable"; outcome = "failed"; reason = "Locate the working directory and retry this seat.";
     }
-    return { agentId: agent?.id ?? null, expectedCwd, nativeSessionId: agent?.sessionName || null, plan, outcome, reason };
+    return { agentId: agent?.id ?? null, expectedCwd, nativeSessionId: last?.nativeSessionId || agent?.sessionName || null, plan, outcome, reason };
   }
   startAttempt(id, periodId, seat, requestId, retryOf = null) {
     const c = this.channels, plan = this.plan(seat), attemptId = randomUUID(), expiresAt = c.now() + CHECK_WINDOW;
@@ -246,11 +247,41 @@ export class ChannelPeriods {
       }
       const seat = c.seats.get(id, prior.seatId);
       if (seat.retiredAt != null) fail(409, "Seat is retired");
-      if (prior.plan === "fresh_context" && prior.outcome === "checking" && prior.expiresAt > c.now()) fail(409, "Start in progress; reconcile its outcome first");
+      if (prior.plan === "fresh_context" && prior.launchClaimed && prior.outcome === "checking") fail(409, "Start in progress; reconcile its outcome first");
       c.run("UPDATE channel_reconnects SET superseded=1 WHERE id=?", prior.id);
       this.startAttempt(id, prior.periodId, seat, requestId, prior.id);
       return this.continueOperation(body.periodId);
     });
+  }
+  reserveManaged(attemptId) {
+    const c = this.channels;
+    return c.atomic(() => {
+      const row = c.get(`SELECT r.*,s.channelId FROM channel_reconnects r JOIN channel_seats s ON s.id=r.seatId
+        WHERE r.id=? AND r.plan='fresh_context' AND r.outcome='checking' AND r.launchClaimed=0 AND r.superseded=0`, attemptId);
+      if (!row) return null;
+      this.assertCurrent(row.channelId, row.periodId);
+      c.run("UPDATE channel_reconnects SET launchClaimed=1 WHERE id=?", row.id);
+      return row;
+    });
+  }
+  failedAttempt(id, attemptId, reason) {
+    const c = this.channels;
+    c.atomic(() => {
+      const attempt = c.get("SELECT * FROM channel_reconnects WHERE id=? AND superseded=0 AND outcome IN ('checking','needs_attention')", attemptId);
+      if (!attempt) return;
+      c.run("UPDATE channel_reconnects SET outcome='failed',reason=? WHERE id=?", reason, attempt.id);
+      c.event(id, "period.seat-outcome", { periodId:attempt.periodId, seatId:attempt.seatId, attemptId, outcome:"failed", reason });
+    });
+  }
+  attachManaged(channelId, attempt, agent, cwd) {
+    const c = this.channels;
+    this.assertCurrent(channelId, attempt.periodId);
+    const changed = c.run(`UPDATE channel_reconnects SET agentId=?,expectedCwd=?,nativeSessionId=NULL
+      WHERE id=? AND seatId=? AND periodId=? AND agentId=? AND superseded=0 AND expiresAt>? AND launchClaimed=1 AND outcome='checking'`,
+      agent.id,cwd,attempt.id,attempt.seatId,attempt.periodId,attempt.agentId,c.now());
+    if (!changed.changes) fail(409, "The managed start attempt is no longer current");
+    c.run("INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state,actualCwd) VALUES(?,?,?,?,'starting',?)",
+      randomUUID(),attempt.seatId,attempt.periodId,agent.id,cwd);
   }
   ownAttempt(id, agentId) {
     const c = this.channels, current = this.currentId(id);
@@ -271,8 +302,16 @@ export class ChannelPeriods {
       const { seatId, periodId, attemptId } = attempt;
       const version = c.get("SELECT COALESCE(MAX(grantVersion),0)+1 AS version FROM channel_period_bindings WHERE seatId=?", seatId).version;
       c.run("INSERT INTO channel_period_bindings VALUES(?,?,?,?,NULL)", periodId, seatId, agent.id, version);
-      c.run(`INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state,actualCwd,nativeSessionId,lastVerifiedAt)
-        VALUES(?,?,?,?,'joined',?,?,?)`, randomUUID(),seatId,periodId,agent.id,body.actualCwd,text(body.nativeSessionId,"Native session ID",200),c.now());
+      const nativeId = text(body.nativeSessionId, "Native session ID", 200);
+      const starting = c.get("SELECT id FROM channel_seat_runs WHERE periodId=? AND seatId=? AND agentId=? AND state='starting'", periodId, seatId, agent.id);
+      if (starting) {
+        mode = "fresh_context";
+        c.run("UPDATE channel_seat_runs SET state='joined',actualCwd=?,nativeSessionId=?,lastVerifiedAt=? WHERE id=?",
+          body.actualCwd, nativeId, c.now(), starting.id);
+      } else {
+        c.run(`INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state,actualCwd,nativeSessionId,lastVerifiedAt)
+          VALUES(?,?,?,?,'joined',?,?,?)`, randomUUID(), seatId, periodId, agent.id, body.actualCwd, nativeId, c.now());
+      }
       c.run("UPDATE channel_reconnects SET outcome='confirmed',confirmedMode=?,reason='Session confirmed' WHERE id=?", mode, attemptId);
       const seat = c.seats.get(id, seatId);
       if (c.channel(id).leadSeatId === seatId && seat.leadKind === "orchestrator") c.assignOrchestrator(id, agent.id);
@@ -290,7 +329,7 @@ export class ChannelPeriods {
       decisions: c.decisions.list(id).filter((d) => d.status === "active"), questions: c.questions.list(id).filter((q) => q.status === "unanswered"),
       tasks: c.tasks.list(id).filter((t) => t.assigneeSeatId === seatId || t.handoff?.toSeatId === seatId),
       keyFiles: c.files.keyFiles(id), checkpoint: last?.checkpoint || "", nextStep: last?.nextStep || "",
-      afterEventId: after, throughEventId, history: c.history(id, agent, after) };
+      afterEventId: after, throughEventId, history: c.history(id, agent, after, 100, throughEventId) };
   }
   continueOperation(periodId) {
     const c = this.channels;

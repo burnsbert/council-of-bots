@@ -36,7 +36,7 @@ export class ChannelMilestones {
   team(channelId) {
     const leadId = this.channels.teamLeadId(channelId);
     const orchestrator = leadId != null && this.channels.channel(channelId).orchestratorId === leadId;
-    const others = new Set(this.channels.all("SELECT id FROM agents WHERE channelId=? AND leftAt IS NULL AND id<>?", channelId, leadId ?? "").map((r) => r.id));
+    const others = new Set(this.channels.all("SELECT a.id FROM agents a JOIN channel_period_bindings b ON b.agentId=a.id AND b.revokedAt IS NULL WHERE a.channelId=? AND a.leftAt IS NULL AND a.id<>?", channelId, leadId ?? "").map((r) => r.id));
     return { leadId, orchestrator, others };
   }
   // Contested once more than half of the other active agents object. An

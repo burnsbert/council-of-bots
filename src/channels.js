@@ -180,6 +180,7 @@ export class Channels extends EventEmitter {
         }
       }
       this.db.exec("CREATE UNIQUE INDEX IF NOT EXISTS agents_active_slot ON agents(channelId,slot) WHERE leftAt IS NULL");
+      this.periods.tick();
     } catch (error) {
       this.db.close();
       throw error;
@@ -435,7 +436,7 @@ export class Channels extends EventEmitter {
   teamLeadId(id) {
     const { orchestratorId } = this.channel(id);
     const orchestrator = orchestratorId && this.get("SELECT id FROM agents WHERE id=? AND channelId=? AND leftAt IS NULL", orchestratorId, id);
-    if (orchestrator) return orchestrator.id;
+    if (orchestrator && this.periods.grant(id, orchestrator.id)) return orchestrator.id;
     return this.get(`SELECT a.id FROM agents a JOIN channel_period_bindings b ON b.agentId=a.id AND b.revokedAt IS NULL
       WHERE a.channelId=? AND a.leftAt IS NULL ORDER BY a.joinedAt,a.rowid LIMIT 1`, id)?.id ?? null;
   }
@@ -599,7 +600,7 @@ export class Channels extends EventEmitter {
   }
   // A launched orchestrator joins with { orchestrator: true }: it takes the
   // role, and the orchestrator's name, without a slot.
-  join(id, input, managed = false, { orchestrator = false, revivedFrom = null } = {}) {
+  join(id, input, managed = false, { orchestrator = false, revivedFrom = null, attempt = null } = {}) {
     return this.atomic(() => {
       const c = this.writable(id);
       if (c.stoppingAt != null || c.stoppedAt != null) fail(409, "The project is stopping or stopped");
@@ -644,10 +645,14 @@ export class Channels extends EventEmitter {
         orchestrator || input.name ? 0 : 1,
       );
       const agent = this.agent(id, agentId);
-      const seatId = this.seats.adopt(c, agent, previousSeat);
-      this.event(id, previousSeat ? "seat.updated" : "seat.created", { seat: this.seats.get(id, seatId) });
+      if (attempt && managed) {
+        this.periods.attachManaged(id, attempt, agent, join(this.root, "channel-sessions", agent.id));
+      } else {
+        const seatId = this.seats.adopt(c, agent, previousSeat);
+        this.event(id, previousSeat ? "seat.updated" : "seat.created", { seat: this.seats.get(id, seatId) });
+      }
       this.event(id, "agent.joined", this.publicAgent(agent));
-      if (orchestrator) this.assignOrchestrator(id, agentId);
+      if (orchestrator && !attempt) this.assignOrchestrator(id, agentId);
       return {
         token,
         ...this.snapshot(id, agent),
@@ -890,14 +895,14 @@ export class Channels extends EventEmitter {
     this.run("UPDATE agents SET lastSeen=? WHERE id=?", this.now(), a.id);
     return this.refreshIdentity(a);
   }
-  history(id, agent, after = 0, limit = 100) {
+  history(id, agent, after = 0, limit = 100, through = Number.MAX_SAFE_INTEGER) {
     this.channel(id);
     if (
       !Number.isSafeInteger(after) ||
       after < 0 ||
       !Number.isInteger(limit) ||
       limit < 1 ||
-      limit > 500
+      limit > 500 || !Number.isSafeInteger(through) || through < after
     )
       fail(400, "Invalid history cursor or limit");
     // Agents don't get read receipts: those are for the human's read counts,
@@ -909,10 +914,10 @@ export class Channels extends EventEmitter {
       ? `AND (recipientId IS NULL OR recipientId IN (${marks}) OR authorId IN (${marks})) AND type<>'message.seen'`
       : "";
     const params = agent
-      ? [id, after, ...own, ...own, limit + 1]
-      : [id, after, limit + 1];
+      ? [id, after, through, ...own, ...own, limit + 1]
+      : [id, after, through, limit + 1];
     const rows = this.all(
-      `SELECT * FROM channel_events WHERE channelId=? AND id>? ${visibility} ORDER BY id LIMIT ?`,
+      `SELECT * FROM channel_events WHERE channelId=? AND id>? AND id<=? ${visibility} ORDER BY id LIMIT ?`,
       ...params,
     );
     const hasMore = rows.length > limit,

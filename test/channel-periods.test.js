@@ -103,3 +103,130 @@ test("after the session-access await an in-flight request must still hold its or
   assert.equal((await queued).data.code,"grant_stale");
   assert.ok(!c.history(id,null).events.some((e) => e.payload.text === "obsolete"));
 });
+
+test("managed replies cannot cross Stop; explicit Continue checks the same parked process", async (t) => {
+  let starts = 0, release, began;
+  const busy = new Promise((r) => { began = r; });
+  const pending = new Promise((r) => { release = r; });
+  const f = await fixture(t, {
+    catalog: { resolve: async () => ({ engine:{label:"Fixture",executable:{}}, model:{id:"model",efforts:[]} }) },
+    sessionFactory: ({workspace}) => ({ start:async()=>{starts++;},stop:async()=>{},
+      turn:async(raw) => {
+        const input = JSON.parse(raw);
+        if (input.control === "reconnect") return JSON.stringify({...input.reconnect, actualCwd:workspace});
+        if (input.control === "wrap-up") return JSON.stringify({finished:"Managed notes"});
+        if (!release) return "[quiet]";
+        began(); return pending;
+      } }),
+  });
+  const {app,c,id,periodId,call} = f;
+  const first = await app.channelSessions.launch(id,{engine:"codex",model:"model"});
+  await busy;
+  await call("/periods/stop",{periodId});
+  await call("/periods/stop-now",{periodId});
+  release("Obsolete managed reply"); release = null;
+  await new Promise((r) => setImmediate(r));
+  assert.ok(!c.history(id,null).events.some((e) => e.payload.text === "Obsolete managed reply"));
+  const seatId = c.seats.seatId(first.id);
+  await call("/periods/continue",{stoppedPeriodId:periodId,requestId:"open",seatIds:[seatId]});
+  for (let i=0;i<60&&!c.periods.grant(id,first.id);i++) await new Promise((r)=>setTimeout(r,5));
+  assert.ok(c.periods.grant(id,first.id));
+  assert.equal(starts,1);
+  assert.equal(c.channel(id).orchestratorId,first.id);
+});
+
+test("a confirmed closed managed seat starts once with fresh context and no predecessor DM access", async (t) => {
+  let starts = 0;
+  const f = await fixture(t, {
+    catalog: { resolve: async () => ({engine:{label:"Fixture",executable:{}},model:{id:"model",efforts:[]}}) },
+    sessionFactory: ({workspace}) => ({
+      start:async()=>{starts++;},stop:async()=>{},turn:async(raw)=>{
+        const input = JSON.parse(raw);
+        if (input.control === "reconnect") return JSON.stringify({attemptId:input.reconnect.attemptId,actualCwd:workspace});
+        return "[quiet]";
+      },
+    }),
+  });
+  const { app,c,id,call,periodId } = f;
+  const first = await app.channelSessions.launch(id,{engine:"codex",model:"model"});
+  const seatId = c.seats.seatId(first.id);
+  const dm = c.message(id,null,{text:"Private to original member",to:first.id});
+  await app.channelSessions.stop(first.id);
+  await call("/periods/stop",{periodId});
+  await call("/periods/stop-now",{periodId});
+  const intent = {requestId:"fresh",stoppedPeriodId:periodId,seatIds:[seatId]};
+  await Promise.all([call("/periods/continue",intent),call("/periods/continue",intent)]);
+  let row;
+  for(let i=0;i<100;i++){
+    row=c.periods.operation(id).seats[0];
+    if(row.outcome==="confirmed") break;
+    await new Promise((r)=>setTimeout(r,5));
+  }
+  assert.equal(row.outcome,"confirmed",row.reason);
+  assert.equal(row.confirmedMode,"fresh_context");
+  assert.equal(starts,2);
+  const next=c.agent(id,c.channel(id).orchestratorId);
+  assert.notEqual(next.id,first.id);
+  assert.equal(c.seats.seatId(next.id),seatId);
+  assert.ok(!c.history(id,next).events.some((e)=>e.id===dm.id));
+});
+
+test("a parked listener receives the final stop notice and only its own reconnect check", async (t) => {
+  const {c, call, id, periodId, alice, bob} = await fixture(t);
+  const agent = c.agent(id,alice.self.id);
+  const {connectionId} = c.notifications.register(agent,{engine:"codex",sessionId:"Alice",after:c.history(id,null).cursor});
+  const read = () => c.notifications.read(c.agent(id,agent.id),connectionId);
+  const delivered = (page) => c.notifications.report(agent,{connectionId,cursor:page.cursor,state:"ready",delivered:true});
+  await call("/periods/stop",{periodId});
+  const stopping = read();
+  assert.equal(stopping.alerts.at(-1).type,"period.stopping");
+  delivered(stopping);
+  await call("/periods/stop-now",{periodId});
+  const stopped = read();
+  assert.equal(stopped.alerts.at(-1).type,"period.stopped");
+  delivered(stopped);
+  c.recordRead(id,agent.id,c.history(id,agent));
+  await call("/messages",{text:"While stopped"});
+  assert.deepEqual(read().alerts,[]);
+  await call("/periods/continue",{stoppedPeriodId:periodId,requestId:"only-bob",seatIds:[bob.self.seatId]});
+  assert.deepEqual(read().alerts,[]);
+});
+
+test("archive and unarchive preserve a stopped project; Finish permanently invalidates attempts", async (t) => {
+  const {c,id,periodId,alice,call,root} = await fixture(t);
+  await call("/pause",{paused:true});
+  await call("/periods/stop",{periodId});
+  await call("/periods/stop-now",{periodId});
+  assert.equal(c.channel(id).pausedAt,null);
+  assert.equal((await call("/pause",{paused:true})).status,409);
+  assert.equal((await call("/archive",{archived:true})).status,200);
+  assert.equal((await call("/archive",{archived:false})).status,200);
+  assert.equal(c.periods.currentId(id),null);
+  await call("/periods/continue",{stoppedPeriodId:periodId,seatIds:[alice.self.seatId],requestId:"after-archive"});
+  const attempt = c.periods.ownAttempt(id,alice.self.id);
+  await call("/end",{});
+  assert.equal(c.periods.currentId(id),null);
+  assert.notEqual((await call("/periods/reconnect",{...attempt,actualCwd:root,nativeSessionId:"Alice"},alice.token)).status,200);
+});
+
+test("restart safely finishes an overdue cutoff without reopening the old period", async (t) => {
+  const {Channels} = await import("../src/channels.js");
+  const root=mkdtempSync(join(tmpdir(),"council-cutoff-"));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  let now=1000;
+  let c=new Channels(root,{now:()=>now});
+  const ch=c.create({title:"Crash recovery"}).channel;
+  const member=c.join(ch.id,{invite:c.channel(ch.id).invite,engine:"codex"});
+  c.periods.stop(ch.id,{periodId:ch.currentPeriodId});
+  c.close();
+  now+=200000;
+  c=new Channels(root,{now:()=>now});
+  try {
+    assert.equal(c.channel(ch.id).stoppedAt,now);
+    assert.equal(c.periods.grant(ch.id,member.self.id),null);
+    assert.equal(c.periods.list(ch.id).length,1);
+    assert.equal(c.periods.operation(ch.id).seats[0].noteStatus,"missing");
+    c.periods.tick();
+    assert.equal(c.all("SELECT id FROM channel_events WHERE type='period.stopped'").length,1);
+  } finally {c.close();}
+});

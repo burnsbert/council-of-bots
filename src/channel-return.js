@@ -7,7 +7,8 @@ export function projectReturn(c, id, afterEventId, until) {
   const last = latest && periods.find((p) => p.id === latest.periodId);
   const highest = c.get("SELECT COALESCE(MAX(id),0) AS n FROM channel_events WHERE channelId=?", id).n;
   const throughEventId = until == null ? highest : Number(until);
-  const after = afterEventId == null ? last?.lastEventId || 0 : Number(afterEventId);
+  // Without a saved visit, include the work the team did in the most recently stopped period.
+  const after = afterEventId == null ? (last?.firstEventId ?? 1) - 1 : Number(afterEventId);
   if (
     ![after, throughEventId].every((v) => Number.isSafeInteger(v) && v >= 0) ||
     throughEventId > highest ||

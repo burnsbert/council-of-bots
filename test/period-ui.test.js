@@ -84,14 +84,14 @@ test("the return view groups what changed by record, and counts missing notes", 
   assert.equal(checkpointText("Alex\nfinished: Seat editor\ninProgress: Return view\nnextStep: Tests"), "Alex\nFinished: Seat editor\nIn progress: Return view\nNext step: Tests");
 });
 
-test("a stopped project can be archived, shows no Pause, and Finish project replaces End session", () => {
+test("a stopped project can be archived, shows no Pause, and End project replaces End session", () => {
   assert.deepEqual(archiveMenuItem({ stoppedAt: 5 }), { hidden: false, label: "Archive" });
   assert.deepEqual(archiveMenuItem({ stoppedAt: 5, archived: true }), { hidden: false, label: "Unarchive" });
   assert.equal(archiveMenuItem({}).hidden, true);
   assert.equal(pauseControl({ stoppingAt: 1 }).hidden, true);
   assert.equal(pauseControl({ stoppedAt: 1 }).hidden, true);
   assert.equal(pauseControl({}).hidden, false);
-  assert.match(endedBanner({ endedAt: 0 }, () => "today").text, /^Project finished today/);
+  assert.match(endedBanner({ endedAt: 0 }, () => "today").text, /^Project ended today/);
 });
 
 test("the Activity feed says when the project stopped and continued, and how each member came back", () => {

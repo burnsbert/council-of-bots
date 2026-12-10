@@ -1238,8 +1238,8 @@ test("the roles field is checked before anything is saved, with the rules the se
 test("an ended or archived channel says so in a banner", () => {
   const when = (ms) => `at ${ms}`;
   assert.deepEqual(endedBanner({}, when), { hidden: true, text: "" });
-  assert.deepEqual(endedBanner({ endedAt: 5 }, when), { hidden: false, text: "Project finished at 5 · history is read-only" });
-  assert.deepEqual(endedBanner({ endedAt: 5, archived: 1 }, when), { hidden: false, text: "Project finished at 5 · archived · history is read-only" });
+  assert.deepEqual(endedBanner({ endedAt: 5 }, when), { hidden: false, text: "Project ended at 5 · history is read-only" });
+  assert.deepEqual(endedBanner({ endedAt: 5, archived: 1 }, when), { hidden: false, text: "Project ended at 5 · archived · history is read-only" });
   assert.deepEqual(endedBanner({ archived: 1 }, when), { hidden: false, text: "Archived · read-only. Reopen it from the channel menu to work in it again." });
 });
 

@@ -344,6 +344,7 @@ test("orchestrator guidance and the decision instructions ask for an adversarial
   const { decisionInstructions } = await import("../src/channel-decisions.js");
   assert.match(defaultOrchestratorGuidance, /proposes a decision, don't agree by default/);
   assert.match(defaultOrchestratorGuidance, /what is wrong or risky, which alternatives were skipped and what is untested/);
+  assert.match(defaultOrchestratorGuidance, /Don't get around this by putting another agent's wording into a direct revision/);
   const text = decisionInstructions("API");
   assert.match(text, /review it adversarially before you agree/);
   assert.match(text, /"review":"What you checked, what risk remains and any conditions"/);

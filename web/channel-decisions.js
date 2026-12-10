@@ -114,7 +114,7 @@ export function createDecisionUI({ api, node, getState, refresh, showView, readO
     parent.append(node("h3", revision.title), node("p", revision.text, "channel-task-text"), node("p", `Reason: ${revision.reason}`, "channel-help channel-task-text"));
     parent.append(node("small", `Revision ${revision.number} · ${decidedLabel(revision, name, pending)}`));
     const vetted = reviewLine(revision, name);
-    if (vetted) parent.append(node("p", vetted, "channel-help channel-task-text channel-decision-vetted"));
+    if (vetted) parent.append(node("p", vetted, "channel-task-text channel-decision-vetted"));
     if (revision.sourceMessageId) button(parent, "View source message", () => { showView("activity"); document.querySelector(`[data-event-id="${revision.sourceMessageId}"]`)?.scrollIntoView({ block: "center" }); });
   }
   const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

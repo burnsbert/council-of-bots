@@ -1,4 +1,5 @@
 import { readFileSync, realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -13,6 +14,24 @@ const ACCESS_FILE_FIELD = z
     "Absolute path to your session accessFile from /join or /r/.../help. Optional after calling channel_connect.",
   );
 
+// Every write carries the work period it was decided in: self.grant from the
+// channel snapshot the agent read before acting. The bridge sends the agent's
+// own pair as given and never looks up a newer one.
+const GRANT_FIELDS = {
+  periodId: z
+    .string()
+    .optional()
+    .describe(
+      "self.grant.periodId from the channel snapshot you read before deciding to act. Leave both grant fields out only before the project's first Stop.",
+    ),
+  grantVersion: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe("self.grant.grantVersion from the same snapshot as periodId."),
+};
+
 // Shared work-channel tool definitions used by both managed orchestrators
 // (COUNCIL_BINDING) and local external sessions (council-of-bots mcp via
 // accessFile). Additional tools (e.g. questions, files) can be
@@ -21,7 +40,7 @@ export const channelToolDefinitions = [
   {
     name: "channel",
     description:
-      "Read your current name, role, project brief, roster and work status.",
+      "Read your current name, role, project brief, roster and work status. self.grant holds the periodId and grantVersion your writes carry; self.reconnect is a pending request to reconnect after the Human continues the project.",
     schema: {},
     action: "",
     method: "GET",
@@ -354,6 +373,50 @@ export const channelToolDefinitions = [
     action: (a) => `/files/${a.fileId}`,
     method: "POST",
   },
+  {
+    name: "channel_period_wrap_up",
+    description:
+      "While the project is stopping, save your wrap-up notes before the deadline: short shared text, never DM contents, secrets or terminal output. Use the periodId and grantVersion you held when the stop began. Sending again before the deadline replaces your earlier notes.",
+    schema: {
+      periodId: z.string(),
+      grantVersion: z.number().int().positive(),
+      submissionId: z
+        .string()
+        .optional()
+        .describe("Your ID for this submission; sending the same ID again returns the recorded result. Omit it for a new one."),
+      finished: z.string().default(""),
+      inProgress: z.string().default(""),
+      nextStep: z.string().default(""),
+      files: z
+        .string()
+        .default("")
+        .describe("Files you changed or that the next work period needs"),
+      blockers: z.string().default(""),
+    },
+    action: "/periods/wrap-up",
+    method: "POST",
+    body: (a) => ({ ...a, submissionId: a.submissionId ?? randomUUID() }),
+  },
+  {
+    name: "channel_period_reconnect",
+    description:
+      "Answer the Human's Continue: confirm you are the same session coming back. Take periodId, seatId and attemptId from self.reconnect in the channel snapshot, and report your actual current working directory and, where your platform shows it, your native session ID; never guess either. Returns your new grant and a catch-up: read the catch-up and re-read your tasks before writing.",
+    schema: {
+      periodId: z.string(),
+      seatId: z.string(),
+      attemptId: z.string(),
+      actualCwd: z
+        .string()
+        .describe("Absolute path of your session's current working directory"),
+      nativeSessionId: z
+        .string()
+        .optional()
+        .describe("Your platform's own session ID, where it shows one"),
+    },
+    action: "/periods/reconnect",
+    method: "POST",
+    grant: false,
+  },
 ];
 
 export async function fetchChannelJson(
@@ -392,9 +455,14 @@ export function registerChannelTools(
   { includeAccessFile = false, extraTools = [] } = {},
 ) {
   for (const def of [...channelToolDefinitions, ...extraTools]) {
+    const method = def.method ?? "POST";
+    const schema =
+      method === "POST" && def.grant !== false
+        ? { ...GRANT_FIELDS, ...def.schema }
+        : def.schema;
     const inputSchema = includeAccessFile
-      ? { ...def.schema, accessFile: ACCESS_FILE_FIELD }
-      : def.schema;
+      ? { ...schema, accessFile: ACCESS_FILE_FIELD }
+      : schema;
     server.registerTool(
       def.name,
       { description: def.description, inputSchema },
@@ -408,12 +476,11 @@ export function registerChannelTools(
           });
           const path =
             typeof def.action === "function" ? def.action(params) : def.action;
-          const method = def.method ?? "POST";
           const res = await fetchChannelJson(
             credentials,
             path,
             method,
-            method === "POST" ? params : undefined,
+            method === "POST" ? (def.body ? def.body(params) : params) : undefined,
           );
           return {
             content: [{ type: "text", text: JSON.stringify(res.data) }],

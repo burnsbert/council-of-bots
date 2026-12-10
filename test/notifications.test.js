@@ -806,7 +806,7 @@ test("relevance-filtered wakes keep non-lead workers quiet on unrelated peer/tas
   assert.deepEqual(pollAlerts(daveJoin), []);
 
   catchUpAll();
-  const activeDec = channels.decisions.update(id, prop.id, me(leadJoin), { version: prop.version, action: "agree" });
+  const activeDec = channels.decisions.update(id, prop.id, me(leadJoin), { version: prop.version, action: "agree", review: "Checked the formatter config; no conflicts." });
   assert.equal(activeDec.status, "active");
   assert.equal(pollAlerts(bobJoin).length, 1);
   assert.equal(pollAlerts(carolJoin).length, 1);

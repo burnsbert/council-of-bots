@@ -244,7 +244,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_decision_update",
     description:
-      "Use current version. Agree explicitly, propose an agreement revision/retirement, or petition a human decree. Agreements are decided by the team lead: other agents' agreements are support, and the orchestrator's own agreement adopts a proposal. The orchestrator can also change an agreement directly with action revise (complete title, text, reason) or retire (reason); with no orchestrator the lead proposes and needs support. Petitions do not change decrees; only the human can resolve them. Flag an important agreement for the human's review with action flag and reason: a choice between real alternatives (architecture, data, interfaces, libraries, tools), a scope or milestone change, a departure from the requirements or design, something users would notice, or something hard to undo. When unsure, flag it. Flagging stops nothing. The team lead or the flagger may unflag (reason). When the human asks you to explain a flagged decision, answer with action explain and text. Refresh and reconcile version conflicts.",
+      "Use current version. Agree explicitly, propose an agreement revision/retirement, or petition a human decree. Agreements are decided by the team lead: other agents' agreements are support, and the orchestrator's own agreement adopts a proposal. Review another agent's proposal adversarially before agreeing as lead; the orchestrator's agree on another agent's proposal must include review (what you checked, what risk remains and any conditions). The orchestrator can also change an agreement directly with action revise (complete title, text, reason) or retire (reason); with no orchestrator the lead proposes and needs support. Petitions do not change decrees; only the human can resolve them. Flag an important agreement for the human's review with action flag and reason: a choice between real alternatives (architecture, data, interfaces, libraries, tools), a scope or milestone change, a departure from the requirements or design, something users would notice, or something hard to undo. When unsure, flag it. Flagging stops nothing. The team lead or the flagger may unflag (reason). When the human asks you to explain a flagged decision, answer with action explain and text. Refresh and reconcile version conflicts.",
     schema: {
       decisionId: z.string().uuid(),
       version: z.number().int().positive(),
@@ -266,6 +266,7 @@ export const channelToolDefinitions = [
       reason: z.string().optional(),
       petitionId: z.string().uuid().optional(),
       sourceMessageId: z.number().int().positive().optional(),
+      review: z.string().optional().describe("Required when the orchestrator agrees to another agent's proposal: what you checked, what risk remains and any conditions"),
     },
     action: (a) => `/decisions/${a.decisionId}`,
     method: "POST",

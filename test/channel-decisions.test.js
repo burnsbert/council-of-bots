@@ -208,7 +208,7 @@ test("the orchestrator decides alone: its agreements take effect at once, it ado
   assert.equal(c.decisions.get(id, rec.id).status, "proposed");
   assert.deepEqual(c.decisions.list(id).find((x) => x.id === rec.id).proposal.progress, { leadId: boss.id, byOrchestrator: true, needed: 0, supporters: 2, leadApproved: false });
   // The orchestrator can adopt it...
-  const adopted = recommend(boss, "agree");
+  const adopted = recommend(boss, "agree", { review: "Checked the naming against the style guide; nothing left at risk." });
   assert.equal(adopted.status, "active"); assert.equal(adopted.current.decidedBy, boss.id); assert.deepEqual(adopted.current.agreedBy, [alice.id, bob.id]);
   // ...or overrule it.
   const ignored = c.decisions.create(id, bob, { ...proposal, title: "Tabs" });
@@ -303,4 +303,48 @@ test("with no orchestrator the oldest agent leads, but it changes agreements onl
   assert.equal(fourth.status, "proposed", "Bob leads now and needs Charlie");
   assert.equal(lead(c, id, fourth)(charlie, "agree").status, "active");
   assert.throws(() => lead(c, id, third)(alice, "propose_retirement", { reason: "left" }), status(403));
+});
+
+test("the orchestrator adopts another agent's proposal only with a written review, kept with the decision and shown in history", (t) => {
+  const { c, id, alice, bob, charlie } = fixture(t);
+  c.orchestrator(id, charlie.id);
+  const boss = c.agent(id, charlie.id);
+  const d = c.decisions.create(id, alice, proposal);
+  const act = lead(c, id, d);
+  assert.throws(() => act(boss, "agree"), (e) => e.status === 400 && /review/i.test(e.message));
+  assert.throws(() => act(boss, "agree", { review: "   " }), status(400));
+  assert.equal(c.decisions.get(id, d.id).status, "proposed");
+  // Other agents' support needs no review.
+  assert.equal(act(bob, "agree").status, "proposed");
+  const review = "Checked it against spec section 3 and the API tests. Risk: v0 consumers break. Condition: keep v0 for a month.";
+  const adopted = act(boss, "agree", { review });
+  assert.equal(adopted.status, "active");
+  assert.equal(adopted.current.review.by, boss.id);
+  assert.equal(adopted.current.review.text, review);
+  const event = c.history(id, null).events.filter((e) => e.type === "decision.agree").at(-1);
+  assert.equal(event.payload.note, review);
+  // The review stays with that wording once a later revision supersedes it.
+  const revised = act(boss, "revise", { title: "API contract", text: "Use version two.", reason: "v0 retired" });
+  assert.equal(revised.history.at(-1).review.text, review);
+  assert.equal(revised.current.review, undefined);
+  // Its own proposals and direct revisions take effect without one.
+  assert.equal(c.decisions.create(id, boss, { ...proposal, title: "Its own" }).status, "active");
+});
+
+test("with no orchestrator, the lead's and the others' agreements need no review text", (t) => {
+  const { c, id, alice, bob } = fixture(t);
+  const d = c.decisions.create(id, bob, proposal);
+  const act = lead(c, id, d);
+  act(bob, "agree");
+  assert.equal(act(alice, "agree").status, "active");
+});
+
+test("orchestrator guidance and the decision instructions ask for an adversarial review before agreeing", async () => {
+  const { defaultOrchestratorGuidance } = await import("../src/orchestrator.js");
+  const { decisionInstructions } = await import("../src/channel-decisions.js");
+  assert.match(defaultOrchestratorGuidance, /proposes a decision, don't agree by default/);
+  assert.match(defaultOrchestratorGuidance, /what is wrong or risky, which alternatives were skipped and what is untested/);
+  const text = decisionInstructions("API");
+  assert.match(text, /review it adversarially before you agree/);
+  assert.match(text, /"review":"What you checked, what risk remains and any conditions"/);
 });

@@ -21,6 +21,10 @@ export function decidedLabel(revision, name, pending = false) {
   return `Decided by ${by}${supporters}`;
 }
 
+// The orchestrator's review when it adopted another agent's proposal, so the
+// human can see the proposal was vetted.
+export const reviewLine = (revision, name) => revision.review ? `Reviewed by ${name(revision.review.by)} before agreeing: ${revision.review.text}` : null;
+
 // How a flagged decision's review controls look. With an orchestrator, a
 // decision it approved shows Endorse already selected: the human delegated to
 // it. Endorsing anyway is harmless and only adds the human's own note.
@@ -109,6 +113,8 @@ export function createDecisionUI({ api, node, getState, refresh, showView, readO
   function wording(parent, revision, pending = false) {
     parent.append(node("h3", revision.title), node("p", revision.text, "channel-task-text"), node("p", `Reason: ${revision.reason}`, "channel-help channel-task-text"));
     parent.append(node("small", `Revision ${revision.number} · ${decidedLabel(revision, name, pending)}`));
+    const vetted = reviewLine(revision, name);
+    if (vetted) parent.append(node("p", vetted, "channel-help channel-task-text channel-decision-vetted"));
     if (revision.sourceMessageId) button(parent, "View source message", () => { showView("activity"); document.querySelector(`[data-event-id="${revision.sourceMessageId}"]`)?.scrollIntoView({ block: "center" }); });
   }
   const time = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { proposalStatus, decidedLabel } from "../web/channel-decisions.js";
+import { proposalStatus, decidedLabel, reviewLine } from "../web/channel-decisions.js";
 
 const names = { o: "Maestro", a: "Alice", b: "Bob" };
 const name = (id) => (id === "human" ? "Human" : names[id] || "Former member");
@@ -32,4 +32,10 @@ test("the wording in force says who decided it", () => {
   // Wording agreed before the team lead existed, and proposals nobody has decided.
   assert.equal(decidedLabel(wording({ agreedBy: ["a", "b"] }), name), "Agreed by Alice, Bob");
   assert.equal(decidedLabel(wording({}), name), "Proposed by Alice");
+});
+
+test("a decision the orchestrator adopted shows its review, and others show none", () => {
+  const name = (id) => ({ o: "Orchestrator" })[id] || "Former member";
+  assert.equal(reviewLine({ review: { by: "o", text: "Checked the tests. Risk: none left." } }, name), "Reviewed by Orchestrator before agreeing: Checked the tests. Risk: none left.");
+  assert.equal(reviewLine({}, name), null);
 });

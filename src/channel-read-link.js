@@ -234,13 +234,13 @@ export function readUnread(channels, agent, origin) {
 function periodLine(channels, agent, origin) {
   const id = agent.channelId, channel = channels.channel(id);
   if (channel.endedAt != null || agent.endedAt != null || agent.leftAt != null) return null;
-  const attempt = channels.periods?.ownAttempt?.(id, agent.id);
+  const attempt = channels.periods.ownAttempt(id, agent.id);
   if (attempt) {
     const answer = { periodId: attempt.periodId, seatId: attempt.seatId, attemptId: attempt.attemptId, actualCwd: "your session's real current directory", nativeSessionId: "your platform's own session ID, where it shows one" };
     return `Reconnect before ${when(attempt.expiresAt)}: POST /periods/reconnect with ${JSON.stringify(answer)}. Never guess the folder or session ID. Steps: ${fetchCommand(`${origin}/api/channels/${id}/help/reconnect`)}`;
   }
   if (channel.stoppedAt != null) return "The project is stopped for now: do no project work and post nothing. Keep your alert listener running; Council alerts you if the human continues.";
-  const grant = channels.periods?.grant?.(id, agent.id);
+  const grant = channels.periods.grant(id, agent.id);
   const pair = grant ? `"periodId":"${grant.periodId}","grantVersion":${grant.grantVersion}` : "";
   if (channel.stoppingAt != null)
     return `The project is stopping: take no new work, and save your wrap-up notes with POST /periods/wrap-up before the deadline${pair ? `, with ${pair}` : ""}.`;

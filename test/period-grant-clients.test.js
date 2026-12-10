@@ -8,7 +8,9 @@ import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { ChannelAccess, channelRequest, isSupportedChannelPath } from "../src/channel-access.js";
+import { ChannelAccess, channelRequest, isSupportedChannelPath, readChannelAccess } from "../src/channel-access.js";
+import { startServer } from "../src/server.js";
+import { readUnread } from "../src/channel-read-link.js";
 import { registerChannelTools } from "../src/channel-bound-mcp.js";
 import { runNotificationWorker, notificationEndMessage } from "../src/notification-client.js";
 
@@ -125,4 +127,82 @@ test("the alert listener stays connected through a stop, so it can deliver the l
     sleep: async () => {},
   });
   assert.deepEqual(delivered, ["stop notice", "reconnect notice", notificationEndMessage(input.channelUrl)]);
+});
+
+// The real server from here on.
+async function project(t) {
+  const root = mkdtempSync(join(tmpdir(), "council-grant-e2e-"));
+  const app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
+  t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const c = app.channels, id = c.create({ title: "Queued writes", projectPath: root }).channel.id;
+  const response = await fetch(`${app.url}/api/channels/${id}/join`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ invite: c.channel(id).invite, engine: "codex", name: "Alice", sessionName: "Alice" }),
+  });
+  assert.equal(response.status, 201);
+  const alice = await response.json();
+  return { app, c, id, root, alice, accessFile: alice.sessionAccess.accessFile, first: alice.self.grant };
+}
+// Stop for now, then Continue with this member.
+function stopAndContinue(c, id, periodId, seatId) {
+  c.periods.stop(id, { periodId });
+  c.periods.closeStop(id, { periodId });
+  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: randomUUID(), seatIds: [seatId] });
+}
+// The member answers through its own saved access, as an agent would.
+async function reconnect(accessFile) {
+  const { self } = await channelRequest({ accessFile, path: "" });
+  const { periodId, seatId, attemptId, expectedCwd } = self.reconnect;
+  return channelRequest({ accessFile, path: "/periods/reconnect", method: "POST", body: { periodId, seatId, attemptId, actualCwd: expectedCwd, nativeSessionId: "Alice" } });
+}
+
+test("a write decided before Stop and delivered after the member reconnects changes nothing, over channel-request and over MCP", async (t) => {
+  const { c, id, alice, accessFile, first } = await project(t);
+  const task = c.tasks.create(id, null, { title: "Finish", assigneeId: alice.self.id });
+  // Both writes are decided in the first work period.
+  const queuedRequest = { accessFile, path: `/tasks/${task.id}`, method: "POST", body: { version: task.version, action: "accept", ...first } };
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const client = await mcpClient(t, async ({ accessFile: file = accessFile } = {}) => {
+    await gate;
+    const access = await readChannelAccess({ accessFile: file });
+    return { channelUrl: access.channelUrl, token: access.token };
+  });
+  const queuedMcp = client.callTool({ name: "channel_message", arguments: { text: "Done with the first period", ...first } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Meanwhile the human stops and continues, and the member reconnects.
+  stopAndContinue(c, id, first.periodId, alice.self.seatId);
+  const back = await reconnect(accessFile);
+  assert.notEqual(back.grant.periodId, first.periodId);
+  const snapshot = () => JSON.stringify([c.tasks.rows(id).map((row) => [row.id, row.status, row.version]), c.history(id, null).events.length]);
+  const before = snapshot();
+  release();
+  const mcpResult = await queuedMcp;
+  assert.equal(mcpResult.isError, true);
+  assert.equal(JSON.parse(mcpResult.content[0].text).code, "grant_stale");
+  await assert.rejects(channelRequest(queuedRequest), (error) => error.code === "grant_stale");
+  assert.equal(snapshot(), before);
+  assert.ok(!c.history(id, null).events.some((e) => e.payload?.text === "Done with the first period"));
+  // With the grant from the reconnect the same member can work again.
+  const fresh = await client.callTool({ name: "channel_message", arguments: { text: "Back", ...back.grant } });
+  assert.equal(fresh.isError, undefined);
+});
+
+test("the read link ends with the reader's grant, then the stop, then its reconnect request", async (t) => {
+  const { app, c, id, alice, first } = await project(t);
+  const tail = () => readUnread(c, c.agent(id, alice.self.id), app.url).trim().split("\n").at(-2);
+  await channelRequest({ accessFile: alice.sessionAccess.accessFile, path: "/messages", method: "POST", body: { text: "Hello", ...first } });
+  const human = async (text) => fetch(`${app.url}/api/channels/${id}/messages`, { method: "POST", headers: { Authorization: `Bearer ${app.control}`, "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+  await human("Start");
+  assert.equal(tail(), `Put your grant in every POST body: "periodId":"${first.periodId}","grantVersion":${first.grantVersion}`);
+  c.periods.stop(id, { periodId: first.periodId });
+  assert.match(tail(), /^The project is stopping: take no new work, and save your wrap-up notes with POST \/periods\/wrap-up before the deadline, with "periodId":/);
+  c.periods.closeStop(id, { periodId: first.periodId });
+  assert.match(readUnread(c, c.agent(id, alice.self.id), app.url), /The project is stopped for now: do no project work and post nothing/);
+  c.periods.continue(id, { stoppedPeriodId: first.periodId, requestId: "next", seatIds: [alice.self.seatId] });
+  const attempt = c.periods.ownAttempt(id, alice.self.id);
+  const read = readUnread(c, c.agent(id, alice.self.id), app.url);
+  assert.ok(read.includes(`asks you to reconnect (attempt ${attempt.attemptId}`), read);
+  assert.ok(read.includes(`POST /periods/reconnect with {"periodId":"${attempt.periodId}","seatId":"${attempt.seatId}","attemptId":"${attempt.attemptId}"`), read);
+  assert.ok(read.includes(`/api/channels/${id}/help/reconnect`));
 });

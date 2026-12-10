@@ -32,8 +32,8 @@ test("next-start settings show only where they differ from the running session",
   assert.equal(nextStartLine(seat(), agent()), "");
   assert.equal(nextStartLine(seat({ model: "sonnet" }), agent()), "Next start: claude · sonnet · Thinking: high");
   assert.equal(nextStartLine(seat({ effort: "" }), agent()), "Next start: claude · opus · Thinking: default");
-  // A seat saved without a model or thinking level uses the platform's defaults.
-  assert.equal(seatIdentity(seat({ model: "", effort: "" })), "claude · default model · Thinking: default");
+  // A seat Council starts, saved without a model or thinking level, uses the platform's defaults.
+  assert.equal(seatIdentity(seat({ model: "", effort: "", hostKind: "planned" })), "claude · default model · Thinking: default");
   // A member that isn't running has nothing to differ from; its card shows the seat's own settings.
   assert.equal(nextStartLine(seat({ model: "sonnet" }), agent({ leftAt: 3 })), "");
   assert.equal(nextStartLine(seat(), undefined), "");
@@ -90,4 +90,10 @@ test("work history names who left no notes and shows the notes with readable fie
   assert.equal(gapNames([{ seatId: "s1", name: "Alice", taskIds: ["COB-1"] }, { seatId: "s2", taskIds: [] }]), "Alice, a former member");
   assert.equal(gapNames(["Bob"]), "Bob");
   assert.equal(checkpointText("Alice\nfinished: Layout\nblockers: none"), "Alice\nFinished: Layout\nBlockers: none");
+});
+
+test("an invited member's model and thinking level read as unknown, not default", () => {
+  assert.equal(seatIdentity({ engine: "codex", hostKind: "invited" }), "codex · Model unknown · Thinking: unknown");
+  assert.equal(seatIdentity({ engine: "codex", hostKind: "invited", model: "gpt-5", effort: "high" }), "codex · gpt-5 · Thinking: high");
+  assert.equal(seatIdentity({ engine: "codex", hostKind: "planned" }), "codex · default model · Thinking: default");
 });

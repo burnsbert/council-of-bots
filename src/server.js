@@ -937,6 +937,7 @@ export async function startServer({
         json(res, e.status || 500, {
           error: e.status ? e.message : "Internal server error",
           details: e.details,
+          ...(e.details?.code ? { code: e.details.code } : {}),
         });
       else res.destroy();
       if (!e.status) console.error(e);

@@ -185,6 +185,13 @@ export class Channels extends EventEmitter {
       throw error;
     }
   }
+  emit(type, ...args) {
+    if (type === "event" && this.pendingChannelEvents) {
+      this.pendingChannelEvents.push(args[0]);
+      return true;
+    }
+    return super.emit(type, ...args);
+  }
   // Defer synchronous event listeners until their complete mutation commits.
   atomic(work) {
     if (this.pendingChannelEvents) return work();
@@ -271,7 +278,7 @@ export class Channels extends EventEmitter {
     return result;
   }
   refreshIdentity(agent) {
-    if (agent.leftAt || (knownIdentityValue(agent.model) && knownIdentityValue(agent.effort))) return agent;
+    if (agent.leftAt || this.periods?.lastStop(agent.channelId) || (knownIdentityValue(agent.model) && knownIdentityValue(agent.effort))) return agent;
     const resolved = this.identity({}, agent);
     if (resolved.model !== agent.model || resolved.effort !== agent.effort)
       this.updateIdentity(agent.channelId, agent.id, resolved);
@@ -429,7 +436,8 @@ export class Channels extends EventEmitter {
     const { orchestratorId } = this.channel(id);
     const orchestrator = orchestratorId && this.get("SELECT id FROM agents WHERE id=? AND channelId=? AND leftAt IS NULL", orchestratorId, id);
     if (orchestrator) return orchestrator.id;
-    return this.get("SELECT id FROM agents WHERE channelId=? AND leftAt IS NULL ORDER BY joinedAt,rowid LIMIT 1", id)?.id ?? null;
+    return this.get(`SELECT a.id FROM agents a JOIN channel_period_bindings b ON b.agentId=a.id AND b.revokedAt IS NULL
+      WHERE a.channelId=? AND a.leftAt IS NULL ORDER BY a.joinedAt,a.rowid LIMIT 1`, id)?.id ?? null;
   }
   snapshot(id, agent = null) {
     const channel = this.publicChannel(this.channel(id));
@@ -442,6 +450,7 @@ export class Channels extends EventEmitter {
       currentPeriod: channel.currentPeriodId ? this.periods.list(id)[0] : null,
       teamLeadId: this.teamLeadId(id),
       ...humanAddress(this.root),
+      operation: this.periods.operation(id),
       tasks: this.tasks.list(id),
       questions: this.questions.list(id),
       decisions: this.decisions.list(id),
@@ -449,7 +458,7 @@ export class Channels extends EventEmitter {
       keyFiles: this.files?.keyFiles?.(id) ?? [],
       agents,
       ...(agent ? {
-        self: this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))),
+        self: { ...this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))), grant: this.periods.grant(id, agent.id), reconnect: this.periods.ownAttempt(id, agent.id) },
         identityRequest: identityRequest(this.agent(id, agent.id)),
       } : {}),
     };
@@ -474,7 +483,7 @@ export class Channels extends EventEmitter {
       a.endedAt != null && a.endedAt === channel.endedAt)))
       fail(401, "Join this channel first, or use your saved membership token");
     this.run("UPDATE agents SET lastSeen=? WHERE id=?", this.now(), a.id);
-    return this.refreshIdentity(a);
+    return a;
   }
   validName(channelId, value, except = []) {
     const name = string(value, "First name", 40);
@@ -593,6 +602,7 @@ export class Channels extends EventEmitter {
   join(id, input, managed = false, { orchestrator = false, revivedFrom = null } = {}) {
     return this.atomic(() => {
       const c = this.writable(id);
+      if (c.stoppingAt != null || c.stoppedAt != null) fail(409, "The project is stopping or stopped");
       if (!managed && input.invite !== c.invite)
         fail(401, "Invalid channel invitation");
       const plan = orchestrator ? this.demotion(id) : null;
@@ -693,7 +703,7 @@ export class Channels extends EventEmitter {
     // Publish only after both the message and its retry key are durable.
     // A failed key write must not leave a delivered, untracked message.
     let event;
-    this.db.exec("BEGIN IMMEDIATE");
+    this.db.exec("SAVEPOINT post_message");
     try {
       event = this.event(
         id,
@@ -710,9 +720,9 @@ export class Channels extends EventEmitter {
           input.key,
           event.id,
         );
-      this.db.exec("COMMIT");
+      this.db.exec("RELEASE post_message");
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      this.db.exec("ROLLBACK TO post_message; RELEASE post_message");
       throw error;
     }
     this.emit("event", event);
@@ -967,7 +977,7 @@ export class Channels extends EventEmitter {
   archivable(id, archived) {
     const channel = this.channel(id);
     if (typeof archived !== "boolean") fail(400, "archived must be boolean");
-    if (archived && channel.endedAt == null)
+    if (archived && channel.endedAt == null && channel.stoppedAt == null)
       fail(409, "End the work session before archiving it");
     return channel;
   }
@@ -975,7 +985,7 @@ export class Channels extends EventEmitter {
     const channel = this.archivable(id, archived);
     if (!!channel.archived === archived) return this.snapshot(id);
     this.run("UPDATE channels SET archived=? WHERE id=?", archived ? 1 : 0, id);
-    if (!archived && channel.endedAt == null && !this.periods.currentId(id)) this.atomic(() => this.seats.backfill());
+    if (!archived && channel.stoppedAt == null && channel.endedAt == null && !this.periods.currentId(id)) this.atomic(() => this.seats.backfill());
     this.event(id, "channel.archived", { archived });
     return this.snapshot(id);
   }
@@ -983,6 +993,7 @@ export class Channels extends EventEmitter {
   // asks them to resume. Repeating the current state does nothing.
   pause(id, paused) {
     const channel = this.writable(id);
+    if (channel.stoppedAt != null || channel.stoppingAt != null) fail(409, "Pause requires an active work period");
     if (typeof paused !== "boolean") fail(400, "paused must be boolean");
     if ((channel.pausedAt != null) === paused) return this.snapshot(id);
     this.run("UPDATE channels SET pausedAt=? WHERE id=?", paused ? this.now() : null, id);
@@ -1000,7 +1011,7 @@ export class Channels extends EventEmitter {
     let event;
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.run("UPDATE channels SET endedAt=?,orchestratorId=NULL,orchestratorGuidance='' WHERE id=?", endedAt, id);
+      this.run("UPDATE channels SET endedAt=?,stoppingAt=NULL,stoppedAt=NULL,orchestratorId=NULL,orchestratorGuidance='' WHERE id=?", endedAt, id);
       this.run("UPDATE agents SET endedAt=?,leftAt=?,phase='done',updatedAt=? WHERE channelId=? AND leftAt IS NULL", endedAt, endedAt, endedAt, id);
       // Earlier failed/queued alerts do not describe this new end notice.
       this.run("UPDATE channel_notifications SET state=CASE WHEN state IN ('ready','verifying') THEN state ELSE 'off' END,deliveredAt=NULL WHERE agentId IN (SELECT id FROM agents WHERE channelId=? AND endedAt=?)", id, endedAt);

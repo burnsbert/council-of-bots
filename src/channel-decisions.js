@@ -80,15 +80,15 @@ export class ChannelDecisions {
     const c = this.channels;
     decision.title = decision.current?.title || decision.proposal?.title || decision.title;
     const events = [];
-    c.db.exec("BEGIN IMMEDIATE");
+    c.db.exec("SAVEPOINT channel_decisions_change");
     try {
       if (before) events.push(...before());
       if (fresh) c.run("INSERT INTO channel_decisions VALUES(?,?,?,?)", decision.id, decision.channelId, decision.version, JSON.stringify(decision));
       else if (c.run("UPDATE channel_decisions SET version=?,data=? WHERE id=? AND channelId=? AND version=?", decision.version, JSON.stringify(decision), decision.id, decision.channelId, decision.version - 1).changes !== 1)
         fail(409, "Decision changed; refresh before trying again");
       events.push(c.event(decision.channelId, "decision." + action, { decision, actorId, note }, actorId, recipientId, false));
-      c.db.exec("COMMIT");
-    } catch (error) { c.db.exec("ROLLBACK"); throw error; }
+      c.db.exec("RELEASE channel_decisions_change");
+    } catch (error) { c.db.exec("ROLLBACK TO channel_decisions_change; RELEASE channel_decisions_change"); throw error; }
     for (const event of events) c.emit("event", event);
     return decision;
   }

@@ -137,7 +137,7 @@ export class ChannelTasks {
     const c = this.channels;
     c.seats.taskReferences(task);
     const events = [];
-    c.db.exec("BEGIN IMMEDIATE");
+    c.db.exec("SAVEPOINT channel_tasks_change");
     try {
       if (before) events.push(...before());
       // A renamed task keeps its place in the checks that name it.
@@ -153,8 +153,8 @@ export class ChannelTasks {
       else if (c.run("UPDATE channel_tasks SET id=?,version=?,data=? WHERE channelId=? AND id=? AND version=?", task.id, task.version, JSON.stringify(task), task.channelId, was, task.version - 1).changes !== 1)
         fail(409, "Task changed; refresh it before trying again");
       events.push(c.event(task.channelId, "task." + action, { task, note, actorId }, actorId, null, false));
-      c.db.exec("COMMIT");
-    } catch (error) { c.db.exec("ROLLBACK"); throw error; }
+      c.db.exec("RELEASE channel_tasks_change");
+    } catch (error) { c.db.exec("ROLLBACK TO channel_tasks_change; RELEASE channel_tasks_change"); throw error; }
     for (const event of events) c.emit("event", event);
     return task;
   }
@@ -336,12 +336,12 @@ export class ChannelTasks {
     if (prior) return prior;
     const ack = { eventId, actorId, note: optionalText(input.note, "Acknowledgment note", 2000), createdAt: this.channels.now() };
     let event;
-    this.channels.db.exec("BEGIN IMMEDIATE");
+    this.channels.db.exec("SAVEPOINT channel_tasks_change");
     try {
       this.channels.run("INSERT INTO channel_acknowledgments VALUES(?,?,?,?)", eventId, actorId, ack.note, ack.createdAt);
       event = this.channels.event(channelId, "message.acknowledged", ack, actorId, message.recipientId ? message.authorId : null, false);
-      this.channels.db.exec("COMMIT");
-    } catch (error) { this.channels.db.exec("ROLLBACK"); throw error; }
+      this.channels.db.exec("RELEASE channel_tasks_change");
+    } catch (error) { this.channels.db.exec("ROLLBACK TO channel_tasks_change; RELEASE channel_tasks_change"); throw error; }
     this.channels.emit("event", event);
     return ack;
   }

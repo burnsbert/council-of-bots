@@ -90,6 +90,7 @@ export async function startServer({
       "/read-receipts.js",
       "/archived-filter.js",
       "/folder-picker.js",
+      "/channel-team.js",
       "/markdown-lists.js",
       "/room-lifecycle.js",
       "/channels.css",

@@ -7,6 +7,7 @@ import { createContinueUI } from "./channel-continue.js";
 import { createReadReceipts } from "./read-receipts.js";
 import { archivedFilter, splitArchived } from "./archived-filter.js";
 import { channelTitle, hasOrchestrator, needsYou } from "./channel-attention.js";
+import { createTeamUI, teamRows, seatState, seatIdentity, nextStartLine, folderLine } from "./channel-team.js";
 
 export function channelIdentityDetails(agent = {}) {
   return [
@@ -147,7 +148,7 @@ export function createChannelUI({
     <p id="channel-ended-banner" class="channel-ended-banner" role="status" hidden></p>
     <p id="channel-pause-banner" class="channel-pause-banner" role="status" hidden>Paused. Agents were asked to reach a stopping point and wait. Unpause to tell them to continue.</p>
     <section id="channel-invite-welcome" class="channel-invite-welcome" hidden aria-labelledby="channel-invite-welcome-heading"><div><div class="eyebrow">BUILD YOUR PROJECT TEAM</div><h2 id="channel-invite-welcome-heading">Bring your agents into this channel</h2><p>Open or create the agent sessions you want to work with in their own apps or CLIs, then paste the invitation prompt into each one.</p><p class="channel-help">Use agents you already have open, or start new sessions in your preferred frameworks. Each agent joins from its own session and keeps its existing tools.</p></div><button type="button" id="channel-invite-welcome-button" class="primary">Invite existing agents</button></section>
-    <div class="channel-layout"><div class="channel-feed"><nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-milestones-tab" aria-pressed="false">Milestones (0)</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button></nav><section id="channel-milestone-board" hidden aria-label="Milestones"></section><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div><button type="button" id="channel-launch">Launch orchestrator</button><div id="channel-agents"></div></aside></div>`;
+    <div class="channel-layout"><div class="channel-feed"><nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-milestones-tab" aria-pressed="false">Milestones (0)</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button></nav><section id="channel-milestone-board" hidden aria-label="Milestones"></section><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div><div class="channel-team-tools"><button type="button" id="channel-launch">Launch orchestrator</button><button type="button" id="channel-add-seat">Add member</button><button type="button" id="channel-work-history">Work history</button></div><div id="channel-agents"></div></aside></div>`;
   const dialogs = document.createElement("div");
   dialogs.innerHTML = `
     <div id="channel-actions-menu" class="channel-gear-menu" popover="auto" role="menu" aria-label="Work channel actions"><button type="button" role="menuitem" id="channel-menu-rename">Rename</button><button type="button" role="menuitem" id="channel-menu-end">End session</button><button type="button" role="menuitem" id="channel-menu-archive">Archive</button><button type="button" role="menuitem" id="channel-menu-delete" class="danger">Delete</button></div>
@@ -383,6 +384,20 @@ export function createChannelUI({
       location.hash = `channel=${newId}`;
     },
   });
+  const teamUI = createTeamUI({
+    api,
+    node,
+    folderPicker,
+    getState: () => state,
+    getChannelId: () => current,
+    getEngines,
+    refresh,
+    confirmAction,
+    validateRoles,
+    openIdentity,
+  });
+  $("channel-add-seat").onclick = () => void teamUI.open();
+  $("channel-work-history").onclick = () => void teamUI.openHistory();
   // With no orchestrator the human co-leads: one strip counts what waits on them.
   let needsYouKey = "";
   function renderNeedsYou() {
@@ -448,6 +463,7 @@ export function createChannelUI({
     $("channel-send").disabled = readOnly || sending;
     // Nothing to invite into an ended or archived channel, so the button goes.
     $("channel-invite").hidden = readOnly;
+    $("channel-add-seat").hidden = readOnly;
     $("channel-invite").disabled = readOnly || full;
     $("channel-invite-welcome").hidden = readOnly || active.some((a) => a.id !== channel.orchestratorId);
     $("channel-launch").disabled =
@@ -462,6 +478,7 @@ export function createChannelUI({
     const nextRosterKey = JSON.stringify({
       archived: channel.archived,
       role: channel.orchestratorId,
+      seats: state.seats || [],
       agents: agents.map(({ lastSeen, ...a }) => ({
         ...a,
         stale: !a.managed && Date.now() - lastSeen > 300000,
@@ -483,15 +500,16 @@ export function createChannelUI({
     updateRecipient();
     const list = $("channel-agents");
     list.replaceChildren();
+    const team = teamRows(rosterAgents(agents), state.seats);
     if (!active.length)
       list.append(
         node(
           "p",
-          channel.endedAt != null ? "All memberships are closed. Connected alert helpers send a final notice where possible; other sessions learn this on their next check." : "This channel is empty. Copy the invitation into an agent session to bring it onto the project.",
+          channel.endedAt != null ? "All memberships are closed. Connected alert helpers send a final notice where possible; other sessions learn this on their next check." : team.unstarted.length ? "No agent has joined yet. Copy the invitation into an agent session to bring it onto the project." : "This channel is empty. Copy the invitation into an agent session to bring it onto the project.",
           "channel-help",
         ),
       );
-    for (const a of rosterAgents(agents)) {
+    for (const { agent: a, seat } of team.members) {
       const card = node(
         "article",
         undefined,
@@ -527,12 +545,13 @@ export function createChannelUI({
           "small",
           `${channelIdentityDetails(a)}${a.managed ? " · managed" : ""}${a.leftAt ? " · left" : a.runtime ? ` · ${a.runtime}` : ""}`,
         ),
+        ...seatLines(seat, a),
       );
       const alerts = channelNotificationLabel(a);
       if (alerts) card.append(node("small", alerts, "channel-agent-alerts"));
-      const phase = a.endedAt != null ? "Session ended" : a.leftAt
+      const phase = seatState(seat, a) || (a.endedAt != null ? "Session ended" : a.leftAt
         ? "Left"
-        : a.phase[0].toUpperCase() + a.phase.slice(1);
+        : a.phase[0].toUpperCase() + a.phase.slice(1));
       card.append(
         node("p", a.work || "No work status posted yet.", "channel-work"),
         node(
@@ -550,28 +569,12 @@ export function createChannelUI({
           updateRecipient();
           $("channel-message").focus();
         };
-        const rename = node("button", "Edit identity");
+        // A member on the team edits its whole setup; one without a seat
+        // (from before seats existed) keeps the identity editor.
+        const rename = node("button", seat ? "Edit" : "Edit identity");
         rename.type = "button";
-        rename.setAttribute("aria-label", `Edit identity for ${a.name}`);
-        rename.onclick = () => {
-          renameId = a.id;
-          $("channel-new-name").value = a.name;
-          $("channel-identity-roles").value = (a.assignedRoles || []).join(", ");
-          $("channel-identity-roles").readOnly = a.id === channel.orchestratorId;
-          $("channel-identity-roles").title = a.id === channel.orchestratorId ? "The orchestrator's roles are orchestrator and team lead" : "";
-          renameRoles = $("channel-identity-roles").value;
-          $("channel-new-name").readOnly = a.id === channel.orchestratorId;
-          $("channel-new-name").title = a.id === channel.orchestratorId ? "The orchestrator's name is set in Settings" : "";
-          for (const [field, id] of [
-            ["engine", "engine"],
-            ["model", "model"],
-            ["effort", "effort"],
-            ["sessionName", "session"],
-          ])
-            $("channel-identity-" + id).value = a[field] || "";
-          error("channel-rename-error");
-          $("channel-rename-dialog").showModal();
-        };
+        rename.setAttribute("aria-label", `${seat ? "Edit" : "Edit identity for"} ${a.name}`);
+        rename.onclick = () => (seat ? teamUI.open(seat) : openIdentity(a));
         const role = node(
           "button",
           a.id === channel.orchestratorId ? "Unassign" : "Make orchestrator",
@@ -592,8 +595,10 @@ export function createChannelUI({
         remove.type = "button";
         remove.onclick = () =>
           confirmAction(
-            `Remove ${a.name}?`,
-            "This ends channel membership and stops its managed session, if any. An external agent process stays under its existing host’s control.",
+            `${remove.textContent} ${a.name}?`,
+            a.managed
+              ? "This ends channel membership and stops its managed session. It stays on the team, offline, so you can revive it."
+              : `This ends channel membership${seat ? " and removes it from the team" : ""}. Its past messages and work stay attributed to it. Its agent process stays under its own host’s control.`,
             async () => {
               await api(`/channels/${current}/agents/${a.id}/remove`, {});
               await refresh();
@@ -636,8 +641,70 @@ export function createChannelUI({
         actions.append(revive);
         card.append(actions);
       }
+      // A member that left is still on the team, holding its tasks, until
+      // the Human edits its setup or takes it off the team.
+      if (a.leftAt && seat && !seat.retiredAt && !channelReadOnly(channel)) {
+        const actions = card.querySelector(".channel-agent-actions") || card.appendChild(node("div", undefined, "channel-agent-actions"));
+        actions.append(...seatActions(seat, a.name));
+      }
       list.append(card);
     }
+    // Members the Human added, whom no agent session has joined as yet.
+    for (const seat of team.unstarted) {
+      const card = node("article", undefined, "channel-agent is-unstarted");
+      const title = node("div", undefined, "channel-agent-title");
+      title.append(node("span", undefined, "channel-agent-name"));
+      title.firstChild.append(node("strong", seat.name));
+      const chips = node("div", undefined, "channel-agent-roles");
+      for (const role of seat.roles || []) chips.append(node("span", role, "channel-role"));
+      card.append(title, ...(chips.children.length ? [chips] : []), node("small", seatIdentity(seat)), ...seatLines(seat));
+      if (seat.instructions) card.append(node("p", seat.instructions, "channel-work channel-seat-instructions"));
+      card.append(node("small", seatState(seat)));
+      if (!channelReadOnly(channel)) {
+        const actions = node("div", undefined, "channel-agent-actions");
+        actions.append(...seatActions(seat, seat.name));
+        card.append(actions);
+      }
+      list.append(card);
+    }
+  }
+  // The seat's folder, and its next-start settings where they differ from the session.
+  function seatLines(seat, agent) {
+    const lines = [];
+    const folder = folderLine(seat);
+    if (folder) lines.push(node("small", folder, "channel-seat-folder"));
+    const next = nextStartLine(seat, agent);
+    if (next) lines.push(node("small", next, "channel-seat-next"));
+    return lines;
+  }
+  function seatActions(seat, name) {
+    const edit = node("button", "Edit"); edit.type = "button";
+    edit.setAttribute("aria-label", `Edit ${name}`);
+    edit.onclick = () => teamUI.open(seat);
+    const retire = node("button", "Remove from team"); retire.type = "button";
+    retire.setAttribute("aria-label", `Remove ${name} from the team`);
+    retire.onclick = () => teamUI.retire(seat);
+    return [edit, retire];
+  }
+  function openIdentity(a) {
+    const orchestrating = a.id === state?.channel.orchestratorId;
+    renameId = a.id;
+    $("channel-new-name").value = a.name;
+    $("channel-identity-roles").value = (a.assignedRoles || []).join(", ");
+    $("channel-identity-roles").readOnly = orchestrating;
+    $("channel-identity-roles").title = orchestrating ? "The orchestrator's roles are orchestrator and team lead" : "";
+    renameRoles = $("channel-identity-roles").value;
+    $("channel-new-name").readOnly = orchestrating;
+    $("channel-new-name").title = orchestrating ? "The orchestrator's name is set in Settings" : "";
+    for (const [field, id] of [
+      ["engine", "engine"],
+      ["model", "model"],
+      ["effort", "effort"],
+      ["sessionName", "session"],
+    ])
+      $("channel-identity-" + id).value = a[field] || "";
+    error("channel-rename-error");
+    $("channel-rename-dialog").showModal();
   }
   function updateRecipient() {
     const to = $("channel-to");
@@ -783,6 +850,12 @@ export function createChannelUI({
       };
       if (descriptions[e.type])
         appendSystemLabel(descriptions[e.type]);
+      // Seat changes the Human made. A join's own seat is covered by its
+      // "joined" line, so automatic ones aren't repeated.
+      if (e.type.startsWith("seat.") && e.authorId === "human") {
+        const line = { created: "added {} to the team", updated: "updated {}'s setup", retired: "took {} off the team" }[e.type.slice(5)];
+        if (line) appendSystemLabel(() => `${historicalLabel(e.authorId, null, e.createdAt)} ${line.replace("{}", p.seat.name)}.`);
+      }
     }
   }
   $("channel-composer").onsubmit = async (e) => {

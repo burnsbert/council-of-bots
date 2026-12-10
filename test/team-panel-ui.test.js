@@ -1,0 +1,70 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { teamRows, seatState, nextStartLine, folderLine, previewLine, seatChanges, periodRange, periodTeam, periodTasks } from "../web/channel-team.js";
+
+const seat = (extra = {}) => ({ id: "s1", version: 1, name: "Ada", roles: [], instructions: "", engine: "claude", model: "opus", effort: "high", requestedCwd: "", cwd: "/home/x/.council-of-bots/working-sessions/c/s1", cwdOwner: "council", hostKind: "invited", retiredAt: null, agentId: "a1", ...extra });
+const agent = (extra = {}) => ({ id: "a1", name: "Ada", engine: "claude", model: "opus", effort: "high", seatId: "s1", leftAt: null, endedAt: null, managed: 0, ...extra });
+
+test("the team lists every agent card, then saved members with no card", () => {
+  const rows = teamRows([agent(), agent({ id: "a2", name: "Old", seatId: null, leftAt: 5 })], [seat(), seat({ id: "s2", name: "Planned", hostKind: "planned", agentId: null }), seat({ id: "s3", name: "Gone", agentId: null, retiredAt: 9 })]);
+  assert.deepEqual(rows.members.map((r) => [r.agent.name, r.seat?.id ?? null]), [["Ada", "s1"], ["Old", null]]);
+  // A retired seat with no card isn't shown; a planned one is.
+  assert.deepEqual(rows.unstarted.map((s) => s.id), ["s2"]);
+  // A seat whose member left still has that member's card, so it isn't listed twice.
+  const left = teamRows([agent({ leftAt: 3 })], [seat({ agentId: null })]);
+  assert.equal(left.members[0].seat.id, "s1");
+  assert.deepEqual(left.unstarted, []);
+  assert.deepEqual(teamRows(undefined, undefined), { members: [], unstarted: [] });
+});
+
+test("a seat's state says whether its session is here", () => {
+  assert.equal(seatState(seat(), agent()), "");
+  assert.equal(seatState(seat({ agentId: null }), agent({ leftAt: 3 })), "Offline · left the channel");
+  assert.equal(seatState(seat({ agentId: null, hostKind: "managed" }), agent({ leftAt: 3, managed: 1 })), "Offline · session stopped");
+  assert.equal(seatState(seat({ hostKind: "planned", agentId: null }), undefined), "Not started");
+  assert.equal(seatState(seat({ agentId: null }), undefined), "Offline");
+  assert.equal(seatState(seat({ retiredAt: 4, agentId: null }), agent({ leftAt: 3 })), "Removed from the team");
+  // No seat at all: the card keeps today's wording.
+  assert.equal(seatState(undefined, agent({ leftAt: 3 })), "");
+});
+
+test("next-start settings show only where they differ from the running session", () => {
+  assert.equal(nextStartLine(seat(), agent()), "");
+  assert.equal(nextStartLine(seat({ model: "sonnet" }), agent()), "Next start: claude · sonnet · Thinking: high");
+  assert.equal(nextStartLine(seat({ effort: "" }), agent()), "Next start: claude · opus · Thinking: default");
+  // A member that isn't running has nothing to differ from; its card shows the seat's own settings.
+  assert.equal(nextStartLine(seat({ model: "sonnet" }), agent({ leftAt: 3 })), "");
+  assert.equal(nextStartLine(seat(), undefined), "");
+});
+
+test("the folder line gives the full path and who owns the folder", () => {
+  assert.equal(folderLine(seat()), "Folder: /home/x/.council-of-bots/working-sessions/c/s1 · Council folder");
+  assert.equal(folderLine(seat({ cwd: "/work/repo", cwdOwner: "human", requestedCwd: "/work/repo" })), "Folder: /work/repo");
+  assert.equal(folderLine(undefined), "");
+});
+
+test("the folder preview says what will happen before saving", () => {
+  assert.equal(previewLine({ cwd: "/c/s1", cwdOwner: "council", exists: false, willCreate: true }), "Council will create /c/s1 for this member.");
+  assert.equal(previewLine({ cwd: "/c/s1", cwdOwner: "council", exists: true, willCreate: false }), "Uses its Council folder, /c/s1.");
+  assert.equal(previewLine({ cwd: "/work/repo", cwdOwner: "human", exists: true, willCreate: false }), "Starts in /work/repo.");
+});
+
+test("an edit sends only what changed, so untouched settings keep following the session", () => {
+  const before = seat({ roles: ["Front End"] });
+  assert.deepEqual(seatChanges(before, { name: "Ada", roles: ["Front End"], instructions: "", engine: "claude", model: "opus", effort: "high", requestedCwd: "" }), {});
+  assert.deepEqual(seatChanges(before, { name: "Ada", roles: ["Front End", "API Work"], instructions: "Be brief", engine: "claude", model: "sonnet", effort: "high", requestedCwd: "/w" }), { roles: ["Front End", "API Work"], instructions: "Be brief", model: "sonnet", requestedCwd: "/w" });
+  // Role order and spacing alone aren't a change.
+  assert.deepEqual(seatChanges(seat({ roles: ["A", "B"] }), { ...seat({ roles: ["A", "B"] }), roles: ["A", "B"] }), {});
+});
+
+test("work history rows give the stretch, the team and what got finished", () => {
+  const fmt = (ms) => `t${ms}`;
+  assert.equal(periodRange({ startedAt: 1, endedAt: null }, fmt), "t1 – now");
+  assert.equal(periodRange({ startedAt: 1, endedAt: 9 }, fmt), "t1 – t9");
+  const seats = [seat(), seat({ id: "s2", name: "Bo" })];
+  assert.equal(periodTeam({ seatIds: ["s1", "s2", "zz"] }, seats), "Ada, Bo, a former member");
+  assert.equal(periodTeam({ seatIds: [] }, seats), "Nobody yet");
+  const tasks = [{ status: "completed", completedAt: 5 }, { status: "completed", completedAt: 20 }, { status: "in_progress", completedAt: null }, { status: "cancelled", completedAt: null }];
+  assert.deepEqual(periodTasks({ startedAt: 1, endedAt: 10 }, tasks), { finished: 1 });
+  assert.deepEqual(periodTasks({ startedAt: 1, endedAt: null }, tasks), { finished: 2 });
+});

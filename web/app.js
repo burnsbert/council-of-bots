@@ -355,7 +355,8 @@ async function api(path, body, retry = true, method) {
     legacyPersonaApi = true;
     return api(path, body, retry, httpMethod);
   }
-  if (!r.ok) throw new Error(data?.error || r.statusText);
+  // The status lets a caller tell a version conflict (409) from other failures.
+  if (!r.ok) throw Object.assign(new Error(data?.error || r.statusText), { status: r.status });
   if (!validJson) throw new Error("Unexpected non-JSON response");
   if (data.souls && !data.personas) data.personas = data.souls;
   return data;

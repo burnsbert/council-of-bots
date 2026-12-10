@@ -312,3 +312,17 @@ test("restart safely finishes an overdue cutoff without reopening the old period
     c.close();
   }
 });
+
+test("a first return visit includes the last work period; a saved visit cursor shows only subsequent changes", async (t) => {
+  const { c, id, periodId, call } = await fixture(t);
+  const task = c.tasks.create(id, null, { title: "Review the prototype", assigneeId: "human" });
+  c.tasks.update(id, task.id, null, { version: 1, action: "accept" });
+  c.tasks.update(id, task.id, null, { version: 2, action: "complete", evidence: "Reviewed", delivery: "not_applicable" });
+  await call("/periods/stop", { periodId });
+  await call("/periods/stop-now", { periodId });
+  const firstVisit = (await call("/periods/return")).data;
+  assert.ok(firstVisit.changes.some((change) => change.id === task.id && change.action === "complete"));
+  await call("/brief", { purpose: "Follow up on the review" });
+  const nextVisit = (await call("/periods/return?afterEventId=" + firstVisit.throughEventId)).data;
+  assert.deepEqual(nextVisit.changes.map((change) => change.kind), ["brief"]);
+});

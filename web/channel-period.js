@@ -1,0 +1,364 @@
+// Stop for now, the return view and Continue on the channel page.
+import { seatIdentity, folderLine } from "./channel-team.js";
+
+// Where the project stands. "continuing" means Continue was pressed and some
+// chosen member isn't back yet.
+export function periodPhase(channel = {}, operation = null) {
+  if (channel.endedAt != null) return "finished";
+  if (channel.stoppingAt != null) return "stopping";
+  if (channel.stoppedAt != null) return "stopped";
+  if (operation?.kind === "continue" && operation.seats?.some((s) => s.outcome !== "confirmed")) return "continuing";
+  return "working";
+}
+
+export function timeLeft(deadlineAt, now = Date.now()) {
+  const seconds = Math.ceil((deadlineAt - now) / 1000);
+  if (!Number.isFinite(seconds)) return "";
+  if (seconds <= 0) return "Deadline passed. Closing…";
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} left`;
+}
+
+const NOTE_STATUS = { saved: "Notes saved", waiting: "Waiting for notes", missing: "No notes" };
+export const stopRows = (operation, nameOf) =>
+  (operation?.seats || []).map((s) => ({ seatId: s.seatId, name: nameOf(s.seatId), status: NOTE_STATUS[s.noteStatus] || "", tone: s.noteStatus, quiet: quietLabel(s.quietState) }));
+const count = (value) => Array.isArray(value) ? value.length : Number(value) || 0;
+export function taskCheckpointLine(checkpoint) {
+  if (!checkpoint) return "";
+  const done = count(checkpoint.completed), open = count(checkpoint.open);
+  return `At the stop: ${done} task${done === 1 ? "" : "s"} finished, ${open} open`;
+}
+
+const QUIET = { session_open: "Stopped, session open", closed: "Session closed", still_stopping: "Still stopping", unknown: "Couldn't confirm it stopped", externally_controlled: "In your own session" };
+export const quietLabel = (quietState) => QUIET[quietState] || "";
+
+const PLANS = {
+  check_open: "Check open session",
+  fresh_context: "Start new session with project context",
+  manual_reconnect: "Reconnect in its own session",
+  unavailable: "Can't run",
+};
+export const planLabel = (plan) => PLANS[plan] || "";
+
+export function outcomeLabel(seat = {}) {
+  switch (seat.outcome) {
+    case "checking": return seat.plan === "fresh_context" ? "Starting new session with project context…" : "Checking open session…";
+    case "confirmed": return seat.confirmedMode === "fresh_context" ? "Back: new session with project context" : "Back: reusing open session";
+    case "needs_attention": return "Needs you: reconnect";
+    case "offline": return "Offline";
+    case "failed": return "Couldn't start";
+    default: return "";
+  }
+}
+
+// What pressing Continue does, counted over the chosen members' plans.
+export function continueLabel(plans = []) {
+  const count = (plan) => plans.filter((p) => p === plan).length;
+  const parts = [
+    count("check_open") && `reuse ${count("check_open")}`,
+    count("fresh_context") && `start ${count("fresh_context")} new`,
+    count("manual_reconnect") && `reconnect ${count("manual_reconnect")}`,
+  ].filter(Boolean);
+  return parts.length ? `Continue: ${parts.join(", ")}` : "Continue without the saved team";
+}
+
+const HOSTS = { managed: "Runs in Council", invited: "Runs in your own session", planned: "Not started yet" };
+export const hostLabel = (hostKind) => HOSTS[hostKind] || "";
+
+// The line the human pastes into a member's own session. It names the attempt
+// and holds no credential: only the original membership can answer it.
+export const reconnectLine = ({ title, attemptId, helpUrl }) =>
+  `In your existing Council session for the work channel "${title}", reconnect attempt ${attemptId} using your saved channel access. Report your current directory and native session ID, then read the catch-up. Steps: ${helpUrl}`;
+
+const KINDS = { task: ["Tasks", "tasks"], decision: ["Decisions", "decisions"], question: ["Q&A", "questions"], file: ["Files", "files"], milestone: ["Milestones", "milestones"], brief: ["Brief", null] };
+// One line per record, showing its latest change and how many there were.
+export function changeGroups(changes = []) {
+  const groups = new Map();
+  for (const change of changes) {
+    if (!groups.has(change.kind)) groups.set(change.kind, new Map());
+    const items = groups.get(change.kind), prior = items.get(change.id);
+    items.delete(change.id);
+    items.set(change.id, { ...change, count: (prior?.count || 0) + 1 });
+  }
+  return [...groups].map(([kind, items]) => ({ kind, label: KINDS[kind]?.[0] || kind, view: KINDS[kind]?.[1] ?? null, items: [...items.values()] }));
+}
+
+export const gapsLine = (gaps = []) => gaps.length ? `${gaps.length} agent${gaps.length === 1 ? "" : "s"} didn't leave notes` : "";
+
+const FIELDS = { finished: "Finished", inProgress: "In progress", nextStep: "Next step", files: "Files", blockers: "Blockers" };
+export const checkpointText = (text = "") =>
+  text.replace(/^(finished|inProgress|nextStep|files|blockers):/gm, (_, key) => `${FIELDS[key]}:`);
+
+export const visitKey = (channelId) => `council.channel-return.${channelId}`;
+const newId = () => crypto.randomUUID();
+
+const dialogHtml = `
+  <dialog id="period-continue-dialog" class="channel-dialog period-continue-dialog" aria-labelledby="period-continue-heading">
+    <form id="period-continue-form">
+      <h2 id="period-continue-heading">Continue the project</h2>
+      <label for="period-focus">What should the team do this time?</label>
+      <textarea id="period-focus" rows="3" maxlength="4000" placeholder="For example: finish the return view, then check it in a browser"></textarea>
+      <fieldset class="period-seats"><legend>Team</legend><p class="channel-help">Untick members to continue with part of the team. Unticked members stay offline and keep their tasks.</p><div id="period-seat-list"></div></fieldset>
+      <p id="period-continue-note" class="channel-help">Members that come back use model quota on their platforms. Each reads the project record and confirms its tasks before working.</p>
+      <p id="period-continue-error" role="alert" hidden></p>
+      <div class="channel-dialog-actions"><button type="button" id="period-continue-cancel" data-close="period-continue-dialog">Cancel</button><button type="submit" id="period-continue-submit" class="primary">Continue</button></div>
+    </form>
+  </dialog>`;
+
+export function createPeriodUI({ api, node, getState, getChannelId, refresh, confirmAction, toast, showWorkView, nameOf }) {
+  const $ = (id) => document.getElementById(id);
+  const holder = document.createElement("div");
+  holder.innerHTML = dialogHtml;
+  document.body.append(...holder.children);
+  const panel = $("channel-period");
+  const error = (id, text = "") => { $(id).textContent = text; $(id).hidden = !text; };
+  const seatName = (seatId) => getState()?.seats?.find((s) => s.id === seatId)?.name || "A former member";
+  const helpUrl = (id) => `${location.origin}/api/channels/${id}/help/reconnect`;
+
+  let returnData = null, returnFor = null, visitAfter, returnTimer = null, countdown = null, panelKey = "";
+  let continueRequest = null, continuing = false;
+
+  // "Since your last visit": the visit keeps the mark it opened with, and
+  // records where it got to for the next one.
+  async function loadReturn(id) {
+    if (returnFor !== id) {
+      returnFor = id; returnData = null;
+      visitAfter = localStorage.getItem(visitKey(id)) ?? undefined;
+    }
+    try {
+      const data = await api(`/channels/${id}/periods/return${visitAfter ? `?afterEventId=${visitAfter}` : ""}`);
+      if (getChannelId() !== id) return;
+      returnData = data;
+      localStorage.setItem(visitKey(id), String(data.throughEventId));
+    } catch (e) {
+      if (getChannelId() === id) returnData = { error: e.message };
+    }
+    panelKey = ""; render();
+    if ($("period-continue-dialog").open && !continueRequest?.sent) renderSeats();
+  }
+
+  function section(title, ...children) {
+    const s = node("section", undefined, "period-section");
+    s.append(node("h3", title), ...children.filter(Boolean));
+    return s;
+  }
+  function linkButton(text, onclick) {
+    const b = node("button", text, "link-button"); b.type = "button"; b.onclick = onclick; return b;
+  }
+  const when = (ms) => new Date(ms).toLocaleString();
+
+  function renderStopping(state) {
+    const op = state.operation;
+    const rows = stopRows(op, seatName);
+    const list = node("ul", undefined, "period-seat-rows");
+    for (const r of rows) {
+      const li = node("li"); li.append(node("span", r.name, "period-seat-name"), node("span", r.status, `period-status is-${r.tone}`));
+      if (r.quiet) li.append(node("small", r.quiet));
+      list.append(li);
+    }
+    const time = node("span", timeLeft(op?.deadlineAt), "period-time");
+    time.id = "period-time-left";
+    const stopNow = node("button", "Stop now"); stopNow.type = "button";
+    stopNow.onclick = () => confirmAction("Stop now?", "Members that haven't saved notes yet are marked \"No notes\". Their tasks keep what's known.", async () => {
+      await api(`/channels/${getChannelId()}/periods/stop-now`, { periodId: op.periodId }); await refresh();
+    }, { label: "Stop now", danger: false });
+    const head = node("div", undefined, "period-head");
+    head.append(node("strong", "Stopping"), time, stopNow);
+    panel.append(head, node("p", `Each member is saving wrap-up notes: what it finished, what's in progress, its next step, files and blockers. Council stops the project when everyone has answered or at the deadline.`, "channel-help"), list);
+  }
+
+  function renderReturn(state) {
+    const head = node("div", undefined, "period-head");
+    head.append(node("strong", "Stopped for now"), node("span", state.channel.stoppedAt ? `since ${when(state.channel.stoppedAt)}` : "", "period-time"));
+    panel.append(head, node("p", "Nothing runs and no model quota is used until you press Continue. You can still read everything, edit the brief and answer Q&A; agents see those changes when they come back.", "channel-help"));
+    if (!returnData) { panel.append(node("p", "Loading where the team left off…", "channel-help")); return; }
+    if (returnData.error) { panel.append(node("p", `Couldn't load the return view: ${returnData.error}`, "channel-help is-error")); return; }
+    const r = returnData;
+    const left = node("div");
+    const tasksLine = taskCheckpointLine(r.taskCheckpoint);
+    if (tasksLine) left.append(node("p", tasksLine));
+    if (r.checkpoint) left.append(node("pre", checkpointText(r.checkpoint), "period-checkpoint"));
+    else left.append(node("p", "No member left notes.", "channel-help"));
+    if (r.gaps?.length) {
+      const gaps = node("p", `${gapsLine(r.gaps)}: `, "period-gaps");
+      r.gaps.forEach((g, i) => {
+        gaps.append(`${i ? "; " : ""}${g.name || seatName(g.seatId)}`);
+        if (g.taskIds?.length) gaps.append(" (", ...g.taskIds.flatMap((t, j) => [j ? ", " : "", linkButton(t, () => showWorkView("tasks"))]), ")");
+      });
+      left.append(gaps);
+    }
+    panel.append(section("Where we left off", left));
+    const groups = changeGroups(r.changes);
+    const changes = node("div");
+    if (!groups.length) changes.append(node("p", "Nothing since your last visit.", "channel-help"));
+    for (const g of groups) {
+      const p = node("p", undefined, "period-change");
+      p.append(g.view ? linkButton(g.label, () => showWorkView(g.view)) : node("strong", g.label), `: ${g.items.map((i) => `${i.kind === "brief" ? "brief edited" : i.title} (${i.action.replace(/[-_]/g, " ")}${i.count > 1 ? `, ${i.count} changes` : ""})`).join("; ")}`);
+      changes.append(p);
+    }
+    if (r.hasMore) changes.append(node("p", "More changes than shown here; the Activity feed has them all.", "channel-help"));
+    panel.append(section("What changed since your last visit", changes));
+    const team = node("ul", undefined, "period-seat-rows");
+    const quiet = new Map((state.operation?.kind === "stop" ? state.operation.seats : []).map((s) => [s.seatId, quietLabel(s.quietState)]));
+    for (const s of r.seats || []) {
+      const li = node("li"); li.append(node("span", s.name, "period-seat-name"));
+      if (quiet.get(s.seatId)) li.append(node("small", quiet.get(s.seatId)));
+      li.append(node("span", `Next: ${planLabel(s.plan)}`, `period-status is-${s.plan}`));
+      if (s.plan !== "check_open" && s.reason) li.append(node("small", s.reason));
+      team.append(li);
+    }
+    panel.append(section("Team", r.seats?.length ? team : node("p", "No saved team members.", "channel-help")));
+    const docs = node("ul", undefined, "period-docs");
+    for (const f of r.keyFiles || []) {
+      const li = node("li"); li.append(linkButton(f.title, () => showWorkView("files")), node("small", f.missing ? `missing: ${f.relPath || f.path || "file no longer exists"}` : f.modifiedAt ? `updated ${when(f.modifiedAt)}` : "", f.missing ? "is-error" : ""));
+      docs.append(li);
+    }
+    panel.append(section("Key documents", r.keyFiles?.length ? docs : node("p", "No key documents.", "channel-help")));
+  }
+
+  function outcomeRow(seat, state, { canRetry = true } = {}) {
+    const li = node("li");
+    li.append(node("span", seatName(seat.seatId), "period-seat-name"), node("span", outcomeLabel(seat), `period-status is-${seat.outcome}`));
+    if (seat.reason && seat.outcome !== "confirmed") li.append(node("small", seat.reason));
+    if (seat.outcome === "needs_attention" && seat.plan === "manual_reconnect" && seat.attemptId) {
+      const line = reconnectLine({ title: state.channel.title, attemptId: seat.attemptId, helpUrl: helpUrl(getChannelId()) });
+      const box = node("div", undefined, "period-reconnect");
+      const text = node("code", line);
+      const copy = node("button", "Copy"); copy.type = "button";
+      copy.onclick = async () => { await navigator.clipboard.writeText(line); toast("Reconnect line copied. Paste it into that member's own session."); };
+      box.append(text, copy);
+      li.append(box);
+    }
+    if (canRetry && seat.canRetry && seat.outcome !== "checking") {
+      const retry = node("button", "Retry"); retry.type = "button";
+      retry.title = "Checks this member again. If Council starts a new session for it, that uses model quota.";
+      retry.onclick = async () => {
+        retry.disabled = true;
+        try { await api(`/channels/${getChannelId()}/periods/retry-seat`, { periodId: state.operation.periodId, seatId: seat.seatId, priorAttemptId: seat.attemptId, requestId: newId() }); await refresh(); }
+        catch (e) { toast(e.message); retry.disabled = false; }
+      };
+      li.append(retry);
+    }
+    return li;
+  }
+
+  function renderContinuing(state) {
+    const head = node("div", undefined, "period-head");
+    head.append(node("strong", "Continuing"));
+    const list = node("ul", undefined, "period-seat-rows");
+    for (const seat of state.operation.seats) list.append(outcomeRow(seat, state));
+    panel.append(head, node("p", "Members still on their way back. Those that can't come back keep their tasks, marked offline, until you reassign them.", "channel-help"), list);
+  }
+
+  function render() {
+    const state = getState();
+    if (!state || !panel) return;
+    const id = getChannelId(), phase = periodPhase(state.channel, state.operation);
+    // Buttons in the header.
+    const archived = !!state.channel.archived;
+    $("channel-stop").hidden = archived || !["working", "continuing"].includes(phase) || !state.channel.currentPeriodId;
+    $("channel-period-continue").hidden = archived || phase !== "stopped";
+    if (phase === "stopped" && returnFor !== id) void loadReturn(id);
+    clearInterval(returnTimer); returnTimer = null;
+    if (phase === "stopped") returnTimer = setInterval(() => { if (!document.hidden && getChannelId() === id) void loadReturn(id); }, 10000);
+    else { returnFor = null; }
+    clearInterval(countdown); countdown = null;
+    if (phase === "stopping") countdown = setInterval(() => { const t = $("period-time-left"); if (t) t.textContent = timeLeft(getState()?.operation?.deadlineAt); }, 1000);
+    const key = JSON.stringify([id, phase, phase === "stopped" ? returnData : state.operation, state.seats?.map((s) => s.name), state.channel.title]);
+    if (key !== panelKey) {
+      panelKey = key;
+      panel.replaceChildren();
+      panel.hidden = !["stopping", "stopped", "continuing"].includes(phase);
+      panel.className = `channel-period is-${phase}`;
+      if (phase === "stopping") renderStopping(state);
+      else if (phase === "stopped") renderReturn(state);
+      else if (phase === "continuing") renderContinuing(state);
+    }
+    if ($("period-continue-dialog").open) renderDialogProgress();
+  }
+
+  function confirmStop() {
+    const state = getState();
+    confirmAction("Stop for now?",
+      `Each member gets up to three minutes to save wrap-up notes, then ${state.channel.title} stops. Nothing runs and no model quota is used until you press Continue. Members you invited from their own sessions are told to stop coordinating and stay under your control. You can still read everything, edit the brief and answer Q&A.`,
+      async () => {
+        await api(`/channels/${getChannelId()}/periods/stop`, { periodId: getState().channel.currentPeriodId });
+        await refresh();
+        toast("Stopping. Members are saving their notes.");
+      }, { label: "Stop for now", danger: false });
+  }
+
+  // The dialog: each saved member, ticked by default, with its plan. After
+  // the press the same rows show each member's real outcome.
+  function selectedPlans() {
+    return [...document.querySelectorAll("#period-seat-list input:checked")].map((box) => box.dataset.plan);
+  }
+  function syncButton() {
+    if (continueRequest?.sent) return;
+    $("period-continue-submit").textContent = continueLabel(selectedPlans());
+  }
+  function renderSeats() {
+    const list = $("period-seat-list"); list.replaceChildren();
+    const seats = returnData?.seats || [];
+    if (!seats.length) list.append(node("p", returnData?.error ? `Couldn't load the team: ${returnData.error}` : returnData ? "No saved team members." : "Loading the team…", "channel-help"));
+    for (const s of seats) {
+      const row = node("label", undefined, "period-seat-option");
+      const box = document.createElement("input"); box.type = "checkbox"; box.checked = true; box.value = s.seatId; box.dataset.plan = s.plan; box.onchange = syncButton;
+      const text = node("span");
+      text.append(node("strong", s.name), node("small", seatIdentity(s)), node("small", `${folderLine(s)} · ${hostLabel(s.hostKind)}`), node("span", planLabel(s.plan), `period-status is-${s.plan}`));
+      if (s.reason && s.plan !== "check_open") text.append(node("small", s.reason));
+      row.append(box, text); list.append(row);
+    }
+    syncButton();
+  }
+  function renderDialogProgress() {
+    const state = getState();
+    if (!continueRequest?.sent || state.operation?.kind !== "continue") return;
+    const list = $("period-seat-list"); list.replaceChildren();
+    const rows = node("ul", undefined, "period-seat-rows");
+    for (const seat of state.operation.seats) rows.append(outcomeRow(seat, state));
+    if (!state.operation.seats.length) rows.append(node("li", "No saved members were chosen. Invite or add members to bring the team back.", "channel-help"));
+    list.append(rows);
+  }
+  async function openContinue() {
+    const id = getChannelId();
+    continueRequest = { requestId: newId(), sent: false };
+    error("period-continue-error");
+    $("period-focus").value = ""; $("period-focus").readOnly = false;
+    $("period-continue-submit").disabled = false;
+    $("period-continue-cancel").textContent = "Cancel";
+    renderSeats();
+    $("period-continue-dialog").showModal();
+    $("period-focus").focus();
+    await loadReturn(id);
+  }
+  $("period-continue-form").onsubmit = async (event) => {
+    event.preventDefault();
+    if (continueRequest?.sent) { $("period-continue-dialog").close(); return; }
+    if (continuing) return;
+    continuing = true; $("period-continue-submit").disabled = true; error("period-continue-error");
+    const seatIds = [...document.querySelectorAll("#period-seat-list input:checked")].map((box) => box.value);
+    try {
+      await api(`/channels/${getChannelId()}/periods/continue`, { requestId: continueRequest.requestId, stoppedPeriodId: returnData?.stoppedPeriodId, focus: $("period-focus").value.trim(), seatIds });
+      markSent();
+    } catch (e) {
+      // Pressed in another tab first: show that one's progress instead.
+      if (e.status === 409) { markSent(); toast("Continue was already started. Showing its progress."); }
+      else error("period-continue-error", e.message);
+    } finally {
+      continuing = false; $("period-continue-submit").disabled = false;
+    }
+    await refresh();
+    renderDialogProgress();
+  };
+  function markSent() {
+    continueRequest.sent = true;
+    $("period-focus").readOnly = true;
+    $("period-continue-submit").textContent = "Done";
+    $("period-continue-cancel").textContent = "Close";
+    $("period-continue-note").textContent = "Each member's step updates here as it happens. You can close this; the channel page keeps showing anyone who isn't back yet.";
+  }
+
+  $("channel-stop").onclick = confirmStop;
+  $("channel-period-continue").onclick = () => void openContinue();
+  return { render };
+}

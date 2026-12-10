@@ -8,6 +8,7 @@ import { createReadReceipts } from "./read-receipts.js";
 import { archivedFilter, splitArchived } from "./archived-filter.js";
 import { channelTitle, hasOrchestrator, needsYou } from "./channel-attention.js";
 import { createTeamUI, teamRows, seatState, seatIdentity, nextStartLine, folderLine } from "./channel-team.js";
+import { createPeriodUI, periodPhase } from "./channel-period.js";
 
 export function channelIdentityDetails(agent = {}) {
   return [
@@ -33,16 +34,16 @@ export function recipientOptions(agents = [], orchestratorId = null) {
   const ordered = [...current.filter((a) => a.id === orchestratorId), ...current.filter((a) => a.id !== orchestratorId)];
   return [{ value: "everyone", label: "Everyone" }, ...ordered.map((a) => ({ value: a.id, label: a.name }))];
 }
-// The Archive menu item is offered only for ended work sessions. A channel an
-// earlier version archived before it ended can still be reopened.
+// The Archive menu item is offered for finished projects and ones stopped for
+// now. A channel an earlier version archived while open can still be reopened.
 export function archiveMenuItem(channel = {}) {
-  const ended = channel.endedAt != null;
+  const settled = channel.endedAt != null || channel.stoppedAt != null;
   return {
-    hidden: !ended && !channel.archived,
-    label: channel.archived ? (ended ? "Unarchive" : "Reopen") : "Archive",
+    hidden: !settled && !channel.archived,
+    label: channel.archived ? (settled ? "Unarchive" : "Reopen") : "Archive",
   };
 }
-// End session is offered while the work session is still running.
+// Finish project is offered until the project is finished.
 export const endMenuItem = (channel = {}) => ({ hidden: channel.endedAt != null });
 // Archived and ended channels take no new messages, invitations or launches.
 export const channelReadOnly = (channel = {}) => !!channel.archived || channel.endedAt != null;
@@ -63,14 +64,16 @@ export function endedBanner(channel = {}, formatDate = (ms) => new Date(ms).toLo
   const ended = channel.endedAt != null;
   if (!ended && !channel.archived) return { hidden: true, text: "" };
   if (!ended) return { hidden: false, text: "Archived · read-only. Reopen it from the channel menu to work in it again." };
-  return { hidden: false, text: `Work session ended ${formatDate(channel.endedAt)}${channel.archived ? " · archived" : ""} · history is read-only` };
+  return { hidden: false, text: `Project finished ${formatDate(channel.endedAt)}${channel.archived ? " · archived" : ""} · history is read-only` };
 }
 // The Pause button: pauses every agent, or tells them all to start again.
+// A project that is stopping or stopped has nothing to pause.
 export function pauseControl(channel = {}) {
   const paused = channel.pausedAt != null;
   const readOnly = channelReadOnly(channel);
   return {
     paused,
+    hidden: channel.stoppingAt != null || channel.stoppedAt != null,
     label: paused ? "Unpause" : "Pause",
     disabled: readOnly,
     title: readOnly
@@ -143,15 +146,16 @@ export function createChannelUI({
   };
   const readReceipts = createReadReceipts((reader) => historicalLabel(reader.id, reader.name));
   $("collaboration").innerHTML = `
-    <header class="channel-header"><div><div class="eyebrow">WORK CHANNEL</div><h1 id="channel-title"></h1><p id="channel-brief"></p><button type="button" id="channel-milestone-line" class="channel-milestone-line" hidden></button></div><div class="channel-header-actions"><button type="button" id="channel-invite" class="primary">Invite existing agents</button><button type="button" id="channel-continue" class="primary" hidden>Continue in new channel</button><button type="button" id="channel-end" class="danger">End work session</button></div></header>
+    <header class="channel-header"><div><div class="eyebrow">WORK CHANNEL</div><h1 id="channel-title"></h1><p id="channel-brief"></p><button type="button" id="channel-milestone-line" class="channel-milestone-line" hidden></button></div><div class="channel-header-actions"><button type="button" id="channel-invite" class="primary">Invite existing agents</button><button type="button" id="channel-continue" class="primary" hidden>Continue in new channel</button><button type="button" id="channel-stop">Stop for now</button><button type="button" id="channel-period-continue" class="primary" hidden>Continue…</button></div></header>
     <section id="channel-needs-you" class="channel-needs-you" aria-label="Needs you" hidden><strong class="channel-needs-you-label"><span id="channel-needs-you-total" class="channel-needs-you-total"></span>Needs you</strong><span id="channel-needs-you-items" class="channel-needs-you-items"></span><span id="channel-needs-you-mode" class="channel-needs-you-mode"></span></section>
+    <section id="channel-period" class="channel-period" aria-label="Stop and continue" aria-live="polite" hidden></section>
     <p id="channel-ended-banner" class="channel-ended-banner" role="status" hidden></p>
     <p id="channel-pause-banner" class="channel-pause-banner" role="status" hidden>Paused. Agents were asked to reach a stopping point and wait. Unpause to tell them to continue.</p>
     <section id="channel-invite-welcome" class="channel-invite-welcome" hidden aria-labelledby="channel-invite-welcome-heading"><div><div class="eyebrow">BUILD YOUR PROJECT TEAM</div><h2 id="channel-invite-welcome-heading">Bring your agents into this channel</h2><p>Open or create the agent sessions you want to work with in their own apps or CLIs, then paste the invitation prompt into each one.</p><p class="channel-help">Use agents you already have open, or start new sessions in your preferred frameworks. Each agent joins from its own session and keeps its existing tools.</p></div><button type="button" id="channel-invite-welcome-button" class="primary">Invite existing agents</button></section>
     <div class="channel-layout"><div class="channel-feed"><nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-milestones-tab" aria-pressed="false">Milestones (0)</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button></nav><section id="channel-milestone-board" hidden aria-label="Milestones"></section><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div><div class="channel-team-tools"><button type="button" id="channel-launch">Launch orchestrator</button><button type="button" id="channel-add-seat">Add member</button><button type="button" id="channel-work-history">Work history</button></div><div id="channel-agents"></div></aside></div>`;
   const dialogs = document.createElement("div");
   dialogs.innerHTML = `
-    <div id="channel-actions-menu" class="channel-gear-menu" popover="auto" role="menu" aria-label="Work channel actions"><button type="button" role="menuitem" id="channel-menu-rename">Rename</button><button type="button" role="menuitem" id="channel-menu-end">End session</button><button type="button" role="menuitem" id="channel-menu-archive">Archive</button><button type="button" role="menuitem" id="channel-menu-delete" class="danger">Delete</button></div>
+    <div id="channel-actions-menu" class="channel-gear-menu" popover="auto" role="menu" aria-label="Work channel actions"><button type="button" role="menuitem" id="channel-menu-rename">Rename</button><button type="button" role="menuitem" id="channel-menu-end">Finish project</button><button type="button" role="menuitem" id="channel-menu-archive">Archive</button><button type="button" role="menuitem" id="channel-menu-delete" class="danger">Delete</button></div>
     <dialog id="agent-name-dialog" class="channel-dialog" aria-labelledby="agent-name-heading"><form id="agent-name-form"><h2 id="agent-name-heading">Rename agent</h2><label for="agent-name-input">First name</label><input id="agent-name-input" maxlength="40" required><p class="channel-help">The change is shared with every agent in this channel. Connected sessions receive an alert; others see it on their next channel check. Memberships and history stay intact.</p><p id="agent-name-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="agent-name-dialog">Cancel</button><button type="submit" class="primary">Rename agent</button></div></form></dialog>
     <dialog id="channel-title-dialog" class="channel-dialog" aria-labelledby="channel-title-heading"><form id="channel-title-form"><h2 id="channel-title-heading">Rename work channel</h2><label for="channel-title-input">Channel name</label><input id="channel-title-input" maxlength="160" required><p id="channel-title-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-title-dialog">Cancel</button><button type="submit" class="primary">Save name</button></div></form></dialog>
     <dialog id="channel-create-dialog" class="channel-dialog" aria-labelledby="channel-create-heading"><form id="channel-create-form"><h2 id="channel-create-heading">New work channel</h2><p class="channel-help">Start empty. Invite agents from sessions already working on your project. Add an orchestrator whenever you need one. Agents keep their existing instructions; no persona or temperament is assigned.</p><label for="channel-create-title">Project name</label><input id="channel-create-title" maxlength="160" required placeholder="Website redesign"><label for="channel-create-brief">Project brief</label><textarea id="channel-create-brief" maxlength="12000" rows="4" placeholder="Goal, constraints, and what agents should coordinate on"></textarea><label for="channel-create-path">Project folder <small>(optional)</small></label><div class="folder-field"><input id="channel-create-path" placeholder="Absolute path, or Browse"><button type="button" id="channel-create-path-browse">Browse…</button></div><p class="channel-help">Shared context for joining agents, who keep their own permissions. An orchestrator launched here can read it, or change it, as File access in Settings allows.</p><p id="channel-create-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-create-dialog">Cancel</button><button type="submit" class="primary">Create channel</button></div></form></dialog>
@@ -216,11 +220,11 @@ export function createChannelUI({
   $("channel-menu-end").onclick = () => { const channel = menuChannel; closeMenu(); confirmEnd(channel); };
   $("channel-menu-archive").onclick = () => {
     const channel = menuChannel; closeMenu();
-    const ended = channel.endedAt != null;
+    const ended = channel.endedAt != null, stopped = channel.stoppedAt != null;
     confirmAction(`${archiveMenuItem(channel).label} channel?`,
       channel.archived
-        ? (ended ? `${channel.title} will be listed again. The work session stays ended.` : `Agents can work in ${channel.title} again.`)
-        : `Archive ${channel.title}? It leaves the list; search still finds it and its history stays available.`,
+        ? (ended ? `${channel.title} will be listed again. The project stays finished.` : stopped ? `${channel.title} will be listed again, still stopped. Continue it when you're ready.` : `Agents can work in ${channel.title} again.`)
+        : `Archive ${channel.title}? It leaves the list; search still finds it and its history stays available.${stopped ? " It stays stopped, and unarchiving brings it back stopped." : ""}`,
       async () => {
         await api(`/channels/${channel.id}/archive`, { archived: !channel.archived });
         if (current === channel.id) await refresh();
@@ -244,14 +248,15 @@ export function createChannelUI({
   // Shared by the header button and the gear menu; the menu can end a channel that isn't open.
   function confirmEnd(channel) {
     confirmAction(
-      "End this work session?",
-      `Close every membership and stop Council-managed coordination in ${channel.title}. Connected alert helpers will send an end notice where possible. Other sessions see it on their next check. External sessions stay open, and history is kept. This session cannot be reopened.`,
+      "Finish this project?",
+      `Close every membership and stop Council-managed coordination in ${channel.title} for good. Connected alert helpers send an end notice where possible; other sessions see it on their next check. External sessions stay open, and history is kept. A finished project can't be continued here, though Continue in new channel still works. To come back to it later, use Stop for now instead.`,
       async () => {
         await api(`/channels/${channel.id}/end`, {});
         if (current === channel.id) await refresh();
         await onListChanged();
-        toast("Work session ended. History retained.");
+        toast("Project finished. History retained.");
       },
+      { label: "Finish project" },
     );
   }
   async function confirmAction(title, description, action, { label = "Confirm", danger = true } = {}) {
@@ -396,6 +401,16 @@ export function createChannelUI({
     validateRoles,
     openIdentity,
   });
+  const periodUI = createPeriodUI({
+    api,
+    node,
+    getState: () => state,
+    getChannelId: () => current,
+    refresh,
+    confirmAction,
+    toast,
+    showWorkView: (view) => showWorkView(view),
+  });
   $("channel-add-seat").onclick = () => void teamUI.open();
   $("channel-work-history").onclick = () => void teamUI.openHistory();
   // With no orchestrator the human co-leads: one strip counts what waits on them.
@@ -431,6 +446,7 @@ export function createChannelUI({
     $("channel-milestone-line").title = "Current milestone and its finished tasks. Open the Milestones tab.";
     document.title = channelTitle(state);
     renderNeedsYou();
+    periodUI.render();
     $("channel-project-path").textContent = channel.projectPath
       ? `Project: ${channel.projectPath}`
       : "";
@@ -442,8 +458,6 @@ export function createChannelUI({
     $("channel-agent-count").title = `Up to ${maxAgents} agents plus the orchestrator`;
     $("channel-invite").textContent = full ? `Channel full (${maxAgents}/${maxAgents})` : "Invite existing agents";
     $("channel-invite").title = full ? "Remove an agent to free a slot before inviting another." : "Invite sessions you have already opened in their own platforms";
-    $("channel-end").disabled = channel.endedAt != null;
-    $("channel-end").textContent = channel.endedAt != null ? "Session ended" : "End work session";
     $("channel-continue").hidden = channel.endedAt == null;
     const readOnly = channelReadOnly(channel);
     const banner = endedBanner(channel);
@@ -458,21 +472,26 @@ export function createChannelUI({
     $("channel-pause").disabled = pause.disabled;
     $("channel-pause").toggleAttribute("aria-busy", pausing);
     $("channel-pause").classList.toggle("is-paused", pause.paused);
-    $("channel-pause-banner").hidden = !pause.paused || pause.disabled;
+    $("channel-pause").hidden = pause.hidden;
+    $("channel-pause-banner").hidden = !pause.paused || pause.disabled || pause.hidden;
+    // While stopping or stopped nobody new joins, and messages wait for Continue.
+    const halted = ["stopping", "stopped"].includes(periodPhase(channel, state.operation));
+    $("channel-message").placeholder = halted ? "Agents read this when the project continues" : "Give direction, share a decision, or ask for an update…";
     $("channel-message").disabled = readOnly;
     $("channel-send").disabled = readOnly || sending;
     // Nothing to invite into an ended or archived channel, so the button goes.
     $("channel-invite").hidden = readOnly;
     $("channel-add-seat").hidden = readOnly;
-    $("channel-invite").disabled = readOnly || full;
+    $("channel-invite").disabled = readOnly || full || halted;
+    if (halted) $("channel-invite").title = "Nobody can join while the project is stopping or stopped. Continue it first.";
     $("channel-invite-welcome").hidden = readOnly || active.some((a) => a.id !== channel.orchestratorId);
     $("channel-launch").disabled =
-      readOnly ||
+      readOnly || halted ||
       active.some(
         (a) => a.managed && ["starting", "idle", "working"].includes(a.runtime),
       );
     const orchestrator = agents.find((a) => a.id === channel.orchestratorId);
-    $("channel-orchestrator").textContent = channel.endedAt != null ? "Work session ended. History is available for reference." : orchestrator
+    $("channel-orchestrator").textContent = channel.endedAt != null ? "Project finished. History is available for reference." : orchestrator
       ? `${orchestrator.name} is orchestrating this project.`
       : "No orchestrator assigned. You are the orchestrator!";
     const nextRosterKey = JSON.stringify({
@@ -843,7 +862,7 @@ export function createChannelUI({
           p.name
             ? `${memberLabel()} is now the orchestrator.`
             : "Orchestrator role is unassigned.",
-        "channel.ended": () => "Work session ended by the human. Memberships closed; history retained.",
+        "channel.ended": () => "Project finished by the human. Memberships closed; history retained.",
         "channel.archived": () =>
           p.archived ? "Channel archived." : "Channel unarchived.",
         "agent.error": () => `Orchestrator error: ${p.message}`,
@@ -972,7 +991,6 @@ export function createChannelUI({
     await navigator.clipboard.writeText(invite.prompt);
     toast("Agent prompt copied.");
   });
-  $("channel-end").onclick = () => { if (state?.channel) confirmEnd(state.channel); };
   $("channel-continue").onclick = () => { void continueUI.open(); };
   function renderEfforts() {
     const m = catalog
@@ -1098,7 +1116,7 @@ export function createChannelUI({
           node("strong", c.title),
           node(
             "small",
-            c.endedAt != null ? (c.archived ? "Session ended · Archived" : "Session ended") : c.archived
+            c.endedAt != null ? (c.archived ? "Finished · Archived" : "Finished") : c.archived
               ? "Archived"
               : `${c.agentCount} agent${c.agentCount === 1 ? "" : "s"} · no rounds`,
           ),

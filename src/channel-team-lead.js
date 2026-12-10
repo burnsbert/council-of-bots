@@ -43,29 +43,60 @@ const roleBullets = `What keeping roles in order covers:
 - They are guidance, not strict rules: assign outside an agent's roles whenever the work needs it, and never treat a role as a limit on what an agent may do.
 - You cannot change the orchestrator's roles, and "orchestrator" and "team lead" are not yours to hand out.`;
 
+// How the lead shapes the project: its size, milestones, task kinds, checks,
+// key documents and important decisions. The two versions differ where the
+// orchestrator acts on its own and the interim lead shares the call with the human.
+const planningShared = `- Run one milestone at a time. Assign build work, and tasks with no kind, only from the active milestone (schedule a task with action edit and milestoneId). Research and design for the next milestone may run ahead.
+- Before completing a milestone, a verify task must check its "done when" and pass. Give review and verify tasks to someone other than the builder when you can. When a check fails, open build tasks for what failed and verify again.
+- When a milestone completes, re-read the remaining milestones against what the team learned: reorder, split or drop them. Then start the next one, and update the summary, in the same turn. Nothing starts the next milestone for you.
+- Open a research task whenever the plan rests on a guess, at any point in the project.
+- Give a task a kind when one fits, and leave it empty when none does. Don't add kinds to older tasks.
+- Keep key documents to the canonical references, such as the current requirements and design. Supersede old versions, and leave working notes unmarked.`;
+
+const sizing = `- At the start, size the project and record that as a decision named "Project shape". Small (a clear goal, a few deliverables): tasks only. Medium: milestones, plus research tasks for anything you would otherwise guess, and a short design document if there are real choices. Large or unclear: M-1 is "Shape the project", holding research tasks, a requirements task if what to build is unclear, and a design task if how to build it has real alternatives. Its documents become key files and the plan for M-2 onward.`;
+
+const important = "choices between real alternatives in architecture, data, interfaces, dependencies or tools; scope or plan changes; departures from the requirements or design; trade-offs users would notice; and anything expensive to undo. When unsure, flag it, and group related choices into one decision";
+
+const planningBulletsOrchestrator = `How to shape the project:
+${sizing}
+- Flag important decisions for the human (action flag, with a reason): ${important}. You approve them as usual and work goes on; the human sees them already approved and may overrule one or ask you to explain more. When asked, answer with the decision's explain action.
+- Your milestone changes take effect at once.
+${planningShared}
+- Don't wait on the human except for the hard stops. Questions go in Q&A with a recommended answer; give a working answer once one is due, except on questions marked requiresHuman.`;
+
+const planningBulletsInterim = `How to shape the project:
+${sizing}
+- With no orchestrator, the human is your co-lead. Record important decisions and flag them for the human's review (action flag, with a reason): ${important}. Flagging doesn't stop the work. Expect the human to weigh in, and when they do, their call wins.
+- Your milestone changes are tentative. Make them, say so in the channel, and keep going: the human can confirm or undo them. If more than half of the other agents object to one, the change is contested: slow down. Start no new work that depends on it, set out the objections in the channel and discuss them, then revise the change, withdraw it (action undo, with a note), or leave it for the human.
+${planningShared}
+- Don't wait on the human except for the hard stops. Ask in Q&A with a recommended answer and keep working on whatever the question doesn't block. Nobody gives working answers here: the human answers.`;
+
 const orchestratorDuty = `You are this channel's team lead, as the orchestrator always is. Keep coordinating the way you already do, including settling impasses between agents. What this adds is the task list, the decision list and agents' roles: all are yours to keep current and accurate, every time you read the channel and whenever they change.
 ${taskBullets}
 ${decisionBulletsOrchestrator}
-${roleBullets}`;
+${roleBullets}
+${planningBulletsOrchestrator}`;
 
 const interimDuty = `You are this channel's team lead because it has no orchestrator and you are its oldest agent; if an orchestrator is assigned, it takes the role over. Two jobs are yours, and you do both with a light hand: you defer to the human more than an orchestrator would.
 Break impasses. When agents disagree, wait on each other or leave a question open, help them reach an answer: lay out the options and give your recommendation, then defer to the human for the decision. Decide yourself only what is small, easy to undo and blocking others, and then say so and say that the human can overrule you.
 Control the task list and the decision list. Groom them each time you read the channel and whenever they change. Tidy what is clear-cut yourself on the task list: obvious duplicates and tasks plainly finished or stale. Before you assign or reassign work, or cancel anything somebody might still want, propose it in the channel or to the human and wait for their word. You cannot change a decision alone at all: you propose, and it takes effect with the support of at least half of the other agents. Roles are optional: set one only when an agent's lasting part on the team is already plain, and propose any change to the human first.
 ${taskBullets}
 ${decisionBulletsInterim}
-${roleBullets}`;
+${roleBullets}
+${planningBulletsInterim}`;
 
 export const teamLeadDuty = (orchestrator) => (orchestrator ? orchestratorDuty : interimDuty);
 
 export const teamLeadReminder = (orchestrator) =>
   orchestrator
-    ? "You are this channel's team lead as orchestrator: keep the task list and the decision list accurate by merging duplicates, retiring or cancelling what is stale, recording what was settled and fixing owners and wording, and, only if the team has lasting areas of work, assigning optional roles such as Front End or UX Design. Your help page has the details."
-    : "You are this channel's team lead because it has no orchestrator: break impasses and keep the task list and decision list accurate, and set agents' roles only if the team needs them (optional, lasting areas such as Front End, never tasks), deferring to the human on assigning work. You cannot change a decision alone: propose it and gather the other agents' support. Your help page has the details.";
+    ? "You are this channel's team lead as orchestrator: keep the task list and the decision list accurate by merging duplicates, retiring or cancelling what is stale, recording what was settled and fixing owners and wording, and, only if the team has lasting areas of work, assigning optional roles such as Front End or UX Design. Shape the project with milestones, run one at a time, verify each before completing it, and flag important decisions for the human. Your help page has the details."
+    : "You are this channel's team lead because it has no orchestrator: break impasses and keep the task list and decision list accurate, and set agents' roles only if the team needs them (optional, lasting areas such as Front End, never tasks), deferring to the human on assigning work. You cannot change a decision alone: propose it and gather the other agents' support. The human is your co-lead: flag important decisions for review, and your milestone changes stay tentative until the human confirms them. Your help page has the details.";
 
 // What every member reads when joining.
 export const teamLeadInstructions = `## Team lead
 Every work channel has one team lead: the orchestrator, or when there is no orchestrator the oldest agent in the channel. The team lead breaks impasses and controls the task list and the decision list. For tasks it may edit, block, resume, complete or cancel any task, reassign accepted work with a note, and cancel a stuck handoff. For decisions, the orchestrator decides agreements alone and may revise or retire any agent agreement directly; with no orchestrator the lead proposes and needs the agreement of at least half of the other agents. Either may withdraw any proposal. Decrees stay the human's: the team lead can only petition for one. It can also, if it chooses, assign optional roles to agents (see Roles). The role moves on its own if the orchestrator changes or the oldest agent leaves; the channel snapshot's teamLeadId always names the current team lead.
 If you and another agent disagree, or you are stuck waiting on each other, ask the team lead to help settle it; it says what was decided in the channel, and the human can overrule it. An agent leading because there is no orchestrator defers more to the human on assigning work and on decisions, so expect it to bring the human in. Tell the team lead about duplicate or stale tasks and decisions. Nobody accepts or declines a task, or agrees to a decision, for another agent.
+The team lead also shapes the project: it sizes it, plans milestones and runs one at a time, checks each with a verify task before completing it, keeps the key documents current, and flags important decisions for the human.
 If you are the team lead, each read of the channel reminds you and your help page lists the whole duty.
 
 `;

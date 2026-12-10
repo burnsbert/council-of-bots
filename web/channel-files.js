@@ -1,5 +1,5 @@
 export const CATEGORY_LABELS = {
-  notes: "Notes", "tech-design": "Tech design", "project-plan": "Project plan", report: "Report",
+  requirements: "Requirements", research: "Research", notes: "Notes", "tech-design": "Tech design", "project-plan": "Project plan", report: "Report",
   handoff: "Handoff", review: "Review", other: "Other",
 };
 const TEXT_TYPES = /^(text\/|application\/json)/;
@@ -31,12 +31,22 @@ export function rawBlobType(contentType = "") {
   return "text/plain; charset=utf-8";
 }
 
+// The canonical documents, key and current, grouped by category in the order
+// the categories are listed, for the top of the Files tab.
+export const isKey = (f) => !!f.key && f.status !== "superseded";
+export function keyGroups(files) {
+  const keys = files.filter(isKey);
+  return Object.keys(CATEGORY_LABELS).map((category) => ({ category, files: keys.filter((f) => f.category === category) }))
+    .concat([{ category: "other-unknown", files: keys.filter((f) => !CATEGORY_LABELS[f.category]) }])
+    .filter((g) => g.files.length);
+}
+
 // The Files tab: documents agents made for the human, registered or found in
 // the channel folder, with an in-app preview.
-export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, toast = () => {} }) {
+export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, toast = () => {}, readOnly = () => false }) {
   const $ = (id) => document.getElementById(id), host = $("channel-files-board");
   let files = [], channelId = null, renderKey = "", loading = null, stale = true, loadedAt = 0;
-  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Files</h2><p class="channel-help">Notes, designs, plans, reports and handoffs the agents made for you. Files in the channel folder appear automatically.</p></div><label class="channel-task-filter">Show <select id="channel-files-filter"><option value="all">All files</option>${Object.entries(CATEGORY_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label></div><p id="channel-files-error" role="alert" hidden></p><div id="channel-files-list" aria-live="polite"></div>`;
+  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Files</h2><p class="channel-help">Notes, designs, plans, reports and handoffs the agents made for you. Files in the channel folder appear automatically.</p></div><label class="channel-task-filter">Show <select id="channel-files-filter"><option value="all">All files</option>${Object.entries(CATEGORY_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label></div><p id="channel-files-error" role="alert" hidden></p><section id="channel-files-key" class="channel-files-key" aria-labelledby="channel-files-key-heading" hidden><h3 id="channel-files-key-heading">Key documents <span class="channel-help">· the canonical references the agents read first</span></h3><div id="channel-files-key-list"></div></section><h3 id="channel-files-all-heading" class="channel-milestone-section" hidden>Other files</h3><div id="channel-files-list" aria-live="polite"></div>`;
   const dialog = document.createElement("dialog");
   dialog.id = "channel-file-dialog"; dialog.className = "channel-dialog channel-file-dialog";
   dialog.setAttribute("aria-labelledby", "channel-file-heading");
@@ -98,31 +108,75 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
   $("channel-file-raw").onclick = () => previewing && openRaw(previewing);
   $("channel-files-filter").onchange = () => { renderKey = ""; draw(); };
   function button(parent, label, callback) { const b = node("button", label); b.type = "button"; b.onclick = callback; parent.append(b); return b; }
+  async function change(f, body, control) {
+    if (control) control.disabled = true;
+    try { await api(`/channels/${channelId}/files/${f.id}`, body); error(); await load(channelId); }
+    catch (e) { error(e.message); if (control) control.disabled = false; }
+  }
+  // Make key, Remove key, and Replace with another file.
+  // A key document whose file is gone can still be removed or replaced.
+  function keyActions(f, actions, locked) {
+    if (locked || (f.missing && !isKey(f))) return;
+    if (isKey(f)) {
+      button(actions, "Remove from key documents", (e) => change(f, { action: "unset_key" }, e.currentTarget));
+      const others = files.filter((x) => x.id !== f.id && !x.missing);
+      if (!others.length) return;
+      const replace = button(actions, "Replace with…", () => { picker.hidden = !picker.hidden; replace.setAttribute("aria-expanded", String(!picker.hidden)); if (!picker.hidden) select.focus(); });
+      replace.setAttribute("aria-expanded", "false");
+      const picker = node("div", undefined, "channel-file-replace"); picker.hidden = true;
+      const label = node("label", "Replacement"); const select = document.createElement("select");
+      select.id = `channel-file-replace-${f.id}`; label.htmlFor = select.id;
+      // Nothing is chosen at first; files of the same kind come first and superseded ones last.
+      const rank = (x) => (x.status === "superseded" ? 2 : x.category === f.category ? 0 : 1);
+      const placeholder = new Option("Choose a file…", ""); placeholder.disabled = true; placeholder.selected = true;
+      select.append(placeholder, ...[...others].sort((a, b) => rank(a) - rank(b)).map((x) => new Option(`${x.title} (${locationLabel(x)})${x.status === "superseded" ? " · superseded" : ""}`, x.id)));
+      picker.append(label, select);
+      const confirm = button(picker, "Replace", (e) => { if (select.value) change(f, { action: "supersede", by: select.value }, e.currentTarget); });
+      confirm.disabled = true;
+      select.onchange = () => { confirm.disabled = !select.value; };
+      picker.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); picker.hidden = true; replace.setAttribute("aria-expanded", "false"); replace.focus(); } };
+      actions.after(picker);
+    } else button(actions, f.status === "superseded" ? "Make key again" : "Make key document", (e) => change(f, { action: "set_key" }, e.currentTarget));
+  }
   function draw() {
     const state = getState(); if (!state || channelId !== state.channel.id) return;
-    const filter = $("channel-files-filter").value;
-    const key = JSON.stringify([files, filter]);
+    const filter = $("channel-files-filter").value, locked = readOnly(state.channel);
+    const key = JSON.stringify([files, filter, locked]);
     if (key === renderKey) return; renderKey = key;
-    const visible = files.filter((f) => filter === "all" || f.category === filter);
-    const list = $("channel-files-list"); list.replaceChildren();
-    if (!visible.length) list.append(node("p", files.length ? "No files in this category." : "No files yet. Agents can save notes, designs, plans, reports and handoffs in the channel folder, or register files from the project folder.", "channel-help"));
-    for (const f of visible) {
-      const card = node("article", undefined, "channel-task-card channel-file-card"); card.dataset.fileId = f.id;
-      const header = node("div", undefined, "channel-task-title-row");
-      const title = node("button", f.title, "channel-file-title"); title.type = "button"; title.disabled = f.missing; title.onclick = () => preview(f);
-      header.append(title, node("span", CATEGORY_LABELS[f.category] || f.category, `channel-task-state channel-file-category channel-file-${f.category}`));
-      card.append(header);
-      if (f.description) card.append(node("p", f.description, "channel-task-text"));
-      // The path says where the file is; it is left out when the title already says it.
-      if (locationLabel(f) !== f.title) card.append(node("code", locationLabel(f), "channel-file-path"));
-      const meta = [authorLabel(f), f.taskId && `Task ${f.taskId}`, f.modifiedAt && `Modified ${new Date(f.modifiedAt).toLocaleString()}`, sizeLabel(f.size)].filter(Boolean).join(" · ");
-      card.append(node("small", f.missing ? `${meta} · file no longer exists` : meta));
-      const actions = node("div", undefined, "channel-file-actions");
-      if (!f.missing) { button(actions, "Preview", () => preview(f)); button(actions, "Open raw", () => openRaw(f)); }
-      button(actions, "Copy path", () => copyPath(f));
-      card.append(actions);
-      list.append(card);
+    const groups = keyGroups(files.filter((f) => filter === "all" || f.category === filter));
+    $("channel-files-key").hidden = !groups.length;
+    $("channel-files-all-heading").hidden = !groups.length;
+    const keyList = $("channel-files-key-list"); keyList.replaceChildren();
+    for (const group of groups) {
+      keyList.append(node("h4", CATEGORY_LABELS[group.category] || "Other", "channel-files-key-category"));
+      for (const f of group.files) keyList.append(cardFor(f, locked));
     }
+    const visible = files.filter((f) => !isKey(f) && (filter === "all" || f.category === filter));
+    const list = $("channel-files-list"); list.replaceChildren();
+    if (!visible.length) list.append(node("p", files.length ? (groups.length ? "No other files in this category." : "No files in this category.") : "No files yet. Agents can save notes, designs, plans, reports and handoffs in the channel folder, or register files from the project folder.", "channel-help"));
+    for (const f of visible) list.append(cardFor(f, locked));
+  }
+  function cardFor(f, locked) {
+    const card = node("article", undefined, "channel-task-card channel-file-card"); card.dataset.fileId = f.id;
+    const header = node("div", undefined, "channel-task-title-row");
+    const title = node("button", f.title, "channel-file-title"); title.type = "button"; title.disabled = f.missing; title.onclick = () => preview(f);
+    header.append(title, node("span", CATEGORY_LABELS[f.category] || f.category, `channel-task-state channel-file-category channel-file-${f.category}`));
+    card.append(header);
+    if (f.description) card.append(node("p", f.description, "channel-task-text"));
+    // The path says where the file is; it is left out when the title already says it.
+    if (locationLabel(f) !== f.title) card.append(node("code", locationLabel(f), "channel-file-path"));
+    const meta = [authorLabel(f), f.taskId && `Task ${f.taskId}`, f.modifiedAt && `Modified ${new Date(f.modifiedAt).toLocaleString()}`, sizeLabel(f.size)].filter(Boolean).join(" · ");
+    card.append(node("small", f.missing ? `${meta} · file no longer exists` : meta));
+    if (f.status === "superseded") {
+      const by = files.find((x) => x.id === f.supersededBy);
+      card.append(node("p", `Superseded by ${by ? by.title : "a newer document"}`, "channel-help"));
+    }
+    const actions = node("div", undefined, "channel-file-actions");
+    if (!f.missing) { button(actions, "Preview", () => preview(f)); button(actions, "Open raw", () => openRaw(f)); }
+    button(actions, "Copy path", () => copyPath(f));
+    card.append(actions);
+    keyActions(f, actions, locked);
+    return card;
   }
   return {
     // Called on every channel refresh. The list walks the channel folder, so
@@ -133,7 +187,7 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
       if (stale || (visible && Date.now() - loadedAt > 5_000) || Date.now() - loadedAt > 30_000) load(id); else draw();
     },
     event(e) {
-      if (e.type !== "file.registered") return;
+      if (e.type !== "file.registered" && e.type !== "file.updated") return;
       stale = true;
       if (!host.hidden && getState()?.channel.id) load(getState().channel.id);
     },

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { fail } from "./store.js";
 import { channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { teamLeadDuty } from "./channel-team-lead.js";
+import { wakesOrchestrator } from "./channel-event-types.js";
 import { accessInstructions, channelFolder, sessionAccess } from "./session-access.js";
 import { fileAccess } from "./settings.js";
 
@@ -19,11 +20,7 @@ export class ChannelSessions {
     this.onEvent = (e) => {
       for (const p of this.live.values()) {
         if (p.channelId !== e.channelId) continue;
-        if (
-          (e.type === "human.address-changed" || e.type === "agent.renamed" || e.type === "message" || e.type === "summary.refresh_requested" || e.type.startsWith("task.") || e.type.startsWith("decision.") || e.type.startsWith("question.")) &&
-          e.authorId !== p.id &&
-          (e.type === "human.address-changed" || e.type === "agent.renamed" || e.type === "summary.refresh_requested" || e.type.startsWith("task.") || e.type.startsWith("decision.") || e.type.startsWith("question.") || e.recipientId === p.id || (!e.recipientId && e.authorId === "human"))
-        ) {
+        if (wakesOrchestrator(e, p.id)) {
           p.pending = true;
           void this.pump(p);
         }

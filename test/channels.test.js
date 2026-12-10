@@ -409,7 +409,8 @@ test("channel transport preserves Unicode and literal question marks, and reject
   const agent = await f.joinAgent(id, "Alice");
   assert.match(agent.textEncoding, /do not pipe scripts containing Unicode/i);
   assert.match(agent.workGuidance, /Read the shared task list/);
-  assert.match(agent.questionGuidance, /lowercase letters/);
+  assert.match(agent.questionGuidance, /Q&A tab/);
+  assert.match(agent.questionGuidance, /lettered options \(a, b, c…\) and always mark one as recommended/);
   const original = "Applied Bailey’s notes — café 👀. Ready?";
   const sent = await f.call(`/api/channels/${id}/messages`, { text: original }, agent.token);
   assert.equal(sent.data.payload.text, original);
@@ -734,10 +735,14 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_decision_update",
     "channel_decisions",
     "channel_file_register",
+    "channel_file_update",
     "channel_files",
     "channel_history",
     "channel_identity",
     "channel_message",
+    "channel_milestone_create",
+    "channel_milestone_update",
+    "channel_milestones",
     "channel_question_create",
     "channel_question_update",
     "channel_questions",
@@ -1238,7 +1243,11 @@ test("an ended or archived channel says so in a banner", () => {
 test("every channel agent is told to share one work branch and keep at most one temporary branch", async () => {
   const { channelWorkGuidance, channelInstructions } = await import("../src/channels.js");
   assert.match(channelWorkGuidance, /one primary work branch/);
-  assert.match(channelWorkGuidance, /record it in the decision list/);
+  assert.match(channelWorkGuidance, /the orchestrator picks one, records it in the decision list and tells the human/);
+  assert.match(channelWorkGuidance, /With no orchestrator, ask the human in Q&A which branch it is, with your recommendation, and record the answer in the decision list/);
+  // Only hard stops wait for the human.
+  assert.match(channelWorkGuidance, /Don't wait on the human except for hard stops/);
+  for (const stop of [/deploying, publishing, deleting data, pushing anywhere except the work branch/, /money, credentials or access/, /changing the project's goal/]) assert.match(channelWorkGuidance, stop);
   assert.match(channelWorkGuidance, /you may have one temporary branch and\/or worktree of your own at a time/);
   assert.match(channelWorkGuidance, /Work each task to completion there, merge it into the work branch so the rest of the team can see it, then delete the temporary branch and worktree/);
   const join = channelInstructions({ id: "c1", title: "T", invite: "i", purpose: "" }, "http://127.0.0.1:1", "claude", "");

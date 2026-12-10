@@ -14,10 +14,11 @@ export function pendingLabel(summary, formatDate = (ms) => new Date(ms).toLocale
 
 // The Summary tab: the project's goals and progress, kept by the human or the
 // team lead, and how often the lead is reminded to refresh them.
-export function createSummaryUI({ api, node, getState, renderMarkdown, readOnly }) {
+// milestoneLine: the current milestone as "M-2 · Title · 3/7", or "". onMilestone opens the Milestones tab.
+export function createSummaryUI({ api, node, getState, renderMarkdown, readOnly, milestoneLine = () => "", onMilestone = () => {} }) {
   const $ = (id) => document.getElementById(id), host = $("channel-summary-board");
   let summary = null, channelId = null, renderKey = "", loading = null, stale = true;
-  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Project summary</h2><p id="channel-summary-updated" class="channel-help"></p></div><div class="channel-summary-actions"><label for="channel-summary-interval">Refresh</label><select id="channel-summary-interval"></select><button type="button" id="channel-summary-refresh" class="primary">Update now</button></div></div><p id="channel-summary-pending" class="channel-help" aria-live="polite" hidden></p><p id="channel-summary-error" role="alert" hidden></p><section class="channel-summary-section" aria-labelledby="channel-summary-goals-heading"><h3 id="channel-summary-goals-heading">Goals</h3><div id="channel-summary-goals"></div></section><section class="channel-summary-section" aria-labelledby="channel-summary-progress-heading"><h3 id="channel-summary-progress-heading">Progress</h3><div id="channel-summary-progress"></div></section>`;
+  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Project summary</h2><p id="channel-summary-updated" class="channel-help"></p></div><div class="channel-summary-actions"><label for="channel-summary-interval">Refresh</label><select id="channel-summary-interval"></select><button type="button" id="channel-summary-refresh" class="primary">Update now</button></div></div><p id="channel-summary-pending" class="channel-help" aria-live="polite" hidden></p><p id="channel-summary-error" role="alert" hidden></p><p id="channel-summary-milestone" class="channel-summary-milestone" hidden>Current milestone: <button type="button" id="channel-summary-milestone-link" class="channel-needs-you-link"></button></p><section class="channel-summary-section" aria-labelledby="channel-summary-goals-heading"><h3 id="channel-summary-goals-heading">Goals</h3><div id="channel-summary-goals"></div></section><section class="channel-summary-section" aria-labelledby="channel-summary-progress-heading"><h3 id="channel-summary-progress-heading">Progress</h3><div id="channel-summary-progress"></div></section>`;
   const error = (message) => { $("channel-summary-error").textContent = message || ""; $("channel-summary-error").hidden = !message; };
   function options(current) {
     const select = $("channel-summary-interval"), choices = [...INTERVAL_CHOICES];
@@ -41,9 +42,12 @@ export function createSummaryUI({ api, node, getState, renderMarkdown, readOnly 
     if (text) el.replaceChildren(renderMarkdown(text));
     else el.replaceChildren(node("p", empty, "channel-help"));
   }
+  $("channel-summary-milestone-link").onclick = () => onMilestone();
   function draw() {
     const state = getState(); if (!state || !summary || summary.channelId !== state.channel.id) return;
-    const locked = readOnly(state.channel);
+    const locked = readOnly(state.channel), line = milestoneLine(state);
+    $("channel-summary-milestone").hidden = !line;
+    $("channel-summary-milestone-link").textContent = line;
     const key = JSON.stringify([summary, locked]);
     if (key === renderKey) return; renderKey = key;
     $("channel-summary-updated").textContent = updatedLabel(summary);

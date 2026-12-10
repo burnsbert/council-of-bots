@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fail } from "./store.js";
 import { alertNotice } from "./channel-read-link.js";
+import { candidateAlertSql, isCandidateAlertType } from "./channel-event-types.js";
 
 export const notificationEngines = [
   "antigravity",
@@ -25,18 +26,6 @@ export function mentionsName(text, name) {
   ).test(text);
 }
 
-function isCandidateAlertType(type) {
-  return (
-    type === "message" ||
-    type === "agent.renamed" ||
-    type === "human.address-changed" ||
-    type === "channel.orchestrator" ||
-    type === "summary.refresh_requested" ||
-    type.startsWith("task.") ||
-    type.startsWith("decision.") ||
-    type.startsWith("question.")
-  );
-}
 export function notificationEngine(value) {
   const name = String(value || "")
     .toLowerCase()
@@ -313,12 +302,27 @@ export class ChannelNotifications {
       }
       return false;
     }
+    // The team lead wakes on every milestone event (above). A worker wakes when
+    // a change becomes contested, and when a milestone it has work in starts,
+    // ends, is undone, or drops its tasks.
+    if (event.type.startsWith("milestone.")) {
+      const milestone = event.payload?.milestone, action = event.type.slice("milestone.".length);
+      if (event.payload?.contested === true) return true;
+      if (event.payload?.unscheduled?.some((t) => t.assigneeId === member.id)) return true;
+      if (!milestone || !["started", "completed", "undone"].includes(action)) return false;
+      return this.channels.tasks.rows(context.channel.id).some((t) =>
+        t.assigneeId === member.id && t.milestoneId?.toLowerCase() === milestone.id.toLowerCase() && t.status !== "completed" && t.status !== "cancelled");
+    }
     if (event.type.startsWith("decision.")) {
       const decision = event.payload?.decision;
       if (!decision) return false;
       const action = event.type.slice("decision.".length);
-      if (action === "revise" || action === "retire" || action === "accept_petition")
+      // An overrule puts the human's decree in force; everyone must know.
+      if (action === "revise" || action === "retire" || action === "accept_petition" || action === "overrule")
         return true;
+      // Addressed to the agent asked to explain; the check above already
+      // turned everyone else away.
+      if (action === "request_explanation") return true;
       if (action === "created") {
         if (decision.status === "active" || decision.status === "retired") return true;
         return !context.orchestratorId && this.needsWorkerVote(decision, member.id);
@@ -415,12 +419,7 @@ export class ChannelNotifications {
       const rows = this.channels.all(
         `SELECT id,type,authorId,recipientId,payload FROM channel_events WHERE channelId=? AND id>? AND id<=?
         AND (authorId IS NULL OR authorId<>?) AND (recipientId IS NULL OR recipientId=?)
-        AND (
-          type IN ('message','agent.renamed','human.address-changed','channel.orchestrator','summary.refresh_requested')
-          OR type LIKE 'task.%'
-          OR type LIKE 'decision.%'
-          OR type LIKE 'question.%'
-        )
+        AND ${candidateAlertSql}
         ORDER BY id LIMIT 200`,
         agent.channelId, after, latest, agent.id, agent.id,
       );

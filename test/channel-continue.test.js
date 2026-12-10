@@ -116,3 +116,24 @@ test("preview lets the human return to actual child channels with their current 
   assert.ok(children[1].endedAt);
   assert.deepEqual(flow.preview(first.channelId).continuations, []);
 });
+
+test("milestones reach the supervisor's input, and the new brief lists those not yet done without copying them", async (t) => {
+  let prompt;
+  const { channels, flow, source, sessions } = fixture(t, async (text) => { prompt = text; return "# Handoff"; });
+  const m = (title, outcome) => channels.milestones.create(source, null, { title, outcome });
+  const done = m("Discover", "Questions answered"), active = m("Build", "Feature works"), later = m("Ship", "Released");
+  const act = (x, action, extra = {}) => channels.milestones.update(source, x.id, null, { version: channels.milestones.get(source, x.id).version, action, ...extra });
+  act(done, "start"); act(done, "complete", { evidence: "Notes written" });
+  act(active, "start");
+  void later;
+  channels.end(source);
+  const context = flow.context(source);
+  assert.deepEqual(context.milestones.map((x) => [x.id, x.status]), [["M-1", "done"], ["M-2", "active"], ["M-3", "planned"]]);
+  const result = await flow.continue(source, { key: "plan", engine: "codex", model: "m" });
+  assert.equal(sessions.length, 1);
+  assert.match(prompt, /Feature works/);
+  const fresh = channels.snapshot(result.channelId);
+  assert.match(fresh.channel.purpose, /Milestones not yet done:\n- Build \(was active\): done when Feature works\n- Ship: done when Released/);
+  assert.doesNotMatch(fresh.channel.purpose, /Discover/);
+  assert.deepEqual(fresh.milestones, [], "they are not copied into the new channel");
+});

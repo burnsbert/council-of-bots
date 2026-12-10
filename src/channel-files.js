@@ -5,7 +5,7 @@ import { fail, string } from "./store.js";
 import { channelFolder } from "./session-access.js";
 
 export const PREVIEW_LIMIT = 512 * 1024;
-export const CATEGORIES = ["notes", "tech-design", "project-plan", "report", "handoff", "review", "other"];
+export const CATEGORIES = ["requirements", "research", "notes", "tech-design", "project-plan", "report", "handoff", "review", "other"];
 const MAX_DEPTH = 4, MAX_FILES = 500;
 const TYPES = {
   ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8",
@@ -21,6 +21,8 @@ const TEXT = new Set([".md", ".txt", ".csv", ".json", ".html"]);
 export function guessCategory(path) {
   const name = basename(path).toLowerCase();
   if (/handoff|start-here/.test(name)) return "handoff";
+  if (/requirements|prd/.test(name)) return "requirements";
+  if (/research/.test(name)) return "research";
   if (/review/.test(name)) return "review";
   if (/design|architecture|tech-?spec/.test(name)) return "tech-design";
   if (/plan|roadmap|brief|proposal/.test(name)) return "project-plan";
@@ -103,13 +105,23 @@ export class ChannelFiles {
     if (typeof absolutePath !== "string" || !isAbsolute(absolutePath)) fail(400, "A handoff path must be absolute");
     return this.store(channelId, absolutePath, { title: title || null, category: "handoff", description, taskId: null, by: null, byName: "Council of Bots", publish });
   }
-  store(channelId, path, { title, category, description, taskId, by, byName, publish = true }) {
+  // The registration of the file at a path, or null if it isn't registered.
+  registration(channelId, path) {
+    const row = this.channels.get("SELECT data FROM channel_files WHERE channelId=? AND id=?", channelId, idFor(this.locate(channelId, path).realPath));
+    return row ? JSON.parse(row.data) : null;
+  }
+  // key: true makes a newly registered file a key document. Registering a file
+  // again keeps whether it is key, current or superseded.
+  store(channelId, path, { title, category, description, taskId, by, byName, publish = true, key = false }) {
     const found = this.locate(channelId, path);
     const id = idFor(found.realPath);
+    const prior = this.channels.get("SELECT data FROM channel_files WHERE channelId=? AND id=?", channelId, id);
+    const before = prior ? JSON.parse(prior.data) : {};
     const file = {
       id, channelId, path: found.realPath, root: found.root, relPath: found.relPath,
       title: title || basename(found.realPath), category: category || guessCategory(found.realPath),
       description, taskId, registeredBy: by, registeredByName: byName, registeredAt: this.channels.now(),
+      key: before.status === "superseded" ? false : !!(before.key || key), status: before.status || "current", supersededBy: before.supersededBy || null,
     };
     this.channels.run(
       "INSERT INTO channel_files(channelId,id,data) VALUES(?,?,?) ON CONFLICT(channelId,id) DO UPDATE SET data=excluded.data",
@@ -117,6 +129,50 @@ export class ChannelFiles {
     const event = this.channels.event(channelId, "file.registered",
       { file: { id, title: file.title, category: file.category, relPath: file.relPath, taskId } }, by, null, publish);
     return { file: this.describe(file), event };
+  }
+  // The canonical documents: key and current. The team lead and the human
+  // choose them; anyone may register a file.
+  // One whose file is gone stays listed, marked missing, until the lead replaces or removes it.
+  keyFiles(channelId) {
+    return this.registered(channelId).filter((f) => f.key && f.status !== "superseded")
+      .map((f) => ({ id: f.id, title: f.title, category: f.category, relPath: f.relPath, description: (f.description || "").slice(0, 300), ...(this.describe(f).missing ? { missing: true } : {}) }));
+  }
+  update(channelId, agent, fileId, input = {}) {
+    const c = this.channels, actorId = c.tasks.actor(channelId, agent);
+    if (actorId !== "human" && actorId !== c.teamLeadId(channelId)) fail(403, "Only the team lead or the human can choose key documents; ask the team lead");
+    if (!["set_key", "unset_key", "supersede"].includes(input.action)) fail(400, "action must be set_key, unset_key or supersede");
+    const name = actorId === "human" ? "Human" : c.agent(channelId, actorId).name;
+    const events = [];
+    let result;
+    c.db.exec("BEGIN IMMEDIATE");
+    try {
+      // A file only found in the channel folder is registered on the way. A
+      // file that is gone can still be removed or replaced, but not made key.
+      const record = (id, gone = false) => {
+        const listed = this.find(channelId, id);
+        if (listed.missing && !gone) fail(409, `${listed.title} no longer exists`);
+        if (!listed.registered) events.push(this.store(channelId, listed.path, { title: null, category: listed.category, description: "", taskId: null, by: actorId, byName: name, publish: false }).event);
+        return JSON.parse(c.get("SELECT data FROM channel_files WHERE channelId=? AND id=?", channelId, listed.id).data);
+      };
+      const save = (file) => c.run("UPDATE channel_files SET data=? WHERE channelId=? AND id=?", JSON.stringify(file), channelId, file.id);
+      const file = record(string(fileId, "fileId", 40), input.action !== "set_key");
+      const changed = [file];
+      if (input.action === "set_key") Object.assign(file, { key: true, status: "current", supersededBy: null });
+      else if (input.action === "unset_key") file.key = false;
+      else {
+        const replacement = record(string(input.by, "by (the replacement's file ID)", 40));
+        if (replacement.id === file.id) fail(400, "A document can't supersede itself");
+        Object.assign(file, { key: false, status: "superseded", supersededBy: replacement.id });
+        Object.assign(replacement, { key: true, status: "current", supersededBy: null });
+        changed.push(replacement);
+      }
+      for (const f of changed) save(f);
+      events.push(c.event(channelId, "file.updated", { action: input.action, actorId, files: changed.map(({ id, title, category, relPath, key, status, supersededBy }) => ({ id, title, category, relPath, key, status, supersededBy })) }, actorId === "human" ? "human" : actorId, null, false));
+      result = this.describe(file);
+      c.db.exec("COMMIT");
+    } catch (error) { c.db.exec("ROLLBACK"); throw error; }
+    for (const event of events) c.emit("event", event);
+    return result;
   }
   // What the list shows for a file, with its current size and time.
   describe(file) {
@@ -209,6 +265,8 @@ export function filesGet(channels, id, action, res) {
 }
 export function filesPost(channels, id, agent, action, body = {}) {
   if (action === "files") return channels.files.register(id, agent, body);
+  const match = FILE_ROUTE.exec(action);
+  if (match && !match[2]) return channels.files.update(id, agent, match[1], body);
 }
 // File reads stay open to members of an ended channel.
 export const filesReadable = (action) => action === "files" || FILE_ROUTE.test(action);
@@ -229,8 +287,10 @@ export function sendRaw(res, { path, contentType }) {
 export function filesInstructions(api) {
   return `## Files for the human
 The Files tab lists documents you make for the human: notes, tech designs, project plans, reports, handoffs and reviews. Files of those types in the channel folder (.md, .txt, .html, .pdf, .json, .csv; names starting with "." are skipped) appear automatically.
-- To give a file a title, category or task, or to list a file from the project folder, POST ${api}/files with {"path":"absolute path, or a path relative to the channel folder","title":"short title","category":"notes|tech-design|project-plan|report|handoff|review|other","description":"one line","taskId":"optional task ID"}. Registering the same file again updates it.
+- To give a file a title, category or task, or to list a file from the project folder, POST ${api}/files with {"path":"absolute path, or a path relative to the channel folder","title":"short title","category":"requirements|research|notes|tech-design|project-plan|report|handoff|review|other","description":"one line","taskId":"optional task ID"}. Registering the same file again updates it.
 - GET ${api}/files lists them. Only files inside the channel folder or the project folder can be listed or read.
+- Key documents are the canonical references, such as the current requirements and design; the channel snapshot lists them as keyFiles. Read them before planning or building. Only the team lead and the human choose them: POST ${api}/files/FILE_ID with {"action":"set_key"}, {"action":"unset_key"} or {"action":"supersede","by":"REPLACEMENT_FILE_ID"} (the replacement becomes key). A key document marked missing has been deleted or moved: the team lead replaces it with supersede or removes it with unset_key. Others ask the team lead. Keep working notes out of the key documents.
+- Put documents in the channel folder unless the brief says to keep them in the project folder; both are listed.
 - When the work is ending, write HANDOFF.md in the channel folder so the human can continue in a new channel.
 `;
 }

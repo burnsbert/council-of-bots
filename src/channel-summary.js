@@ -167,6 +167,6 @@ export function summaryInstructions(api) {
   return `## Project summary
 The Summary tab shows the human the project's goals and progress. Only the human and the current team lead (the orchestrator when there is one) may change it.
 - GET ${api}/summary: goals, progress, when and by whom it was last updated, and whether an update is pending.
-- If you are the team lead: when you receive summary.refresh_requested, POST ${api}/summary with {"goals":"markdown","progress":"markdown"}. Either field alone is fine. Goals say what the project must achieve. Progress says what is done, what is in progress and what is blocked, and names task IDs. Keep both short enough to read in a minute. Requests come when the human presses Update now or on the human's schedule, and only when the channel has new activity.
+- If you are the team lead: when you receive summary.refresh_requested, POST ${api}/summary with {"goals":"markdown","progress":"markdown"}. Either field alone is fine. Goals say what the project must achieve. Progress says what is done, what is in progress and what is blocked, measured against the active milestone when there is one, and names task and milestone IDs. Keep both short enough to read in a minute. Requests come when the human presses Update now or on the human's schedule, and only when the channel has new activity.
 `;
 }

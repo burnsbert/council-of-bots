@@ -18,11 +18,15 @@ function optionsFor(input) {
 function wording(channels, channelId, input) {
   const ids = input.blocksTaskIds ?? [];
   if (!Array.isArray(ids)) fail(400, "blocksTaskIds must be an array");
+  if (input.requiresHuman != null && typeof input.requiresHuman !== "boolean") fail(400, "requiresHuman must be true or false");
   return {
     title: string(input.title, "Question title"),
     prompt: string(input.prompt, "Question prompt", 8000),
     options: optionsFor(input.options ?? []),
     blocksTaskIds: [...new Set(ids.map((id) => channels.tasks.get(channelId, id).id))],
+    // Only the human may answer it: a hard stop such as a deploy, money or
+    // access. No working answer is allowed and no reminder is sent.
+    requiresHuman: input.requiresHuman === true,
   };
 }
 
@@ -52,6 +56,7 @@ export class ChannelQuestions {
         JOIN agents a ON a.id=ch.orchestratorId AND a.channelId=ch.id AND a.leftAt IS NULL
         WHERE ch.endedAt IS NULL AND ch.pausedAt IS NULL AND ch.archived=0
         AND q.notifiedVersion<>q.version AND json_extract(q.data,'$.status')='unanswered'
+        AND COALESCE(json_extract(q.data,'$.requiresHuman'),0)=0
         AND json_extract(q.data,'$.askedAt')<=?`, c.now() - WORKING_ANSWER_DELAY);
       for (const row of due) {
         c.run("UPDATE channel_questions SET notifiedVersion=? WHERE channelId=? AND id=?", row.version, row.channelId, row.id);
@@ -137,7 +142,7 @@ export class ChannelQuestions {
         if (input.action === "edit") {
           const revised = wording(this.channels, channelId, { ...q, ...input });
           q.history.push({ version: q.version, title: q.title, prompt: q.prompt, options: q.options,
-            blocksTaskIds: q.blocksTaskIds, askedAt: q.askedAt, revisedBy: actorId, revisedAt: now });
+            blocksTaskIds: q.blocksTaskIds, requiresHuman: !!q.requiresHuman, askedAt: q.askedAt, revisedBy: actorId, revisedAt: now });
           Object.assign(q, revised, { askedAt: now });
           action = "edited";
         } else {
@@ -148,6 +153,7 @@ export class ChannelQuestions {
         if (input.action === "orchestrator_answer") {
           if (!orchestrator) fail(403, "Only the current orchestrator can give a working answer");
           if (q.status !== "unanswered") fail(409, "This question already has an answer");
+          if (q.requiresHuman) fail(409, "This question needs the human's answer");
           const left = q.askedAt + WORKING_ANSWER_DELAY - now;
           if (left > 0) {
             const seconds = Math.ceil(left / 1000);

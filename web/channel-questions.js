@@ -12,7 +12,15 @@ function formatAnswer(answer) {
   ].filter(Boolean).join(" — ");
 }
 
-export function createQuestionUI({ api, node, getState, refresh, readOnly }) {
+// The line under an unanswered question: who may answer, and when.
+export function waitingNote(question, orchestratorMode, now) {
+  if (question.requiresHuman) return "Only you can answer this. No working answer will be given.";
+  if (!orchestratorMode) return "";
+  const minutes = Math.ceil((question.askedAt + 600000 - now) / 60000);
+  return minutes > 0 ? `Working answer eligible in ${minutes} min` : "Ten-minute waiting period elapsed";
+}
+
+export function createQuestionUI({ api, node, getState, refresh, readOnly, orchestratorMode = () => false }) {
   const host = document.getElementById("channel-question-board");
   const tab = document.getElementById("channel-questions-tab");
   const cards = new Map();
@@ -74,8 +82,10 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly }) {
   }
 
   function cardFor(channelId, question, locked) {
-    const card = node("article", undefined, "channel-task-card");
-    card.append(node("h4", `${question.id} · ${question.title}`), node("p", question.prompt));
+    const card = node("article", undefined, `channel-task-card${question.requiresHuman ? " is-human-only" : ""}`);
+    const heading = node("h4", `${question.id} · ${question.title}`);
+    if (question.requiresHuman) heading.append(" ", node("span", "Needs your answer", "channel-task-state channel-question-human-only"));
+    card.append(heading, node("p", question.prompt));
     if (question.blocksTaskIds.length) card.append(node("p", "Blocks " + question.blocksTaskIds.join(", "), "channel-help"));
     const clock = node("p", "", "channel-help");
     if (question.status === "unanswered") card.append(clock);
@@ -127,9 +137,8 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly }) {
           section.append(view.card);
         }
         if (status === "unanswered") {
-          const minutes = Math.ceil((question.askedAt + 600000 - Date.now()) / 60000);
-          view.clock.textContent = minutes > 0 ? `Working answer eligible in ${minutes} min`
-            : "Ten-minute waiting period elapsed";
+          view.clock.textContent = waitingNote(question, orchestratorMode(getState()), Date.now());
+          view.clock.hidden = !view.clock.textContent;
         }
       }
     }

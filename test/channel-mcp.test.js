@@ -79,6 +79,9 @@ test("council-of-bots mcp exposes typed work-channel tools via accessFile alongs
     "channel_decisions",
     "channel_decision_create",
     "channel_decision_update",
+    "channel_milestones",
+    "channel_milestone_create",
+    "channel_milestone_update",
   ]) {
     assert.ok(tools.includes(name), `missing tool ${name}`);
   }
@@ -175,6 +178,21 @@ test("council-of-bots mcp exposes typed work-channel tools via accessFile alongs
     reason: "Test cleanup",
   });
   assert.equal(revised.status, "retired");
+
+  // Milestones, task kinds and decision flags via MCP. Alice joined first, so
+  // with no orchestrator she leads and her milestone changes are tentative.
+  const milestone = await invoke("channel_milestone_create", { title: "Wire MCP", outcome: "Every tool answers" });
+  assert.equal(milestone.id, "M-1"); assert.equal(milestone.tentative.action, "create");
+  assert.equal((await invoke("channel_milestones")).milestones.length, 1);
+  const startedMilestone = await invoke("channel_milestone_update", { milestoneId: "M-1", version: milestone.version, action: "start" });
+  assert.equal(startedMilestone.status, "active");
+  const review = await invoke("channel_task_create", { title: "Review the wiring", kind: "review", covers: ["STAI-7"], milestoneId: "M-1" });
+  assert.deepEqual([review.kind, review.covers, review.milestoneId], ["review", ["STAI-7"], "M-1"]);
+  const flagged = await invoke("channel_decision_create", { title: "Use stdio", text: "Run MCP over stdio.", reason: "Simplest" });
+  const flag = await invoke("channel_decision_update", { decisionId: flagged.id, version: flagged.version, action: "flag", reason: "Picks the transport" });
+  assert.equal(flag.review.flaggedBy, alice.self.id);
+  const human = await invoke("channel_question_create", { title: "Deploy?", prompt: "Ship it?", requiresHuman: true });
+  assert.equal(human.requiresHuman, true);
 
   // History read advances readThrough, records read receipts, and omits repeated guidance.
   const humanMsg = app.channels.message(channel.id, null, { text: "Human check-in" });

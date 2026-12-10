@@ -3,9 +3,11 @@ import { createDecisionUI } from "./channel-decisions.js";
 import { createQuestionUI } from "./channel-questions.js";
 import { createSummaryUI } from "./channel-summary.js";
 import { createFilesUI } from "./channel-files.js";
+import { createMilestoneUI, groupTasks, headerLine } from "./channel-milestones.js";
 import { createContinueUI } from "./channel-continue.js";
 import { createReadReceipts } from "./read-receipts.js";
 import { archivedFilter, splitArchived } from "./archived-filter.js";
+import { channelTitle, hasOrchestrator, needsYou } from "./channel-attention.js";
 
 export function channelIdentityDetails(agent = {}) {
   return [
@@ -141,11 +143,12 @@ export function createChannelUI({
   };
   const readReceipts = createReadReceipts((reader) => historicalLabel(reader.id, reader.name));
   $("collaboration").innerHTML = `
-    <header class="channel-header"><div><div class="eyebrow">WORK CHANNEL</div><h1 id="channel-title"></h1><p id="channel-brief"></p></div><div class="channel-header-actions"><button type="button" id="channel-invite" class="primary">Invite existing agents</button><button type="button" id="channel-continue" class="primary" hidden>Continue in new channel</button><button type="button" id="channel-end" class="danger">End work session</button></div></header>
+    <header class="channel-header"><div><div class="eyebrow">WORK CHANNEL</div><h1 id="channel-title"></h1><p id="channel-brief"></p><button type="button" id="channel-milestone-line" class="channel-milestone-line" hidden></button></div><div class="channel-header-actions"><button type="button" id="channel-invite" class="primary">Invite existing agents</button><button type="button" id="channel-continue" class="primary" hidden>Continue in new channel</button><button type="button" id="channel-end" class="danger">End work session</button></div></header>
+    <section id="channel-needs-you" class="channel-needs-you" aria-label="Needs you" hidden><strong class="channel-needs-you-label"><span id="channel-needs-you-total" class="channel-needs-you-total"></span>Needs you</strong><span id="channel-needs-you-items" class="channel-needs-you-items"></span><span id="channel-needs-you-mode" class="channel-needs-you-mode"></span></section>
     <p id="channel-ended-banner" class="channel-ended-banner" role="status" hidden></p>
     <p id="channel-pause-banner" class="channel-pause-banner" role="status" hidden>Paused. Agents were asked to reach a stopping point and wait. Unpause to tell them to continue.</p>
     <section id="channel-invite-welcome" class="channel-invite-welcome" hidden aria-labelledby="channel-invite-welcome-heading"><div><div class="eyebrow">BUILD YOUR PROJECT TEAM</div><h2 id="channel-invite-welcome-heading">Bring your agents into this channel</h2><p>Open or create the agent sessions you want to work with in their own apps or CLIs, then paste the invitation prompt into each one.</p><p class="channel-help">Use agents you already have open, or start new sessions in your preferred frameworks. Each agent joins from its own session and keeps its existing tools.</p></div><button type="button" id="channel-invite-welcome-button" class="primary">Invite existing agents</button></section>
-    <div class="channel-layout"><div class="channel-feed"><nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-summary-tab" aria-pressed="false">Summary</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button></nav><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-summary-board" hidden aria-label="Project summary"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div><button type="button" id="channel-launch">Launch orchestrator</button><div id="channel-agents"></div></aside></div>`;
+    <div class="channel-layout"><div class="channel-feed"><nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-milestones-tab" aria-pressed="false">Milestones (0)</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-summary-tab" aria-pressed="false">Summary</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button></nav><section id="channel-milestone-board" hidden aria-label="Milestones"></section><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-summary-board" hidden aria-label="Project summary"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div><button type="button" id="channel-launch">Launch orchestrator</button><div id="channel-agents"></div></aside></div>`;
   const dialogs = document.createElement("div");
   dialogs.innerHTML = `
     <div id="channel-actions-menu" class="channel-gear-menu" popover="auto" role="menu" aria-label="Work channel actions"><button type="button" role="menuitem" id="channel-menu-rename">Rename</button><button type="button" role="menuitem" id="channel-menu-end">End session</button><button type="button" role="menuitem" id="channel-menu-archive">Archive</button><button type="button" role="menuitem" id="channel-menu-delete" class="danger">Delete</button></div>
@@ -352,6 +355,7 @@ export function createChannelUI({
     // Active and completed tasks are two tabs over one task board.
     $("channel-task-board").hidden = view !== "tasks" && view !== "completed";
     $("channel-decision-board").hidden = view !== "decisions";
+    $("channel-milestone-board").hidden = view !== "milestones";
     $("channel-question-board").hidden = view !== "questions";
     $("channel-summary-board").hidden = view !== "summary";
     $("channel-files-board").hidden = view !== "files";
@@ -361,16 +365,19 @@ export function createChannelUI({
     for (const name of workViews) $(`channel-${name}-tab`).setAttribute("aria-pressed", String(view === name));
     if (view === "tasks" || view === "completed") tasksUI.render();
     if (view === "questions") questionsUI.render();
+    if (view === "milestones") milestonesUI.render();
     if (view === "summary") summaryUI.render(true);
     if (view === "files") filesUI.render(true);
   }
-  const workViews = ["activity", "tasks", "completed", "decisions", "questions", "summary", "files"];
+  const workViews = ["activity", "milestones", "tasks", "completed", "decisions", "questions", "summary", "files"];
   for (const name of workViews) $(`channel-${name}-tab`).onclick = () => showWorkView(name);
-  const tasksUI = createTaskUI({ api, node, getState: () => state, getView: () => workView, refresh, showView: showWorkView, historicalLabel, readOnly: channelReadOnly });
-  const decisionsUI = createDecisionUI({ api, node, getState: () => state, refresh, showView: showWorkView, readOnly: channelReadOnly });
-  const questionsUI = createQuestionUI({ api, node, getState: () => state, refresh, readOnly: channelReadOnly });
-  const summaryUI = createSummaryUI({ api, node, getState: () => state, renderMarkdown, readOnly: channelReadOnly });
-  const filesUI = createFilesUI({ api, node, getState: () => state, renderMarkdown, fetchRaw, toast });
+  const tasksUI = createTaskUI({ api, node, getState: () => state, getView: () => workView, refresh, showView: showWorkView, historicalLabel, readOnly: channelReadOnly, groupTasks });
+  const milestonesUI = createMilestoneUI({ api, node, getState: () => state, refresh, showView: showWorkView, readOnly: channelReadOnly });
+  $("channel-milestone-line").onclick = () => showWorkView("milestones");
+  const decisionsUI = createDecisionUI({ api, node, getState: () => state, refresh, showView: showWorkView, readOnly: channelReadOnly, orchestratorMode: hasOrchestrator });
+  const questionsUI = createQuestionUI({ api, node, getState: () => state, refresh, readOnly: channelReadOnly, orchestratorMode: hasOrchestrator });
+  const summaryUI = createSummaryUI({ api, node, getState: () => state, renderMarkdown, readOnly: channelReadOnly, milestoneLine: headerLine, onMilestone: () => showWorkView("milestones") });
+  const filesUI = createFilesUI({ api, node, getState: () => state, renderMarkdown, fetchRaw, toast, readOnly: channelReadOnly });
   const continueUI = createContinueUI({
     api,
     getState: () => state,
@@ -380,8 +387,25 @@ export function createChannelUI({
       location.hash = `channel=${newId}`;
     },
   });
+  // With no orchestrator the human co-leads: one strip counts what waits on them.
+  let needsYouKey = "";
+  function renderNeedsYou() {
+    const strip = needsYou(state);
+    const lead = state.agents.find((a) => a.id === state.teamLeadId);
+    const key = JSON.stringify([strip, lead?.name]);
+    if (key === needsYouKey) return; needsYouKey = key;
+    $("channel-needs-you").hidden = !strip.show || !strip.total;
+    $("channel-needs-you-total").textContent = String(strip.total);
+    $("channel-needs-you-items").replaceChildren(...strip.items.map((item) => {
+      const b = node("button", item.label, "channel-needs-you-link"); b.type = "button";
+      b.onclick = () => showWorkView(item.view);
+      return b;
+    }));
+    $("channel-needs-you-mode").textContent = lead ? `No orchestrator: you lead this project with ${lead.name}` : "No orchestrator: you lead this project";
+  }
   function renderState() {
     tasksUI.render();
+    milestonesUI.render();
     decisionsUI.render();
     questionsUI.render();
     summaryUI.render(workView === "summary");
@@ -392,7 +416,11 @@ export function createChannelUI({
       active = agents.filter((a) => !a.leftAt);
     $("channel-title").textContent = channel.title;
     $("channel-brief").textContent = channel.purpose;
-    document.title = `${channel.title} · Work channel`;
+    const line = headerLine(state);
+    $("channel-milestone-line").textContent = line; $("channel-milestone-line").hidden = !line;
+    $("channel-milestone-line").title = "Current milestone and its finished tasks. Open the Milestones tab.";
+    document.title = channelTitle(state);
+    renderNeedsYou();
     $("channel-project-path").textContent = channel.projectPath
       ? `Project: ${channel.projectPath}`
       : "";
@@ -708,7 +736,23 @@ export function createChannelUI({
       }
       if (e.type.startsWith("decision.")) {
         const actor = () => historicalLabel(e.authorId, null, e.createdAt);
-        appendSystemLabel(() => `${actor()}: decision ${e.type.slice(9).replaceAll("_", " ")} - ${p.decision.title}${p.note ? " - " + p.note : ""}`);
+        const title = p.decision.title, note = p.note ? " - " + p.note : "";
+        const line = {
+          flag: () => `${actor()} flagged the decision "${title}" for your review${note}`,
+          unflag: () => `${actor()} removed the review flag from "${title}"${note}`,
+          endorse: () => `${actor()} endorsed the decision "${title}"`,
+          overrule: () => `${actor()} overruled the decision "${title}"${note}`,
+          request_explanation: () => `${actor()} asked for more detail on the decision "${title}"${note}`,
+          explain: () => `${actor()} explained the decision "${title}"${note}`,
+        }[e.type.slice(9)];
+        appendSystemLabel(line || (() => `${actor()}: decision ${e.type.slice(9).replaceAll("_", " ")} - ${title}${note}`));
+      }
+      if (e.type.startsWith("milestone.")) {
+        const actor = () => historicalLabel(e.authorId, null, e.createdAt);
+        const verb = { created: "added", edited: "edited", moved: "moved", started: "started", completed: "completed", dropped: "dropped", reopened: "reopened", confirmed: "confirmed", undone: "undid the change to", objected: "objected to the change to", objection_withdrawn: "withdrew an objection to" }[e.type.slice(10)] || e.type.slice(10);
+        const tentative = p.milestone.tentative && e.authorId !== "human" && !["objected", "objection_withdrawn"].includes(e.type.slice(10)) ? " (tentative)" : "";
+        const contested = p.contested === true ? " · now contested" : p.contested === false ? " · no longer contested" : "";
+        appendSystemLabel(() => `${actor()} ${verb} milestone ${p.milestone.id} ${p.milestone.title}${tentative}${contested}${p.note ? " - " + p.note : ""}`);
       }
       if (e.type.startsWith("question.")) {
         const actor = () => historicalLabel(e.authorId, null, e.createdAt);
@@ -716,6 +760,11 @@ export function createChannelUI({
       }
       if (e.type === "summary.updated") appendSystemLabel(() => `${historicalLabel(e.authorId, null, e.createdAt)} updated the project summary`);
       if (e.type === "file.registered") appendSystemLabel(() => `${e.authorId ? historicalLabel(e.authorId, null, e.createdAt) : "Council of Bots"} added a file - ${p.file.title}`);
+      if (e.type === "file.updated") {
+        const [file, replacement] = p.files;
+        const what = { set_key: `made ${file.title} a key document`, unset_key: `removed ${file.title} from the key documents`, supersede: `replaced ${file.title} with ${replacement?.title} as a key document` }[p.action];
+        appendSystemLabel(() => `${historicalLabel(e.authorId, null, e.createdAt)} ${what}`);
+      }
       const memberLabel = () => historicalLabel(p.agentId || p.id, p.name);
       const descriptions = {
         "human.address-changed": () => `Agents should now address you as ${p.humanName}.`,
@@ -934,6 +983,7 @@ export function createChannelUI({
       readReceipts.clear();
       tasksUI.reset();
       decisionsUI.reset();
+      milestonesUI.reset();
       questionsUI.reset();
       summaryUI.reset();
       filesUI.reset();
@@ -943,6 +993,7 @@ export function createChannelUI({
       if (!id) return;
       $("channel-title").textContent = "Loading channel…";
       $("channel-brief").textContent = "";
+      $("channel-milestone-line").hidden = true;
       $("channel-agents").replaceChildren();
       $("channel-messages").replaceChildren();
       $("channel-message").value = drafts.get(id) || "";

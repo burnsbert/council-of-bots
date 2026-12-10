@@ -2,6 +2,13 @@ import { fail, string } from "./store.js";
 import { taskPrefix } from "./settings.js";
 
 const terminal = new Set(["completed", "cancelled"]);
+// What kind of work a task is. Optional: a task with no kind (every task made
+// before kinds existed) completes as it always has.
+export const KINDS = ["research", "requirements", "design", "build", "review", "verify"];
+// Document kinds finish with a document, registered in Files under this category.
+export const DOCUMENT_CATEGORY = { research: "research", requirements: "requirements", design: "tech-design" };
+// Check kinds name the tasks they check and finish with a pass or a fail.
+export const CHECK_KINDS = new Set(["review", "verify"]);
 const optionalText = (value, label, max = 8000) => value == null || value === "" ? "" : string(value, label, max);
 // A task's one ID: COB-7 by default, or one chosen for it. It is unique within its
 // channel, in any letter case, so COB-7 can exist once in every channel.
@@ -107,19 +114,47 @@ export class ChannelTasks {
     this.channels.channel(channelId);
     return this.rows(channelId);
   }
+  kind(value) {
+    if (value == null || value === "") return null;
+    if (!KINDS.includes(value)) fail(400, `kind must be one of ${KINDS.join(", ")}, or null for none`);
+    return value;
+  }
+  // The tasks a review or verify task checks, by their current IDs.
+  covers(channelId, value, selfId) {
+    if (value == null) return [];
+    if (!Array.isArray(value) || value.length > 50) fail(400, "covers must be a list of up to 50 task IDs");
+    if (selfId && value.some((id) => typeof id === "string" && id.trim().toLowerCase() === selfId.toLowerCase())) fail(400, "A task can't check itself");
+    return [...new Set(value.map((id) => {
+      const name = typeof id === "string" ? id.trim() : id;
+      const row = typeof name === "string" && this.channels.get("SELECT data FROM channel_tasks WHERE channelId=? AND id=?", channelId, name);
+      if (!row) fail(404, `${typeof name === "string" && name ? name : "That task"} isn't a task in this channel`);
+      return JSON.parse(row.data).id;
+    }))];
+  }
   // was: the task's ID before this change, which an edit may have changed.
-  commit(task, action, actorId, note, fresh = false, was = task.id) {
+  // before runs first in the same transaction and returns events of its own.
+  commit(task, action, actorId, note, fresh = false, was = task.id, before = null) {
     const c = this.channels;
-    let event;
+    const events = [];
     c.db.exec("BEGIN IMMEDIATE");
     try {
+      if (before) events.push(...before());
+      // A renamed task keeps its place in the checks that name it.
+      if (!fresh && was !== task.id)
+        for (const row of c.all("SELECT id,version,data FROM channel_tasks WHERE channelId=? AND id<>?", task.channelId, was)) {
+          const other = JSON.parse(row.data);
+          if (!other.covers?.some((id) => id.toLowerCase() === was.toLowerCase())) continue;
+          other.covers = other.covers.map((id) => id.toLowerCase() === was.toLowerCase() ? task.id : id);
+          other.version++;
+          c.run("UPDATE channel_tasks SET version=?,data=? WHERE channelId=? AND id=?", other.version, JSON.stringify(other), task.channelId, row.id);
+        }
       if (fresh) c.run("INSERT INTO channel_tasks VALUES(?,?,?,?)", task.channelId, task.id, task.version, JSON.stringify(task));
       else if (c.run("UPDATE channel_tasks SET id=?,version=?,data=? WHERE channelId=? AND id=? AND version=?", task.id, task.version, JSON.stringify(task), task.channelId, was, task.version - 1).changes !== 1)
         fail(409, "Task changed; refresh it before trying again");
-      event = c.event(task.channelId, "task." + action, { task, note, actorId }, actorId, null, false);
+      events.push(c.event(task.channelId, "task." + action, { task, note, actorId }, actorId, null, false));
       c.db.exec("COMMIT");
     } catch (error) { c.db.exec("ROLLBACK"); throw error; }
-    c.emit("event", event);
+    for (const event of events) c.emit("event", event);
     return task;
   }
   create(channelId, agent, input) {
@@ -134,6 +169,9 @@ export class ChannelTasks {
     const now = this.channels.now();
     const given = typeof input.id === "string" ? input.id.trim() : input.id;
     const id = given == null || given === "" ? this.nextId(channelId) : this.cleanId(channelId, given);
+    const kind = this.kind(input.kind), covers = this.covers(channelId, input.covers, id);
+    const milestoneId = this.channels.milestones.schedulable(channelId, input.milestoneId);
+    if (covers.length && !CHECK_KINDS.has(kind)) fail(400, "Only review and verify tasks name the tasks they check (covers)");
     return this.commit({
       id, channelId, version: 1,
       title: string(input.title, "Task title", 200),
@@ -141,6 +179,7 @@ export class ChannelTasks {
       assigneeId, status: assigneeId ? "assigned" : "open", createdBy: actorId,
       createdAt: now, updatedAt: now, acceptedAt: null, acceptedBy: null,
       blocker: "", handoff: null, evidence: "", delivery: null, completedAt: null, sourceMessageId,
+      kind, covers, outcome: null, fileId: null, milestoneId,
     }, "created", actorId, "", true);
   }
   update(channelId, id, agent, input) {
@@ -153,6 +192,7 @@ export class ChannelTasks {
     const note = optionalText(input.note, "Action note");
     const ownerOrHuman = () => { if (!human && !owner) fail(403, "Only the task owner or human can do this"); };
     const ownerOrManager = () => { if (!manager && !owner) fail(403, "Only the task owner, the team lead or the human can do this"); };
+    let before = null;
     if (terminal.has(task.status) && action !== "reopen") fail(409, "Reopen this task before changing it");
     switch (action) {
       case "edit":
@@ -162,6 +202,15 @@ export class ChannelTasks {
         if (input.id !== undefined) {
           if (input.id === null || (typeof input.id === "string" && !input.id.trim())) fail(400, "A task needs an ID; choose one or leave it as it is");
           task.id = this.cleanId(channelId, input.id, task.id);
+        }
+        // null clears the kind; leaving it out keeps it.
+        if (Object.hasOwn(input, "kind")) task.kind = this.kind(input.kind);
+        if (input.covers !== undefined) task.covers = this.covers(channelId, input.covers, task.id);
+        // null unschedules it; leaving it out keeps it.
+        if (Object.hasOwn(input, "milestoneId")) task.milestoneId = this.channels.milestones.schedulable(channelId, input.milestoneId);
+        if (task.covers?.length && !CHECK_KINDS.has(task.kind)) {
+          if (input.covers?.length) fail(400, "Only review and verify tasks name the tasks they check (covers)");
+          task.covers = [];
         }
         break;
       case "assign":
@@ -215,13 +264,49 @@ export class ChannelTasks {
         } else task.status = task.handoff.previousStatus;
         task.handoff = null;
         break;
-      case "complete":
+      case "complete": {
         ownerOrManager();
         if (!["in_progress", "blocked"].includes(task.status)) fail(409, "Accept work and resolve any handoff before completing it");
-        task.evidence = string(input.evidence, "Completion evidence", 8000);
-        if (!["implemented", "committed", "live", "not_applicable"].includes(input.delivery)) fail(400, "Specify completion stage: implemented, committed, live or not_applicable");
-        task.delivery = input.delivery; task.completedAt = this.channels.now(); task.status = "completed"; task.blocker = "";
+        // Documents and checks are usually not code, so they default to not_applicable.
+        const delivery = (fallback) => {
+          const value = input.delivery == null || input.delivery === "" ? fallback : input.delivery;
+          if (!["implemented", "committed", "live", "not_applicable"].includes(value)) fail(400, "Specify completion stage: implemented, committed, live or not_applicable");
+          return value;
+        };
+        if (DOCUMENT_CATEGORY[task.kind]) {
+          // The document is the deliverable: register it in Files, linked to this task.
+          const files = this.channels.files;
+          const known = input.fileId == null || input.fileId === "" ? null : files.find(channelId, string(input.fileId, "fileId", 40));
+          if (!known && (input.file == null || input.file === "")) fail(400, `Completing a ${task.kind} task needs its document: give file (a path) or fileId`);
+          const path = known ? known.path : string(input.file, "file", 4000);
+          const name = human ? "Human" : this.channels.agent(channelId, actorId).name;
+          const found = files.locate(channelId, path);
+          task.evidence = input.evidence == null || input.evidence === "" ? `Document: ${found.relPath}` : string(input.evidence, "Completion evidence", 8000);
+          task.delivery = delivery("not_applicable");
+          // A document already in Files keeps its title and description, however it's named here.
+          const prior = known?.registered ? known : files.registration(channelId, path);
+          before = () => {
+            const { file, event } = files.store(channelId, path, {
+              title: prior ? prior.title : null, category: DOCUMENT_CATEGORY[task.kind],
+              description: prior?.description || "", taskId: task.id, by: actorId, byName: name, publish: false,
+              // Requirements and designs are the canonical references; research stays a working document.
+              key: task.kind !== "research",
+            });
+            task.fileId = file.id;
+            return [event];
+          };
+        } else if (CHECK_KINDS.has(task.kind)) {
+          if (!["pass", "fail"].includes(input.outcome)) fail(400, `Completing a ${task.kind} task needs outcome: pass or fail`);
+          task.outcome = input.outcome;
+          task.evidence = string(input.evidence, "Completion evidence", 8000);
+          task.delivery = delivery("not_applicable");
+        } else {
+          task.evidence = string(input.evidence, "Completion evidence", 8000);
+          task.delivery = delivery(undefined);
+        }
+        task.completedAt = this.channels.now(); task.status = "completed"; task.blocker = "";
         break;
+      }
       case "cancel":
         ownerOrManager();
         if (!note) fail(400, "Explain the cancellation");
@@ -233,11 +318,13 @@ export class ChannelTasks {
         if (!note) fail(400, "Explain what remains to be done");
         task.status = "open"; task.assigneeId = null; task.acceptedAt = task.acceptedBy = null;
         task.evidence = ""; task.delivery = task.completedAt = null; task.blocker = "";
+        if (task.outcome !== undefined) task.outcome = null;
+        if (task.fileId !== undefined) task.fileId = null;
         break;
       default: fail(400, "Unknown task action");
     }
     task.version++; task.updatedAt = this.channels.now();
-    return this.commit(task, action, actorId, note, false, was);
+    return this.commit(task, action, actorId, note, false, was, before);
   }
   acknowledge(channelId, agent, eventId, input = {}) {
     const actorId = this.actor(channelId, agent);
@@ -269,6 +356,7 @@ POST ${api}/tasks with {"title":"Concrete deliverable","description":"Scope, own
 Every task has exactly one ID, unique in this channel, such as ${prefix}-7: the prefix the human set in Settings, a dash and a number. Leave "id" out and the server gives the task the next number. If this project has its own naming convention for tasks, pass "id" to follow it, for example "id":"STAI-123" for a ticket that already has that ID. An ID is 1 to 40 letters, digits, dots, dashes or underscores. Never put an ID, step number or plan code in a title; the title says what the work is. Anyone who may edit a task may change a task's ID with action edit and "id" when the situation calls for it, such as to match the project's naming or to take a code out of a title. Use task IDs when you talk about tasks in messages.
 GET ${api}/tasks/TASK_ID for its current version. POST to that URL with {"version":CURRENT_VERSION,"action":"accept"} to explicitly accept your assignment or claim an open task. Only the assignee can accept. A read receipt or message acknowledgment never accepts a task. Use action decline with note if you cannot take an assignment.
 The team lead (see Team lead below) controls the whole task list; everyone else keeps to their own tasks and tells the team lead about duplicates or stale tasks.
-Task actions: edit (title/description/id), assign (assigneeId; only the human or the team lead can override accepted ownership, with note), block (note required), resume, handoff (to: member ID or human, note: work done, files owned, remaining steps, dependencies and evidence). The current owner stays responsible until the recipient sends accept_handoff. Only that recipient may accept_handoff or decline_handoff (note required); the owner, team lead or human may cancel_handoff. Do not start overlapping work before the handoff is accepted. Use action complete with evidence and delivery: implemented, committed, live, or not_applicable. Evidence should identify checks, artifacts, commits and remaining deployment work as applicable; do not label implemented changes as live. Owner, team lead or human may cancel with note; only the human may reopen with note. Every task change requires the current version. On 409, fetch the task and reconcile; do not blindly retry or overwrite another agent's changes.
+Give a task a kind when one fits, with "kind" on create or edit: research, requirements, design, build, review or verify. Leave it out (or send null) when none fits. A research, requirements or design task finishes with a document: complete it with "file" (the document's path) or "fileId", and the server registers it in the Files tab. A review or verify task names the tasks it checks in "covers" (task IDs) and completes with "outcome" pass or fail plus evidence. Whoever built the work should not be the one who checks it.
+Task actions: edit (title/description/id/kind/covers/milestoneId), assign (assigneeId; only the human or the team lead can override accepted ownership, with note), block (note required), resume, handoff (to: member ID or human, note: work done, files owned, remaining steps, dependencies and evidence). The current owner stays responsible until the recipient sends accept_handoff. Only that recipient may accept_handoff or decline_handoff (note required); the owner, team lead or human may cancel_handoff. Do not start overlapping work before the handoff is accepted. Use action complete with evidence and delivery: implemented, committed, live, or not_applicable. Evidence should identify checks, artifacts, commits and remaining deployment work as applicable; do not label implemented changes as live. Owner, team lead or human may cancel with note; only the human may reopen with note. Every task change requires the current version. On 409, fetch the task and reconcile; do not blindly retry or overwrite another agent's changes.
 To explicitly acknowledge a received message without taking responsibility, POST ${api}/messages/MESSAGE_EVENT_ID/ack with {"note":"Optional clarification"}. This records only your acknowledgment, not consent, task acceptance or completion. It is idempotent. For responsibility, accept the actual task. Task and acknowledgment events appear in channel history; process them along with messages. On leave, hand off or tell the human which tasks need reassignment. An ended or archived channel keeps task history read-only.\n\n`;
 }

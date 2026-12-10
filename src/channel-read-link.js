@@ -44,6 +44,9 @@ function decisionText(action, d) {
   if (action === "created") return (d.proposal || d.current)?.text;
   if (action === "propose") return d.proposal?.text;
   if (["revise", "accept_petition"].includes(action)) return d.current?.text;
+  if (action === "overrule") return `The human's decree replaces it: ${d.retiredReason}`;
+  if (action === "flag") return d.review?.reason && `Flagged for the human's review: ${d.review.reason}`;
+  if (action === "explain") return d.review?.explanations?.at(-1)?.text;
   if (action === "petition") {
     const petition = d.petitions?.at(-1);
     return petition && `Petition: ${quote(petition.title)}\n${petition.text}`;
@@ -60,20 +63,36 @@ export function describeEvent(e, me, nameOf) {
   if (e.type.startsWith("task.")) {
     const t = p.task || {}, action = e.type.slice(5);
     let line = `task ${oneLine(action)} by ${who(p.actorId)}: ${quote(t.title)}`;
+    if (t.kind) line += `, ${oneLine(t.kind)}${t.covers?.length ? ` of ${t.covers.map(oneLine).join(", ")}` : ""}`;
     if (t.assigneeId) line += `, assignee ${who(t.assigneeId)}`;
     if (t.handoff?.to) line += `, handoff to ${who(t.handoff.to)}`;
     line += `, ${oneLine(t.status)} [task ${oneLine(t.id)} v${t.version}]`;
     if (p.note) line += ` - ${indent(p.note)}`;
     if (["created", "edit"].includes(action) && t.description) line += `\n  ${indent(t.description)}`;
+    if (action === "complete" && t.outcome) line += `\n  Outcome: ${oneLine(t.outcome)}`;
     if (action === "complete" && t.evidence) line += `\n  Evidence (${oneLine(t.delivery)}): ${indent(t.evidence)}`;
     return line;
   }
   if (e.type.startsWith("decision.")) {
     const d = p.decision || {}, action = e.type.slice(9);
+    if (action === "request_explanation")
+      return `the human asks you to explain the decision ${quote(d.title)} [decision ${d.id} v${d.version}]${p.note ? `: ${indent(p.note)}` : ""}. Answer via POST /decisions/${d.id} with {"version":${d.version},"action":"explain","text":"..."}; it shows on the decision for the human.`;
     let line = `decision ${oneLine(action)} by ${who(p.actorId)}: ${quote(d.title)}, ${oneLine(d.kind)} ${oneLine(d.status)} [decision ${d.id} v${d.version}]`;
     if (p.note) line += ` - ${indent(p.note)}`;
     const text = decisionText(action, d);
     if (text) line += `\n  ${indent(text)}`;
+    return line;
+  }
+  if (e.type.startsWith("milestone.")) {
+    const m = p.milestone || {}, action = e.type.slice(10);
+    let line = `milestone ${oneLine(action.replaceAll("_", " "))} by ${who(p.actorId)}: ${oneLine(m.id)} ${quote(m.title)}, ${oneLine(m.status)} [milestone ${oneLine(m.id)} v${m.version}]`;
+    if (m.tentative) line += `, tentative until the human confirms it${m.tentative.contested ? ", CONTESTED: more than half of the other agents object" : ""}`;
+    if (p.contested === true) line += `\n  This change is now contested. Team lead: start no new work that depends on it, set out the objections in the channel and discuss them, then revise or withdraw the change, or leave it for the human.`;
+    if (p.contested === false) line += `\n  This change is no longer contested.`;
+    if (p.note) line += ` - ${indent(p.note)}`;
+    if (action === "created" && m.outcome) line += `\n  Done when: ${indent(m.outcome)}`;
+    if (action === "completed" && m.evidence) line += `\n  Evidence: ${indent(m.evidence)}${m.completedWithoutVerify ? " (completed by the human without a passing verify)" : ""}`;
+    if (p.unscheduled?.length) line += `\n  Unscheduled tasks: ${p.unscheduled.map((t) => oneLine(t.id)).join(", ")}`;
     return line;
   }
   if (e.type.startsWith("question.")) {
@@ -95,6 +114,12 @@ export function describeEvent(e, me, nameOf) {
       return `project summary refresh requested (${oneLine(p.reason || "manual")}): update goals and progress via POST /summary with {"goals":"...","progress":"..."}`;
     case "summary.updated":
       return `${who(e.authorId)} updated the project summary`;
+    case "file.updated": {
+      const [file, replacement] = p.files || [];
+      if (!file) return null;
+      if (p.action === "supersede") return `${who(e.authorId)} replaced ${quote(file.title)} with ${quote(replacement?.title || "another file")} as a key document`;
+      return `${who(e.authorId)} ${p.action === "set_key" ? "made" : "removed"} ${quote(file.title)} ${p.action === "set_key" ? "a key document" : "from the key documents"}`;
+    }
     case "file.registered":
       return `${e.authorId ? who(e.authorId) : "Council of Bots"} registered file ${quote(p.file?.title || p.file?.relPath || "file")} (${oneLine(p.file?.category || "other")})`;
     case "message.acknowledged":

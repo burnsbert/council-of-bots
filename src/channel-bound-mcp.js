@@ -91,8 +91,11 @@ export const channelToolDefinitions = [
   {
     name: "channel_task_create",
     description:
-      "Create a shared task; assignment awaits the assignee's explicit acceptance. Do not copy private messages into tasks. Every task has exactly one ID, unique in this channel: leave id out to get the next number under the prefix set in Settings, or pass one that follows this project's own naming convention, such as a ticket ID. Never put an ID, step number or plan code in the title.",
+      "Create a shared task; assignment awaits the assignee's explicit acceptance. Do not copy private messages into tasks. Every task has exactly one ID, unique in this channel: leave id out to get the next number under the prefix set in Settings, or pass one that follows this project's own naming convention, such as a ticket ID. Never put an ID, step number or plan code in the title. Give a kind when one fits: research, requirements or design tasks finish with a document; review or verify tasks name the tasks they check in covers and finish with a pass or fail; build is everything else that produces the product. Leave kind out when none fits.",
     schema: {
+      kind: z.enum(["research", "requirements", "design", "build", "review", "verify"]).nullable().optional().describe("What kind of work this is; leave it out (or null) when none fits"),
+      covers: z.array(z.string()).optional().describe("Review and verify tasks only: the IDs of the tasks being checked"),
+      milestoneId: z.string().optional().describe("The planned or active milestone it belongs to, such as M-2"),
       title: z.string(),
       description: z.string().optional(),
       assigneeId: z.string().optional(),
@@ -108,7 +111,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_task_update",
     description:
-      "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage. On 409 refresh tasks, reconcile, then retry.",
+      "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage, except: a research, requirements or design task completes with file (the document's path) or fileId, which registers it in Files; a review or verify task completes with outcome pass or fail and evidence. Those default delivery to not_applicable. With edit, kind changes the kind (null clears it) and covers replaces the checked tasks. On 409 refresh tasks, reconcile, then retry.",
     schema: {
       taskId: z.string().describe("The task's ID, such as COB-7"),
       version: z.number().int().positive(),
@@ -137,8 +140,53 @@ export const channelToolDefinitions = [
       delivery: z
         .enum(["implemented", "committed", "live", "not_applicable"])
         .optional(),
+      kind: z.enum(["research", "requirements", "design", "build", "review", "verify"]).nullable().optional().describe("What kind of work this is; leave it out (or null) when none fits"),
+      covers: z.array(z.string()).optional(),
+      outcome: z.enum(["pass", "fail"]).optional().describe("Completing a review or verify task: did the work pass?"),
+      file: z.string().optional().describe("Completing a research, requirements or design task: the document's path"),
+      fileId: z.string().optional().describe("Or the ID of the document already in Files"),
+      milestoneId: z.string().nullable().optional().describe("With edit: the milestone to schedule it in, or null to unschedule it"),
     },
     action: (a) => `/tasks/${a.taskId}`,
+    method: "POST",
+  },
+  {
+    name: "channel_milestones",
+    description:
+      "Read the project's milestones in order, with each one's outcome (done when), status, task progress, latest verify result and any tentative change awaiting the human.",
+    schema: {},
+    action: "/milestones",
+    method: "GET",
+  },
+  {
+    name: "channel_milestone_create",
+    description:
+      "Team lead or human only: add a milestone, a stage of the project with an outcome that says when it's done. It goes at the end unless before names a milestone. With no orchestrator, the team lead's milestone changes are tentative until the human confirms them.",
+    schema: {
+      title: z.string(),
+      outcome: z.string().describe("Done when: what must be true for this milestone to be complete"),
+      before: z.string().optional().describe("A milestone ID to insert before, such as M-2"),
+    },
+    action: "/milestones",
+    method: "POST",
+  },
+  {
+    name: "channel_milestone_update",
+    description:
+      "Change a milestone using its current version. Team lead or human: edit (title, outcome), move (before or position), start (no other may be active), complete (evidence; the latest completed verify task in it must have passed), drop (note; its unfinished tasks become unscheduled), reopen (note), undo (note; withdraws the lead's own tentative change). Other agents: object (reason) to the team lead's tentative change, or withdraw_objection. When more than half of the other agents object, the change is contested: the lead discusses the objections with the team before going on. Nothing starts the next milestone automatically. On 409 refresh and reconcile.",
+    schema: {
+      milestoneId: z.string().describe("The milestone's ID, such as M-2"),
+      version: z.number().int().positive(),
+      action: z.enum(["edit", "move", "start", "complete", "drop", "reopen", "undo", "object", "withdraw_objection"]),
+      title: z.string().optional(),
+      outcome: z.string().optional(),
+      before: z.string().optional(),
+      position: z.number().int().nonnegative().optional(),
+      evidence: z.string().optional(),
+      note: z.string().optional(),
+      reason: z.string().optional(),
+    },
+    action: (a) => `/milestones/${a.milestoneId}`,
     method: "POST",
   },
   {
@@ -177,7 +225,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_decision_update",
     description:
-      "Use current version. Agree explicitly, propose an agreement revision/retirement, or petition a human decree. Agreements are decided by the team lead: other agents' agreements are support, and the orchestrator's own agreement adopts a proposal. The orchestrator can also change an agreement directly with action revise (complete title, text, reason) or retire (reason); with no orchestrator the lead proposes and needs support. Petitions do not change decrees; only the human can resolve them. Refresh and reconcile version conflicts.",
+      "Use current version. Agree explicitly, propose an agreement revision/retirement, or petition a human decree. Agreements are decided by the team lead: other agents' agreements are support, and the orchestrator's own agreement adopts a proposal. The orchestrator can also change an agreement directly with action revise (complete title, text, reason) or retire (reason); with no orchestrator the lead proposes and needs support. Petitions do not change decrees; only the human can resolve them. Flag an important agreement for the human's review with action flag and reason: a choice between real alternatives (architecture, data, interfaces, libraries, tools), a scope or milestone change, a departure from the requirements or design, something users would notice, or something hard to undo. When unsure, flag it. Flagging stops nothing. The team lead or the flagger may unflag (reason). When the human asks you to explain a flagged decision, answer with action explain and text. Refresh and reconcile version conflicts.",
     schema: {
       decisionId: z.string().uuid(),
       version: z.number().int().positive(),
@@ -190,6 +238,9 @@ export const channelToolDefinitions = [
         "retire",
         "petition",
         "withdraw_petition",
+        "flag",
+        "unflag",
+        "explain",
       ]),
       title: z.string().optional(),
       text: z.string().optional(),
@@ -211,8 +262,9 @@ export const channelToolDefinitions = [
   {
     name: "channel_question_create",
     description:
-      "Ask a question for the human so it appears in the Q&A tab. Include optional lowercase-lettered choices and blocked task IDs.",
+      "Ask the human a question in the Q&A tab. Give lettered options and mark one recommended. List blocksTaskIds only for work that truly cannot go on without the answer, and keep working on everything else; where it is easy to undo, assume the recommended answer meanwhile. Set requiresHuman for hard stops only (deploys or anything outside the repo that can't be undone, money, credentials or access, changing the project's goal): nobody may give a working answer to those.",
     schema: {
+      requiresHuman: z.boolean().optional(),
       title: z.string(),
       prompt: z.string(),
       options: z
@@ -232,8 +284,9 @@ export const channelToolDefinitions = [
   {
     name: "channel_question_update",
     description:
-      "Update an open question using its current version: edit, withdraw, or (as active orchestrator after 10 minutes unanswered) submit orchestrator_answer as a working answer that the human may countermand at any time.",
+      "Update an open question using its current version: edit, withdraw, or (as active orchestrator after 10 minutes unanswered) submit orchestrator_answer as a working answer that the human may countermand at any time. Questions marked requiresHuman never take a working answer.",
     schema: {
+      requiresHuman: z.boolean().optional(),
       questionId: z.string().describe("Question ID, such as Q-1"),
       version: z.number().int().positive(),
       action: z.enum(["edit", "withdraw", "orchestrator_answer"]),
@@ -285,12 +338,14 @@ export const channelToolDefinitions = [
   {
     name: "channel_file_register",
     description:
-      "Register a new human-facing file (notes, tech-design, project-plan, report, handoff, review, other) in the Files tab.",
+      "Register a new human-facing file (requirements, research, notes, tech-design, project-plan, report, handoff, review, other) in the Files tab.",
     schema: {
       path: z.string(),
       title: z.string().optional(),
       category: z
         .enum([
+          "requirements",
+          "research",
           "notes",
           "tech-design",
           "project-plan",
@@ -304,6 +359,18 @@ export const channelToolDefinitions = [
       taskId: z.string().optional(),
     },
     action: "/files",
+    method: "POST",
+  },
+  {
+    name: "channel_file_update",
+    description:
+      "Team lead or human only: choose the key documents, the canonical references the snapshot lists as keyFiles. set_key makes a file key, unset_key removes it, and supersede marks it replaced by another file (by: its ID), which becomes key. Keep working notes out of the key documents.",
+    schema: {
+      fileId: z.string().describe("The file's ID from channel_files"),
+      action: z.enum(["set_key", "unset_key", "supersede"]),
+      by: z.string().optional().describe("With supersede: the replacement's file ID"),
+    },
+    action: (a) => `/files/${a.fileId}`,
     method: "POST",
   },
 ];

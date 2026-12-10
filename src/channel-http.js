@@ -88,7 +88,7 @@ export async function channelHttp({
   }
   // Ended external members retain read access and can report their final
   // notice. Removed members and stopped managed credentials remain revoked.
-  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions"].includes(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || summaryReadable(action) || filesReadable(action))) ||
+  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || summaryReadable(action) || filesReadable(action))) ||
     (req.method === "POST" && action === "notifications/report");
   const agent = isHuman ? null : channels.auth(id, token, { allowEnded });
   const sessionAccess = agent && !agent.managed ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
@@ -114,6 +114,8 @@ export async function channelHttp({
     if (extra !== undefined) { json(res, 200, extra); return true; }
     if (/^decisions\/[a-f0-9-]{36}$/.test(action)) { json(res, 200, channels.decisions.view(id, action.split("/")[1])); return true; }
     if (action === "tasks") { json(res, 200, { tasks: channels.tasks.list(id) }); return true; }
+    if (action === "milestones") { json(res, 200, { milestones: channels.milestones.list(id) }); return true; }
+    if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) { json(res, 200, channels.milestones.view(id, action.split("/")[1])); return true; }
     if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) { json(res, 200, channels.tasks.get(id, action.split("/")[1])); return true; }
     if (action === "invite") {
       human();
@@ -254,6 +256,8 @@ export async function channelHttp({
     else if ((result = summaryPost(channels, id, agent, action, body) ?? filesPost(channels, id, agent, action, body)) !== undefined) {}
     else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
     else if (action === "tasks") result = channels.tasks.create(id, agent, body);
+    else if (action === "milestones") result = channels.milestones.create(id, agent, body);
+    else if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) result = channels.milestones.update(id, action.split("/")[1], agent, body);
     else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
     else if (/^messages\/[1-9][0-9]*\/ack$/.test(action)) result = channels.tasks.acknowledge(id, agent, Number(action.split("/")[1]), body);
     else if (action === "notifications/start") {

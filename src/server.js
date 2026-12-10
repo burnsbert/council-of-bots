@@ -86,6 +86,8 @@ export async function startServer({
       "/channel-summary.js",
       "/channel-files.js",
       "/channel-continue.js",
+      "/channel-attention.js",
+      "/channel-milestones.js",
       "/read-receipts.js",
       "/archived-filter.js",
       "/folder-picker.js",

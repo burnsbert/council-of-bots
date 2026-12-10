@@ -330,7 +330,11 @@ export class ChannelPeriods {
     const c = this.channels,
       last = c.get("SELECT * FROM channel_seat_runs WHERE seatId=? ORDER BY rowid DESC LIMIT 1", seat.id);
     const agent = last?.agentId && c.agent(seat.channelId, last.agentId);
-    const expectedCwd = seat.hostKind === "managed" && last?.actualCwd ? last.actualCwd : seat.cwd;
+    // An invited process never starts in Council's generated directory by virtue of joining.
+    const unselectedInvite = seat.hostKind === "invited" && seat.cwdOwner === "council";
+    let expectedCwd = seat.cwd;
+    if (unselectedInvite) expectedCwd = last?.actualCwd || "";
+    else if (seat.hostKind === "managed" && last?.actualCwd) expectedCwd = last.actualCwd;
     let plan = "manual_reconnect",
       outcome = "needs_attention",
       reason = "Reconnect in the original member session.";
@@ -351,7 +355,7 @@ export class ChannelPeriods {
           ? "Process exit is unconfirmed. Reconcile it before starting a replacement."
           : "No original membership is available. Use a manual invitation.";
     }
-    if (plan !== "fresh_context" && !sameDirectory(expectedCwd, expectedCwd) && agent && agent.leftAt == null) {
+    if (plan !== "fresh_context" && expectedCwd && !sameDirectory(expectedCwd, expectedCwd) && agent && agent.leftAt == null) {
       plan = "unavailable";
       outcome = "failed";
       reason = "Locate the working directory and retry this seat.";
@@ -572,7 +576,7 @@ export class ChannelPeriods {
       if (!attempt || attempt.attemptId !== body.attemptId || attempt.seatId !== body.seatId)
         fail(409, "Reconnect attempt expired, consumed, or belongs to another membership");
       if (
-        !sameDirectory(body.actualCwd, attempt.expectedCwd) ||
+        !sameDirectory(body.actualCwd, attempt.expectedCwd || body.actualCwd) ||
         (attempt.nativeSessionId && body.nativeSessionId !== attempt.nativeSessionId)
       )
         fail(409, "The working directory or platform session differs from the expected session");
@@ -611,9 +615,16 @@ export class ChannelPeriods {
           c.now(),
         );
       }
+      let reason = "Session confirmed";
+      if (!attempt.expectedCwd) {
+        reason = attempt.nativeSessionId
+          ? "Membership and platform session confirmed. Working directory recorded."
+          : "Membership confirmed. Working directory recorded.";
+      }
       c.run(
-        "UPDATE channel_reconnects SET outcome='confirmed',confirmedMode=?,reason='Session confirmed' WHERE id=?",
+        "UPDATE channel_reconnects SET outcome='confirmed',confirmedMode=?,reason=? WHERE id=?",
         mode,
+        reason,
         attemptId,
       );
       const seat = c.seats.get(id, seatId);

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
 
-async function fixture(t, participantOptions = {}) {
+async function fixture(t, participantOptions = {}, useProjectFolder = true) {
   const root = mkdtempSync(join(tmpdir(), "council-periods-"));
   const app = await startServer({ root, port: 0, participantOptions });
   t.after(async () => {
@@ -13,7 +13,7 @@ async function fixture(t, participantOptions = {}) {
     rmSync(root, { recursive: true, force: true });
   });
   const c = app.channels,
-    id = c.create({ title: "Return", projectPath: root }).channel.id;
+    id = c.create({ title: "Return", projectPath: useProjectFolder ? root : undefined }).channel.id;
   const member = (name) => c.join(id, { invite: c.channel(id).invite, name, engine: "codex", sessionName: name });
   const alice = member("Alice"),
     bob = member("Bob");
@@ -77,6 +77,29 @@ test("stop cuts off grants, concurrent Continue reuses one operation, and origin
   assert.equal((await call("/messages", { text: "Legacy again" }, alice.token)).data.code, "grant_required");
   assert.equal((await call("/messages", { ...connected.data.grant, text: "Back" }, alice.token)).status, 200);
   assert.equal((await call("/messages", { text: "Unselected" }, bob.token)).status, 409);
+});
+
+test("an invited session without a selected folder establishes its directory on the first return", async (t) => {
+  const { call, root, alice, periodId } = await fixture(t, {}, false);
+  const seatId = alice.self.seatId;
+  async function nextAttempt(id) {
+    await call("/periods/stop", { periodId: id });
+    await call("/periods/stop-now", { periodId: id });
+    const continued = await call("/periods/continue", { stoppedPeriodId: id, seatIds: [seatId], requestId: id });
+    assert.equal(continued.status, 200);
+    return (await call("", undefined, alice.token)).data.self.reconnect;
+  }
+  const first = await nextAttempt(periodId);
+  assert.equal(first.expectedCwd, "");
+  const connect = (attempt, actualCwd, nativeSessionId = "Alice") =>
+    call("/periods/reconnect", { ...attempt, actualCwd, nativeSessionId }, alice.token);
+  assert.equal((await connect(first, root, "another session")).status, 409);
+  assert.equal((await connect(first, join(root, "absent"))).status, 409);
+  assert.equal((await connect(first, root)).status, 200);
+  const second = await nextAttempt(first.periodId);
+  assert.equal(second.expectedCwd, root);
+  assert.equal((await connect(second, tmpdir())).status, 409);
+  assert.equal((await connect(second, root)).status, 200);
 });
 
 test("expired reconnect needs a fresh attempt; events during downtime appear only in their intended context", async (t) => {

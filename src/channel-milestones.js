@@ -36,7 +36,7 @@ export class ChannelMilestones {
   team(channelId) {
     const leadId = this.channels.teamLeadId(channelId);
     const orchestrator = leadId != null && this.channels.channel(channelId).orchestratorId === leadId;
-    const others = new Set(this.channels.all("SELECT id FROM agents WHERE channelId=? AND leftAt IS NULL AND id<>?", channelId, leadId ?? "").map((r) => r.id));
+    const others = new Set(this.channels.all("SELECT a.id FROM agents a JOIN channel_period_bindings b ON b.agentId=a.id AND b.revokedAt IS NULL WHERE a.channelId=? AND a.leftAt IS NULL AND a.id<>?", channelId, leadId ?? "").map((r) => r.id));
     return { leadId, orchestrator, others };
   }
   // Contested once more than half of the other active agents object. An
@@ -92,7 +92,7 @@ export class ChannelMilestones {
     const c = this.channels;
     const events = [];
     let result;
-    c.db.exec("BEGIN IMMEDIATE");
+    c.db.exec("SAVEPOINT channel_milestones_change");
     try {
       const actorId = c.tasks.actor(channelId, agent);
       result = work(actorId, c.now(), events);
@@ -106,8 +106,8 @@ export class ChannelMilestones {
       const milestone = this.view(channelId, m.id);
       result.milestone = milestone;
       events.push(c.event(channelId, "milestone." + EVENT[result.action], { milestone, actorId, note: result.note || "", ...result.payload }, actorId, null, false));
-      c.db.exec("COMMIT");
-    } catch (error) { c.db.exec("ROLLBACK"); throw error; }
+      c.db.exec("RELEASE channel_milestones_change");
+    } catch (error) { c.db.exec("ROLLBACK TO channel_milestones_change; RELEASE channel_milestones_change"); throw error; }
     for (const event of events) c.emit("event", event);
     return result.milestone;
   }

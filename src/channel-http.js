@@ -1,3 +1,4 @@
+import { projectReturn } from "./channel-return.js";
 import { fail, secret } from "./store.js";
 import { createHash } from "node:crypto";
 import { accessInstructions, readChannelAccess } from "./channel-access.js";
@@ -18,6 +19,37 @@ const sharedFolder = (root, id) => {
   return folder;
 };
 import { notificationInvitationFor, invitationPlatform, invitationPlatforms, selfRoutingInvitation } from "./notification-instructions.js";
+
+// These mutations are synchronous. Auth, grant, sidecar identity, service writes and
+// events share one transaction after all asynchronous request setup has finished.
+function ordinaryPost(channels, id, agent, action, body) {
+  let result;
+  if (action === "decisions") result = channels.decisions.create(id, agent, body);
+  else if (action === "questions") result = channels.questions.create(id, agent, body);
+  else if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) result = channels.questions.update(id, action.split("/")[1], agent, body);
+  else if ((result = filesPost(channels, id, agent, action, body)) !== undefined) {}
+  else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
+  else if (action === "tasks") result = channels.tasks.create(id, agent, body);
+  else if (action === "milestones") result = channels.milestones.create(id, agent, body);
+  else if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) result = channels.milestones.update(id, action.split("/")[1], agent, body);
+  else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
+  else if (/^messages\/[1-9][0-9]*\/ack$/.test(action)) result = channels.tasks.acknowledge(id, agent, Number(action.split("/")[1]), body);
+  else if (action === "messages") result = channels.message(id, agent, body);
+  else if (action === "identity") {
+    if (!agent) fail(400, "Session identity belongs to an agent");
+    result = channels.updateIdentity(id, agent.id, body);
+  } else if (action === "roles") {
+    // An agent sets its own roles; the team lead and the human name an agent.
+    const target = body.agentId ?? agent?.id;
+    if (typeof target !== "string") fail(400, "Choose an agent with agentId");
+    result = channels.setRoles(id, agent, target, body.roles);
+  } else if (action === "status") {
+    if (!agent) fail(400, "Work status belongs to an agent");
+    result = channels.status(id, agent.id, body);
+  }
+  else fail(404, "Unknown channel operation");
+  return result;
+}
 
 export async function channelHttp({
   req,
@@ -79,6 +111,12 @@ export async function channelHttp({
   if (!match) return false;
   const [, id, action = ""] = match;
   channels.channel(id);
+  if (req.method === "GET" && action === "help/reconnect") {
+    const help = await import("./channel-read-link.js");
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Referrer-Policy": "no-referrer" });
+    res.end(help.reconnectHelp ? help.reconnectHelp({ channelId:id, origin }) : "Use your existing Council session access. Read self.reconnect in the authenticated snapshot and reply with periods/reconnect.");
+    return true;
+  }
   if (action === "join" && req.method === "POST") {
     const joined = channels.join(id, body);
     const access = await channels.access.remember(channels.agent(id, joined.self.id), joined.token, `${origin}/api/channels/${id}`);
@@ -96,12 +134,18 @@ export async function channelHttp({
   };
   if (req.method === "GET") {
     if (!action) {
-      json(res, 200, { ...channels.snapshot(id, agent), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
+      json(res, 200, { ...channels.snapshot(id, agent), ...(url.searchParams.get("catchUp") === "1" && agent && channels.periods.grant(id,agent.id) ?
+        { catchUp:channels.periods.catchUp(id,agent,channels.periods.currentId(id)) } : {}), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
       return true;
     }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
     if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }
     if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) { json(res, 200, channels.questions.get(id, action.split("/")[1])); return true; }
+    if (action === "periods/return") {
+      human();
+      json(res, 200, projectReturn(channels, id, url.searchParams.get("afterEventId"), url.searchParams.get("throughEventId")));
+      return true;
+    }
     if (action === "periods") { json(res, 200, { periods: channels.periods.list(id) }); return true; }
     if (action === "seats/preview") {
       human();
@@ -146,13 +190,15 @@ export async function channelHttp({
         fail(400, "wait must be 0–25 seconds");
       const read = () => alerts
         ? channels.notifications.read(channels.agent(id, agent.id), connection, origin)
-        : channels.history(id, agent, after);
+        : channels.history(id, agent, after,100,Number(url.searchParams.get("throughEventId") ?? Number.MAX_SAFE_INTEGER));
       // The alert helper's polls aren't reads: only the agent's own are.
       const deliver = (history) => {
         if (alerts) return history;
         if (agent) {
           channels.markSeen(id, agent.id, history.events);
-          channels.recordRead(id, agent.id, history);
+          // A bounded catch-up page may end earlier than the live inbox.
+          if (!url.searchParams.has("throughEventId") || history.cursor >= channels.get("SELECT MAX(id) AS n FROM channel_events WHERE channelId=?",id).n)
+            channels.recordRead(id, agent.id, history);
         }
         channels.receipts.decorate(history.events);
         return history;
@@ -225,13 +271,47 @@ export async function channelHttp({
       json(res, create ? 201 : 200, create ? channels.seats.create(id, body) : channels.seats.update(id, action.split("/")[1], body));
       return true;
     }
-    if (agent && body.identity !== undefined && !agent.endedAt) {
-      if (!body.identity || typeof body.identity !== "object" || Array.isArray(body.identity))
-        fail(400, "identity must be an object");
-      channels.updateIdentity(id, agent.id, body.identity);
+    if (action.startsWith("periods/")) {
+      let result;
+      if (action === "periods/wrap-up" || action === "periods/reconnect") {
+        if (!agent) fail(403, "Use the original session membership");
+        result = action.endsWith("wrap-up") ? channels.periods.wrapUp(id, agent, body) : channels.periods.reconnect(id, agent, body);
+      } else {
+        human();
+        if (action === "periods/stop") result = channels.periods.stop(id, body);
+        else if (action === "periods/stop-now") result = channels.periods.closeStop(id, body);
+        else if (action === "periods/continue") result = channels.periods.continue(id, body);
+        else if (action === "periods/retry-seat") result = channels.periods.retry(id, body);
+        else fail(404, "Unknown period operation");
+      }
+      json(res, 200, result);
+      return true;
+    }
+    if (/^(?:decisions|questions|files|tasks|milestones|messages)(?:\/|$)/.test(action) || ["identity","roles","status"].includes(action)) {
+      const result = channels.atomic(() => {
+        if (agent) {
+          channels.periods.requireGrant(id, agent.id, body, action);
+          if (body.identity !== undefined) {
+            if (!body.identity || typeof body.identity !== "object" || Array.isArray(body.identity)) fail(400, "identity must be an object");
+            if (channels.channel(id).stoppingAt != null) fail(409, "Omit identity updates during wrap-up");
+            channels.updateIdentity(id, agent.id, body.identity);
+          }
+        } else if (channels.channel(id).stoppingAt != null && (action === "tasks" || (action.startsWith("tasks/") && ["assign","accept","handoff","accept_handoff"].includes(body.action)))) {
+          fail(409, "Assignments are paused during wrap-up");
+        }
+        return ordinaryPost(channels, id, agent, action, body);
+      });
+      json(res, 200, agent ? { ...result, ...(sessionAccess ? {sessionAccess} : {}), identityRequest: identityRequest(channels.agent(id,agent.id)) } : result);
+      return true;
     }
     let result;
-    if (action === "restore-access") {
+    if (action === "brief") {
+      human(); channels.writable(id);
+      if (typeof body.purpose !== "string" || body.purpose.length > 12000) fail(400, "Brief must be text of at most 12000 characters");
+      channels.run("UPDATE channels SET purpose=? WHERE id=?", body.purpose, id);
+      channels.event(id,"channel.brief",{title:"Project brief"}, "human");
+      result = channels.snapshot(id);
+    } else if (action === "restore-access") {
       human(); channels.writable(id);
       const member = channels.agent(id, body.agentId);
       if (member.managed || member.leftAt != null) fail(409, "Choose an active external membership");
@@ -256,21 +336,11 @@ export async function channelHttp({
       if (unread.first != null) channels.run("UPDATE agents SET readThrough=MIN(readThrough,?) WHERE id=?", unread.first - 1, member.id);
       channels.event(id, "notification.reconnected", { agentId: member.id }, member.id, member.id);
     }
-    else if (action === "decisions") result = channels.decisions.create(id, agent, body);
-    else if (action === "questions") result = channels.questions.create(id, agent, body);
-    else if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) result = channels.questions.update(id, action.split("/")[1], agent, body);
     else if (action === "continue") {
       human();
       if (!continuation) fail(501, "Channel continuation is not available");
       result = await continuation.continue(id, body);
     }
-    else if ((result = filesPost(channels, id, agent, action, body)) !== undefined) {}
-    else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
-    else if (action === "tasks") result = channels.tasks.create(id, agent, body);
-    else if (action === "milestones") result = channels.milestones.create(id, agent, body);
-    else if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) result = channels.milestones.update(id, action.split("/")[1], agent, body);
-    else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
-    else if (/^messages\/[1-9][0-9]*\/ack$/.test(action)) result = channels.tasks.acknowledge(id, agent, Number(action.split("/")[1]), body);
     else if (action === "notifications/start") {
       if (!agent || notificationEngine(agent.engine) !== "antigravity") fail(403, "This listener belongs to an Antigravity membership");
       channels.writable(id);
@@ -295,18 +365,6 @@ export async function channelHttp({
       result = action.endsWith("register")
         ? channels.notifications.register(channels.agent(id, agent.id), body)
         : channels.notifications.report(channels.agent(id, agent.id), body);
-    } else if (action === "messages") result = channels.message(id, agent, body);
-    else if (action === "identity") {
-      if (!agent) fail(400, "Session identity belongs to an agent");
-      result = channels.updateIdentity(id, agent.id, body);
-    } else if (action === "roles") {
-      // An agent sets its own roles; the team lead and the human name an agent.
-      const target = body.agentId ?? agent?.id;
-      if (typeof target !== "string") fail(400, "Choose an agent with agentId");
-      result = channels.setRoles(id, agent, target, body.roles);
-    } else if (action === "status") {
-      if (!agent) fail(400, "Work status belongs to an agent");
-      result = channels.status(id, agent.id, body);
     } else if (action === "leave") {
       if (!agent) fail(400, "Use agent removal for a human action");
       result = channels.leave(id, agent.id);
@@ -338,6 +396,11 @@ export async function channelHttp({
             .filter((p) => p.channelId === id)
             .map((p) => sessions.stop(p.id)),
         );
+      if (body.archived && channels.channel(id).stoppedAt != null) {
+        const unresolved = channels.all("SELECT id FROM channel_seats WHERE channelId=? AND hostKind='managed' AND retiredAt IS NULL",id)
+          .some((seat) => channels.get("SELECT state FROM channel_seat_runs WHERE seatId=? ORDER BY rowid DESC LIMIT 1",seat.id)?.state !== "closed");
+        if (unresolved) fail(409, "Reconcile managed session exit before archiving the stopped project");
+      }
       result = channels.archive(id, body.archived);
     } else if (action === "rotate-invite") {
       human();

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { teamRows, seatState, nextStartLine, folderLine, previewLine, seatChanges, periodRange, periodTeam, periodTasks } from "../web/channel-team.js";
+import { teamRows, seatState, seatIdentity, nextStartLine, folderLine, previewLine, seatChanges, periodRange, periodTeam, periodTasks } from "../web/channel-team.js";
 
 const seat = (extra = {}) => ({ id: "s1", version: 1, name: "Ada", roles: [], instructions: "", engine: "claude", model: "opus", effort: "high", requestedCwd: "", cwd: "/home/x/.council-of-bots/working-sessions/c/s1", cwdOwner: "council", hostKind: "invited", retiredAt: null, agentId: "a1", ...extra });
 const agent = (extra = {}) => ({ id: "a1", name: "Ada", engine: "claude", model: "opus", effort: "high", seatId: "s1", leftAt: null, endedAt: null, managed: 0, ...extra });
@@ -32,6 +32,8 @@ test("next-start settings show only where they differ from the running session",
   assert.equal(nextStartLine(seat(), agent()), "");
   assert.equal(nextStartLine(seat({ model: "sonnet" }), agent()), "Next start: claude · sonnet · Thinking: high");
   assert.equal(nextStartLine(seat({ effort: "" }), agent()), "Next start: claude · opus · Thinking: default");
+  // A seat saved without a model or thinking level uses the platform's defaults.
+  assert.equal(seatIdentity(seat({ model: "", effort: "" })), "claude · default model · Thinking: default");
   // A member that isn't running has nothing to differ from; its card shows the seat's own settings.
   assert.equal(nextStartLine(seat({ model: "sonnet" }), agent({ leftAt: 3 })), "");
   assert.equal(nextStartLine(seat(), undefined), "");

@@ -819,8 +819,20 @@
 }
 .seat-cwd-preview {
   font-size: 12px;
-  margin: 6px 0 0;
+  line-height: 1.5;
+  margin: 8px 0 10px;
   overflow-wrap: anywhere;
+}
+/* Platform, model and thinking level side by side; stacked on a narrow screen. */
+.seat-engine-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.seat-engine-row select,
+.seat-engine-row input { width: 100%; }
+@media (max-width: 560px) {
+  .seat-engine-row { grid-template-columns: 1fr; gap: 0; }
 }
 .seat-cwd-preview.is-error { color: var(--danger); }
 .link-button {

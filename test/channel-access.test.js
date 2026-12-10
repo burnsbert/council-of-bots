@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startServer } from "../src/server.js";
-import { channelRequest, ChannelAccess, windowsPowerShellEnv } from "../src/channel-access.js";
+import { channelRequest, ChannelAccess, isSupportedChannelPath, windowsPowerShellEnv } from "../src/channel-access.js";
 
 test("Windows PowerShell gets the environment without PowerShell 7's module path", () => {
   // Windows PowerShell 5.1 started from PowerShell 7 inherits 7's module
@@ -53,7 +53,37 @@ test("protected channel access survives process resets, preserves identity, and 
   assert.equal(app.channels.history(id).events.find((e) => e.id === message.id).seenBy[0].id, member.self.id);
   const task = await channelRequest({ accessFile, path: "/tasks", method: "POST", body: { title: "Same identity after reset", assigneeId: member.self.id } });
   assert.equal(task.createdBy, member.self.id);
-  for (const path of ["//example.com", "/../join", "/join", "/invite", "/restore-access", "/history#x"]) await assert.rejects(channelRequest({ accessFile, path }), /supported path/);
+  assert.match(task.id, /^COB-\d+$/);
+  const fetchedTask = await channelRequest({ accessFile, path: `/tasks/${task.id}` });
+  assert.equal(fetchedTask.id, task.id);
+  const acceptedTask = await channelRequest({ accessFile, path: `/tasks/${task.id}`, method: "POST", body: { version: task.version, action: "accept" } });
+  assert.equal(acceptedTask.status, "in_progress");
+  const customTask = await channelRequest({ accessFile, path: "/tasks", method: "POST", body: { id: "STAI-42", title: "Custom ID task", assigneeId: member.self.id } });
+  assert.equal(customTask.id, "STAI-42");
+  const completedCustom = await channelRequest({ accessFile, path: "/tasks/STAI-42", method: "POST", body: { version: customTask.version, action: "accept" } });
+  assert.equal(completedCustom.status, "in_progress");
+  // Legal custom IDs with internal dots (e.g. Release..2) work identically across HTTP and channelRequest.
+  const dottedTask = await channelRequest({ accessFile, path: "/tasks", method: "POST", body: { id: "Release..2", title: "Dotted ID task", assigneeId: member.self.id } });
+  assert.equal(dottedTask.id, "Release..2");
+  assert.equal((await call("/tasks/Release..2", undefined, member.token)).data.id, "Release..2");
+  assert.equal((await channelRequest({ accessFile, path: "/tasks/Release..2" })).id, "Release..2");
+  assert.equal((await channelRequest({ accessFile, path: "/tasks/Release..2", method: "POST", body: { version: dottedTask.version, action: "accept" } })).status, "in_progress");
+  const roled = await channelRequest({ accessFile, path: "/roles", method: "POST", body: { roles: ["API Work"] } });
+  assert.ok(roled.roles.includes("API Work"));
+  for (const okPath of [
+    "", "/history?after=0", "/roles", "/tasks", "/tasks/COB-7", "/tasks/STAI-42", "/tasks/v1.2_fix", "/tasks/Release..2",
+    "/questions", "/questions/Q-1",
+    "/files", "/files/abc123def", "/files/abc123def/content",
+  ]) assert.equal(isSupportedChannelPath(okPath), true, `expected allowed: ${okPath}`);
+  for (const badPath of [
+    "//example.com", "/../join", "/join", "/invite", "/restore-access", "/delete", "/end", "/orchestrator",
+    "/history#x", "/tasks/.", "/tasks/..", "/tasks/..hidden", "/tasks/../delete", "/tasks/COB-7/extra",
+    "/questions/..", "/files/../content", "/files/./content", "/files/abc/raw",
+    "/summary", "/summary/config", "/summary/refresh",
+  ]) {
+    assert.equal(isSupportedChannelPath(badPath), false, `expected rejected: ${badPath}`);
+    await assert.rejects(channelRequest({ accessFile, path: badPath }), /supported path/);
+  }
   const oldFile = join(root, "old-access.json"); copyFileSync(accessFile, oldFile);
   assert.equal((await call("/restore-access", { agentId: member.self.id }, member.token)).status, 403);
   assert.equal((await call("/notifications/reconnect", { agentId: member.self.id }, member.token)).status, 403);

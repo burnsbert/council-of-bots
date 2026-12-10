@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { archiveMenuItem, channelIdentityDetails, endMenuItem, endedBanner, parseRoleList, pauseControl, recipientOptions, validateRoles } from "../web/channels.js";
 import { engineNames } from "../src/engines.js";
 import { describeEvent } from "../src/channel-read-link.js";
+import { Channels } from "../src/channels.js";
 
 test("human channel menus can rename archived and ended channels without changing identity", async (t) => {
   const f = await fixture(t), id = await f.create(), path = `/api/channels/${id}`;
@@ -408,12 +409,34 @@ test("channel transport preserves Unicode and literal question marks, and reject
   const f = await fixture(t), id = await f.create();
   const agent = await f.joinAgent(id, "Alice");
   assert.match(agent.textEncoding, /do not pipe scripts containing Unicode/i);
+  assert.match(agent.workGuidance, /Read the shared task list/);
+  assert.match(agent.questionGuidance, /Q&A tab/);
+  assert.match(agent.questionGuidance, /lettered options \(a, b, c…\) and always mark one as recommended/);
   const original = "Applied Bailey’s notes — café 👀. Ready?";
   const sent = await f.call(`/api/channels/${id}/messages`, { text: original }, agent.token);
   assert.equal(sent.data.payload.text, original);
+  assert.equal(sent.data.textEncoding, undefined);
+  assert.equal(sent.data.workGuidance, undefined);
+  assert.equal(sent.data.questionGuidance, undefined);
+  const status = await f.call(`/api/channels/${id}/status`, { work: "Testing", phase: "working" }, agent.token);
+  assert.equal(status.data.textEncoding, undefined);
+  assert.equal(status.data.workGuidance, undefined);
+  assert.equal(status.data.questionGuidance, undefined);
+  const snap = await f.call(`/api/channels/${id}`, undefined, agent.token);
+  assert.equal(snap.data.textEncoding, undefined);
+  assert.equal(snap.data.workGuidance, undefined);
+  assert.equal(snap.data.questionGuidance, undefined);
   const history = await f.call(`/api/channels/${id}/history`, undefined, agent.token);
   assert.equal(history.data.events.find(e => e.id === sent.data.id).payload.text, original);
-  assert.match(history.data.textEncoding, /UTF-8/);
+  assert.equal(history.data.textEncoding, undefined);
+  assert.equal(history.data.workGuidance, undefined);
+  assert.equal(history.data.questionGuidance, undefined);
+  const help = await (await fetch(`${agent.readUrl}/help`)).text();
+  assert.match(help, /channel-request/);
+  assert.match(help, /\/tasks and \/decisions/);
+  const inviteDoc = await (await fetch(`${f.app.url}/join-channel/${f.app.channels.channel(id).invite}`)).text();
+  assert.match(inviteDoc, /Read the shared task list/);
+  assert.match(inviteDoc, /UTF-8/);
   const response = await fetch(`${f.app.url}/api/channels/${id}/messages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${agent.token}`, "Content-Type": "application/json" },
@@ -712,9 +735,18 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_decision_create",
     "channel_decision_update",
     "channel_decisions",
+    "channel_file_register",
+    "channel_file_update",
+    "channel_files",
     "channel_history",
     "channel_identity",
     "channel_message",
+    "channel_milestone_create",
+    "channel_milestone_update",
+    "channel_milestones",
+    "channel_question_create",
+    "channel_question_update",
+    "channel_questions",
     "channel_roles",
     "channel_status",
     "channel_task_create",
@@ -1210,9 +1242,30 @@ test("an ended or archived channel says so in a banner", () => {
 test("every channel agent is told to share one work branch and keep at most one temporary branch", async () => {
   const { channelWorkGuidance, channelInstructions } = await import("../src/channels.js");
   assert.match(channelWorkGuidance, /one primary work branch/);
-  assert.match(channelWorkGuidance, /record it in the decision list/);
+  assert.match(channelWorkGuidance, /the orchestrator picks one, records it in the decision list and tells the human/);
+  assert.match(channelWorkGuidance, /With no orchestrator, ask the human in Q&A which branch it is, with your recommendation, and record the answer in the decision list/);
+  // Only hard stops wait for the human.
+  assert.match(channelWorkGuidance, /Don't wait on the human except for hard stops/);
+  for (const stop of [/deploying, publishing, deleting data, pushing anywhere except the work branch/, /money, credentials or access/, /changing the project's goal/]) assert.match(channelWorkGuidance, stop);
   assert.match(channelWorkGuidance, /you may have one temporary branch and\/or worktree of your own at a time/);
   assert.match(channelWorkGuidance, /Work each task to completion there, merge it into the work branch so the rest of the team can see it, then delete the temporary branch and worktree/);
   const join = channelInstructions({ id: "c1", title: "T", invite: "i", purpose: "" }, "http://127.0.0.1:1", "claude", "");
   assert.ok(join.includes(channelWorkGuidance), "agents joining get it");
+});
+
+test("a channel deletes cleanly with or without the old project summary table", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "council-no-summary-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const c = new Channels(dir);
+  const fresh = c.create({ title: "Fresh" }).channel.id;
+  assert.equal(c.get("SELECT 1 AS n FROM sqlite_master WHERE name='channel_summaries'"), undefined, "new databases have no summary table");
+  c.remove(fresh);
+  // A database from before summaries were removed still has the table, and its rows block the delete.
+  const old = c.create({ title: "Old" }).channel.id;
+  c.db.exec("CREATE TABLE channel_summaries(channelId TEXT PRIMARY KEY REFERENCES channels(id), data TEXT NOT NULL)");
+  c.run("INSERT INTO channel_summaries(channelId,data) VALUES(?,?)", old, "{}");
+  c.remove(old);
+  assert.equal(c.get("SELECT COUNT(*) AS n FROM channel_summaries").n, 0);
+  assert.throws(() => c.channel(old), (e) => e.status === 404);
+  c.close();
 });

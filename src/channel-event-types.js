@@ -1,0 +1,28 @@
+// Which channel events can wake an agent or a launched orchestrator. The list
+// lives here once, so a new kind of coordination event (milestones, say) is
+// added in one place instead of in every filter that decides who to wake.
+
+// Every event whose type starts with one of these is coordination work.
+export const COORDINATION_PREFIXES = ["task.", "decision.", "question.", "milestone."];
+// Channel notices that concern every member.
+const NOTICES = ["agent.renamed", "human.address-changed"];
+// What an agent's alert helper looks at; relevance rules then narrow it down.
+const ALERT_TYPES = ["message", ...NOTICES, "channel.orchestrator"];
+
+export const isCoordinationType = (type) => COORDINATION_PREFIXES.some((prefix) => type.startsWith(prefix));
+
+export const isCandidateAlertType = (type) => ALERT_TYPES.includes(type) || isCoordinationType(type);
+
+// The same test as isCandidateAlertType, as SQL over channel_events.type.
+export const candidateAlertSql = `(type IN (${ALERT_TYPES.map((t) => `'${t}'`).join(",")}) OR ${COORDINATION_PREFIXES.map((p) => `type LIKE '${p}%'`).join(" OR ")})`;
+
+// Whether an event should start a launched orchestrator's next turn. It wakes
+// on coordination work and notices, on messages sent to it, and on the human's
+// broadcasts. An event addressed to someone else, such as the human's private
+// record that they endorsed a decision, never wakes it.
+export function wakesOrchestrator(event, orchestratorId) {
+  if (event.authorId === orchestratorId) return false;
+  if (event.recipientId && event.recipientId !== orchestratorId) return false;
+  if (event.type === "message") return event.recipientId === orchestratorId || (!event.recipientId && event.authorId === "human");
+  return NOTICES.includes(event.type) || isCoordinationType(event.type);
+}

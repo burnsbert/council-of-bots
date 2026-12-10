@@ -3850,6 +3850,8 @@ const folderPicker = createFolderPicker({ api });
 folderPicker.attach($("project-path"), $("project-path-browse"));
 const channelUI = createChannelUI({
   api,
+  // Raw file bytes, which api() would parse as JSON.
+  fetchRaw: (path) => fetch("/api" + path, { headers: { Authorization: `Bearer ${token}` } }),
   folderPicker,
   node,
   toast,

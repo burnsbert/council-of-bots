@@ -5,9 +5,10 @@ import { readLinkHelp, readUnread } from "./channel-read-link.js";
 import { startNotificationHelper } from "./notification-client.js";
 import { notificationEngine } from "./channel-notifications.js";
 import { humanAddress, taskPrefix } from "./settings.js";
-import { channelInstructions, channelTextEncoding, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
+import { channelInstructions, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { channelFolder } from "./session-access.js";
+import { filesGet, filesPost, filesReadable } from "./channel-files.js";
 import { mkdirSync } from "node:fs";
 
 // The channel's folder, made here too for channels from before it existed.
@@ -27,6 +28,7 @@ export async function channelHttp({
   token,
   channels,
   sessions,
+  continuation,
   origin,
   json,
   waiters,
@@ -85,7 +87,7 @@ export async function channelHttp({
   }
   // Ended external members retain read access and can report their final
   // notice. Removed members and stopped managed credentials remain revoked.
-  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions"].includes(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action))) ||
+  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || filesReadable(action))) ||
     (req.method === "POST" && action === "notifications/report");
   const agent = isHuman ? null : channels.auth(id, token, { allowEnded });
   const sessionAccess = agent && !agent.managed ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
@@ -98,8 +100,21 @@ export async function channelHttp({
       return true;
     }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
+    if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }
+    if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) { json(res, 200, channels.questions.get(id, action.split("/")[1])); return true; }
+    if (action === "continue-preview") {
+      human();
+      if (!continuation) fail(501, "Channel continuation is not available");
+      json(res, 200, continuation.preview(id));
+      return true;
+    }
+    const extra = filesGet(channels, id, action, res);
+    if (extra === true) return true;
+    if (extra !== undefined) { json(res, 200, extra); return true; }
     if (/^decisions\/[a-f0-9-]{36}$/.test(action)) { json(res, 200, channels.decisions.view(id, action.split("/")[1])); return true; }
     if (action === "tasks") { json(res, 200, { tasks: channels.tasks.list(id) }); return true; }
+    if (action === "milestones") { json(res, 200, { milestones: channels.milestones.list(id) }); return true; }
+    if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) { json(res, 200, channels.milestones.view(id, action.split("/")[1])); return true; }
     if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) { json(res, 200, channels.tasks.get(id, action.split("/")[1])); return true; }
     if (action === "invite") {
       human();
@@ -172,6 +187,12 @@ export async function channelHttp({
             e.authorId !== agent.id
           )
             return;
+          if (alerts) {
+            try {
+              if (!channels.notifications.wakesLongPoll(channels.agent(id, agent.id), e))
+                return;
+            } catch {}
+          }
           finish();
         };
         const closed = () => {
@@ -224,8 +245,18 @@ export async function channelHttp({
       channels.event(id, "notification.reconnected", { agentId: member.id }, member.id, member.id);
     }
     else if (action === "decisions") result = channels.decisions.create(id, agent, body);
+    else if (action === "questions") result = channels.questions.create(id, agent, body);
+    else if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) result = channels.questions.update(id, action.split("/")[1], agent, body);
+    else if (action === "continue") {
+      human();
+      if (!continuation) fail(501, "Channel continuation is not available");
+      result = await continuation.continue(id, body);
+    }
+    else if ((result = filesPost(channels, id, agent, action, body)) !== undefined) {}
     else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
     else if (action === "tasks") result = channels.tasks.create(id, agent, body);
+    else if (action === "milestones") result = channels.milestones.create(id, agent, body);
+    else if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) result = channels.milestones.update(id, action.split("/")[1], agent, body);
     else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
     else if (/^messages\/[1-9][0-9]*\/ack$/.test(action)) result = channels.tasks.acknowledge(id, agent, Number(action.split("/")[1]), body);
     else if (action === "notifications/start") {
@@ -328,7 +359,7 @@ export async function channelHttp({
           member[2] === "remove" ? channels.leave(id, member[1]) : { ok: true };
       }
     }
-    json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)), textEncoding: channelTextEncoding, workGuidance: channelWorkGuidance, questionGuidance: channelQuestionGuidance } : result);
+    json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)) } : result);
     return true;
   }
   fail(404, "Unknown channel operation");

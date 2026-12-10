@@ -6,18 +6,31 @@ export const taskStatusLabels = {
 export const taskHeading = (task) => `${task.id} · ${task.title}`;
 const deliveryLabels = { implemented: "Implemented", committed: "Committed", live: "Running live", not_applicable: "Not applicable" };
 
+export const KIND_LABELS = { research: "Research", requirements: "Requirements", design: "Design", build: "Build", review: "Review", verify: "Verify" };
+const DOCUMENT_KINDS = new Set(["research", "requirements", "design"]), CHECK_KINDS = new Set(["review", "verify"]);
+// The kind filter: "all", "none" for tasks with no kind, or one kind.
+export const kindMatches = (task, filter) => filter === "all" || (filter === "none" ? !task.kind : task.kind === filter);
+// A review or verify task whose owner also built some of what it checks. Shown, not enforced.
+export function checkedByBuilder(task, tasks) {
+  if (!CHECK_KINDS.has(task.kind) || !task.assigneeId || !task.covers?.length) return false;
+  const covered = new Set(task.covers.map((id) => id.toLowerCase()));
+  return tasks.some((t) => covered.has(t.id.toLowerCase()) && t.assigneeId === task.assigneeId);
+}
+// Comma- or space-separated task IDs, as typed.
+export const parseTaskIds = (text) => [...new Set(text.split(/[\s,]+/).map((id) => id.trim()).filter(Boolean))];
+
 // Finished tasks, completed or cancelled, are shown on their own tab.
 export const taskFinished = (task) => task.status === "completed" || task.status === "cancelled";
 
-export function createTaskUI({ api, node, getState, getView, refresh, showView, historicalLabel, readOnly }) {
+export function createTaskUI({ api, node, getState, getView, refresh, showView, historicalLabel, readOnly, groupTasks = (tasks) => [{ milestone: null, tasks }] }) {
   const $ = (id) => document.getElementById(id);
   const host = $("channel-task-board");
   let renderKey = "", selected = null, channelId = null, sourceMessageId = null;
-  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Shared tasks</h2><p>Assignment requests responsibility. Acceptance makes it explicit.</p></div><button type="button" id="channel-task-new" class="primary">New task</button></div><div id="channel-task-list" aria-live="polite"></div>`;
+  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Shared tasks</h2><p>Assignment requests responsibility. Acceptance makes it explicit.</p></div><div class="channel-task-toolbar-actions"><label class="channel-task-filter">Kind <select id="channel-task-kind-filter"><option value="all">All kinds</option>${Object.entries(KIND_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}<option value="none">No kind</option></select></label><button type="button" id="channel-task-new" class="primary">New task</button></div></div><div id="channel-task-list" aria-live="polite"></div>`;
   const dialog = document.createElement("dialog");
   dialog.id = "channel-task-dialog"; dialog.className = "channel-dialog channel-task-dialog";
   dialog.setAttribute("aria-labelledby", "channel-task-heading");
-  dialog.innerHTML = `<form id="channel-task-form"><h2 id="channel-task-heading">New task</h2><p id="channel-task-context" class="channel-help"></p><div id="channel-task-action-group"><label for="channel-task-action">Action</label><select id="channel-task-action"></select></div><div id="channel-task-edit-fields"><label for="channel-task-title">Title</label><input id="channel-task-title" maxlength="200"><label for="channel-task-id">Task ID</label><input id="channel-task-id" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="channel-task-id-help"><p id="channel-task-id-help" class="channel-help"></p><label for="channel-task-description">Scope and acceptance checks</label><textarea id="channel-task-description" rows="4" maxlength="8000"></textarea></div><div id="channel-task-assignee-group"><label for="channel-task-assignee" id="channel-task-assignee-label">Assign to</label><select id="channel-task-assignee"></select></div><div id="channel-task-note-group"><label for="channel-task-note" id="channel-task-note-label">Context / reason</label><textarea id="channel-task-note" rows="3" maxlength="8000"></textarea></div><div id="channel-task-evidence-group"><label for="channel-task-evidence">Completion evidence</label><textarea id="channel-task-evidence" rows="4" maxlength="8000" placeholder="Checks run, results, artifact paths or commits; include any deployment still pending."></textarea><label for="channel-task-delivery">Completion stage</label><select id="channel-task-delivery"><option value="">Choose a stage</option><option value="implemented">Implemented</option><option value="committed">Committed</option><option value="live">Running live</option><option value="not_applicable">Not applicable</option></select></div><p id="channel-task-form-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" id="channel-task-dismiss">Cancel</button><button type="submit" id="channel-task-save" class="primary">Save</button></div></form>`;
+  dialog.innerHTML = `<form id="channel-task-form"><h2 id="channel-task-heading">New task</h2><p id="channel-task-context" class="channel-help"></p><div id="channel-task-action-group"><label for="channel-task-action">Action</label><select id="channel-task-action"></select></div><div id="channel-task-edit-fields"><label for="channel-task-title">Title</label><input id="channel-task-title" maxlength="200"><label for="channel-task-id">Task ID</label><input id="channel-task-id" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="channel-task-id-help"><p id="channel-task-id-help" class="channel-help"></p><label for="channel-task-description">Scope and acceptance checks</label><textarea id="channel-task-description" rows="4" maxlength="8000"></textarea><label for="channel-task-kind">Kind</label><select id="channel-task-kind" aria-describedby="channel-task-kind-help"><option value="">No kind</option>${Object.entries(KIND_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select><p id="channel-task-kind-help" class="channel-help"></p><div id="channel-task-covers-group"><label for="channel-task-covers">Tasks it checks</label><input id="channel-task-covers" autocomplete="off" spellcheck="false" placeholder="COB-3, COB-4"></div><div id="channel-task-milestone-group"><label for="channel-task-milestone">Milestone</label><select id="channel-task-milestone"></select></div></div><div id="channel-task-assignee-group"><label for="channel-task-assignee" id="channel-task-assignee-label">Assign to</label><select id="channel-task-assignee"></select></div><div id="channel-task-note-group"><label for="channel-task-note" id="channel-task-note-label">Context / reason</label><textarea id="channel-task-note" rows="3" maxlength="8000"></textarea></div><div id="channel-task-evidence-group"><div id="channel-task-file-group"><label for="channel-task-file">Document path</label><input id="channel-task-file" autocomplete="off" spellcheck="false" aria-describedby="channel-task-file-help"><p id="channel-task-file-help" class="channel-help">In the channel folder or the project folder. It's added to the Files tab.</p></div><div id="channel-task-outcome-group"><label for="channel-task-outcome">Outcome</label><select id="channel-task-outcome"><option value="">Choose pass or fail</option><option value="pass">Pass</option><option value="fail">Fail</option></select></div><label for="channel-task-evidence">Completion evidence</label><textarea id="channel-task-evidence" rows="4" maxlength="8000" placeholder="Checks run, results, artifact paths or commits; include any deployment still pending."></textarea><div id="channel-task-delivery-group"><label for="channel-task-delivery">Completion stage</label><select id="channel-task-delivery"><option value="">Choose a stage</option><option value="implemented">Implemented</option><option value="committed">Committed</option><option value="live">Running live</option><option value="not_applicable">Not applicable</option></select></div></div><p id="channel-task-form-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" id="channel-task-dismiss">Cancel</button><button type="submit" id="channel-task-save" class="primary">Save</button></div></form>`;
   document.body.append(dialog);
   const name = (id) => id === "human" ? "Human" : getState()?.agents.find((a) => a.id === id)?.name || "Unassigned";
   const err = (text = "") => { $("channel-task-form-error").textContent = text; $("channel-task-form-error").hidden = !text; };
@@ -39,9 +52,21 @@ export function createTaskUI({ api, node, getState, getView, refresh, showView, 
     $("channel-task-note-group").hidden = action === "create" || action === "edit";
     $("channel-task-note").required = needsNote;
     $("channel-task-note-label").textContent = action === "handoff" ? "Work done, remaining steps, owned files and dependencies" : "Context / reason";
-    $("channel-task-evidence-group").hidden = action !== "complete";
-    $("channel-task-evidence").required = action === "complete";
-    $("channel-task-delivery").required = action === "complete";
+    const kind = editing ? $("channel-task-kind").value : selected?.kind || "";
+    $("channel-task-kind-help").textContent = DOCUMENT_KINDS.has(kind) ? "Finishes with a document, added to the Files tab."
+      : CHECK_KINDS.has(kind) ? "Checks other tasks and finishes with a pass or a fail. Best done by someone who didn't build them."
+      : kind === "build" ? "Produces part of the product." : "Leave it as No kind when none fits.";
+    $("channel-task-covers-group").hidden = !CHECK_KINDS.has(kind);
+    const completing = action === "complete", documentKind = completing && DOCUMENT_KINDS.has(kind), checkKind = completing && CHECK_KINDS.has(kind);
+    $("channel-task-evidence-group").hidden = !completing;
+    $("channel-task-file-group").hidden = !documentKind;
+    $("channel-task-file").required = documentKind;
+    $("channel-task-outcome-group").hidden = !checkKind;
+    $("channel-task-outcome").required = checkKind;
+    // Documents and checks default to Not applicable, so the stage is asked only for other work.
+    $("channel-task-delivery-group").hidden = documentKind || checkKind;
+    $("channel-task-evidence").required = completing && !documentKind;
+    $("channel-task-delivery").required = completing && !documentKind && !checkKind;
     $("channel-task-save").textContent = action === "create" ? "Create task" : $("channel-task-action").selectedOptions[0]?.textContent || "Save";
   }
   function open(task = null, message = null) {
@@ -53,6 +78,13 @@ export function createTaskUI({ api, node, getState, getView, refresh, showView, 
     $("channel-task-context").textContent = task ? `${taskStatusLabels[task.status]} · ${name(task.assigneeId)}. Changes are recorded in channel activity.` : "Visible to everyone in this work channel. Do not include private messages or secrets.";
     $("channel-task-title").value = task?.title || message?.payload.text.slice(0, 200) || "";
     $("channel-task-description").value = task?.description || "";
+    $("channel-task-kind").value = task?.kind || "";
+    // Tasks are scheduled only in planned or active milestones; a task's own stays listed.
+    const schedulable = (state.milestones || []).filter((m) => m.status === "planned" || m.status === "active" || m.id === task?.milestoneId);
+    $("channel-task-milestone").replaceChildren(new Option("Unscheduled", ""), ...schedulable.map((m) => new Option(`${m.id} · ${m.title}`, m.id)));
+    $("channel-task-milestone").value = task?.milestoneId || "";
+    $("channel-task-milestone-group").hidden = !schedulable.length;
+    $("channel-task-covers").value = (task?.covers || []).join(", ");
     $("channel-task-assignee").replaceChildren(new Option("Unassigned", ""), new Option("Human", "human"), ...state.agents.filter((a) => !a.leftAt).map((a) => new Option(a.name, a.id)));
     $("channel-task-assignee").value = task?.assigneeId || "";
     const actions = [];
@@ -75,19 +107,32 @@ export function createTaskUI({ api, node, getState, getView, refresh, showView, 
     fields(); dialog.showModal();
   }
   $("channel-task-action").onchange = fields;
+  $("channel-task-kind").onchange = fields;
   $("channel-task-new").onclick = () => open();
+  $("channel-task-kind-filter").onchange = () => render();
   $("channel-task-form").onsubmit = async (e) => {
     e.preventDefault();
     const id = channelId, action = selected ? $("channel-task-action").value : "create";
     const body = selected ? { action, version: selected.version } : {};
-    if (["create", "edit"].includes(action)) Object.assign(body, { title: $("channel-task-title").value, description: $("channel-task-description").value });
+    if (["create", "edit"].includes(action)) {
+      Object.assign(body, { title: $("channel-task-title").value, description: $("channel-task-description").value, kind: $("channel-task-kind").value || null });
+      // Sent only when changed, so editing a task in a finished milestone keeps it there.
+      const milestoneId = $("channel-task-milestone").value || null;
+      if (!$("channel-task-milestone-group").hidden && milestoneId !== (selected?.milestoneId || null)) body.milestoneId = milestoneId;
+      if (CHECK_KINDS.has(body.kind)) body.covers = parseTaskIds($("channel-task-covers").value);
+    }
     // Blank on a new task asks for the next number.
     if (action === "edit" || (action === "create" && $("channel-task-id").value.trim())) body.id = $("channel-task-id").value;
     if (["create", "assign"].includes(action)) body.assigneeId = $("channel-task-assignee").value || null;
     if (action === "handoff") body.to = $("channel-task-assignee").value;
     if (action !== "create") body.note = $("channel-task-note").value;
     if (sourceMessageId && action === "create") body.sourceMessageId = sourceMessageId;
-    if (action === "complete") Object.assign(body, { evidence: $("channel-task-evidence").value, delivery: $("channel-task-delivery").value });
+    if (action === "complete") {
+      Object.assign(body, { evidence: $("channel-task-evidence").value });
+      if (DOCUMENT_KINDS.has(selected.kind)) body.file = $("channel-task-file").value;
+      else if (CHECK_KINDS.has(selected.kind)) body.outcome = $("channel-task-outcome").value;
+      else body.delivery = $("channel-task-delivery").value;
+    }
     $("channel-task-save").disabled = true;
     try {
       await api(`/channels/${id}/tasks${selected ? "/" + selected.id : ""}`, body);
@@ -103,32 +148,47 @@ export function createTaskUI({ api, node, getState, getView, refresh, showView, 
     const view = getView() === "completed" ? "completed" : "active";
     $("channel-task-new").disabled = readOnly(state.channel);
     if (channelId && channelId !== state.channel.id && dialog.open) dialog.close();
-    const key = JSON.stringify([tasks, state.agents.map((a) => [a.id, a.name, a.leftAt]), readOnly(state.channel), view]);
+    const kindFilter = $("channel-task-kind-filter").value;
+    const milestones = state.milestones || [];
+    const key = JSON.stringify([tasks, state.agents.map((a) => [a.id, a.name, a.leftAt]), readOnly(state.channel), view, kindFilter, milestones.map((m) => [m.id, m.title, m.status, m.position])]);
     if (key === renderKey) return; renderKey = key;
     const list = $("channel-task-list"); list.replaceChildren();
-    const visible = view === "completed" ? finished : active;
-    if (!visible.length) list.append(node("p", view === "active" ? "No active tasks. Add a deliverable and assign it when ready." : "No completed or cancelled tasks yet.", "channel-help"));
-    for (const task of visible) {
-      const card = node("article", undefined, "channel-task-card"); card.dataset.taskId = task.id;
-      const heading = node("div", undefined, "channel-task-title-row");
-      const title = node("h3");
-      title.append(node("span", task.id, "channel-task-id"));
-      title.append(task.title);
-      heading.append(title, node("span", taskStatusLabels[task.status], `channel-task-state is-${task.status}`));
-      card.append(heading, node("p", `Owner: ${name(task.assigneeId)}${state.agents.find((a) => a.id === task.assigneeId)?.leftAt ? " (left channel; needs reassignment)" : ""}`, "channel-task-owner"));
-      if (task.acceptedAt != null) card.append(node("small", `Accepted by ${name(task.acceptedBy)} · ${new Date(task.acceptedAt).toLocaleString()}`));
-      if (task.description) card.append(node("p", task.description, "channel-task-text"));
-      if (task.sourceMessageId) {
-        const source = node("button", "View source message"); source.type = "button";
-        source.onclick = () => { showView("activity"); const message = document.querySelector(`[data-event-id="${task.sourceMessageId}"]`); message?.scrollIntoView({ block: "center" }); };
-        card.append(source);
-      }
-      if (task.blocker) card.append(node("p", `Blocker: ${task.blocker}`, "channel-task-blocker channel-task-text"));
-      if (task.handoff) card.append(node("p", `Handoff to ${name(task.handoff.to)} pending. ${name(task.assigneeId)} remains responsible.\n${task.handoff.note}`, "channel-task-handoff channel-task-text"));
-      if (task.evidence) card.append(node("p", `${deliveryLabels[task.delivery]} · Evidence: ${task.evidence}`, "channel-task-evidence channel-task-text"));
-      if (!readOnly(state.channel)) { const button = node("button", "Manage task"); button.type = "button"; button.onclick = () => open(task); card.append(button); }
-      list.append(card);
+    const all = view === "completed" ? finished : active, visible = all.filter((t) => kindMatches(t, kindFilter));
+    if (!visible.length) list.append(node("p", all.length ? "No tasks of this kind here." : view === "active" ? "No active tasks. Add a deliverable and assign it when ready." : "No completed or cancelled tasks yet.", "channel-help"));
+    // Active work is grouped by milestone; finished work is one list.
+    const groups = view === "active" ? groupTasks(visible, milestones) : [{ milestone: null, tasks: visible }];
+    const grouped = groups.length > 1 || groups[0]?.milestone;
+    for (const group of groups) {
+      if (grouped) list.append(node("h3", group.milestone ? `${group.milestone.id} · ${group.milestone.title}${group.milestone.status === "active" ? " (active)" : ""}` : "Unscheduled", "channel-milestone-section"));
+      for (const task of group.tasks) list.append(taskCard(task, state, tasks, milestones));
     }
+  }
+  function taskCard(task, state, tasks, milestones) {
+    const card = node("article", undefined, "channel-task-card"); card.dataset.taskId = task.id;
+    const heading = node("div", undefined, "channel-task-title-row");
+    const title = node("h3");
+    title.append(node("span", task.id, "channel-task-id"));
+    if (task.kind) title.append(node("span", KIND_LABELS[task.kind] || task.kind, `channel-task-kind is-${task.kind}`));
+    const milestone = task.milestoneId && milestones.find((m) => m.id.toLowerCase() === task.milestoneId.toLowerCase());
+    if (milestone) { const chip = node("span", milestone.id, "channel-task-milestone"); chip.title = milestone.title; title.append(chip); }
+    title.append(task.title);
+    heading.append(title, node("span", taskStatusLabels[task.status], `channel-task-state is-${task.status}`));
+    card.append(heading, node("p", `Owner: ${name(task.assigneeId)}${state.agents.find((a) => a.id === task.assigneeId)?.leftAt ? " (left channel; needs reassignment)" : ""}`, "channel-task-owner"));
+    if (task.acceptedAt != null) card.append(node("small", `Accepted by ${name(task.acceptedBy)} · ${new Date(task.acceptedAt).toLocaleString()}`));
+    if (task.description) card.append(node("p", task.description, "channel-task-text"));
+    if (task.covers?.length) card.append(node("p", `Checks ${task.covers.join(", ")}`, "channel-task-owner"));
+    if (checkedByBuilder(task, tasks)) card.append(node("p", "Checked by its builder: the owner also built work it checks.", "channel-task-blocker"));
+    if (task.outcome) card.append(node("p", task.outcome === "pass" ? "Outcome: Pass" : "Outcome: Fail", `channel-task-outcome is-${task.outcome}`));
+    if (task.sourceMessageId) {
+      const source = node("button", "View source message"); source.type = "button";
+      source.onclick = () => { showView("activity"); const message = document.querySelector(`[data-event-id="${task.sourceMessageId}"]`); message?.scrollIntoView({ block: "center" }); };
+      card.append(source);
+    }
+    if (task.blocker) card.append(node("p", `Blocker: ${task.blocker}`, "channel-task-blocker channel-task-text"));
+    if (task.handoff) card.append(node("p", `Handoff to ${name(task.handoff.to)} pending. ${name(task.assigneeId)} remains responsible.\n${task.handoff.note}`, "channel-task-handoff channel-task-text"));
+    if (task.evidence) card.append(node("p", `${deliveryLabels[task.delivery]} · Evidence: ${task.evidence}`, "channel-task-evidence channel-task-text"));
+    if (!readOnly(state.channel)) { const button = node("button", "Manage task"); button.type = "button"; button.onclick = () => open(task); card.append(button); }
+    return card;
   }
   function messageFooter(event, footer) {
     const badge = node("span", "", "channel-acknowledgments"); badge.dataset.ackFor = event.id; footer.append(badge);

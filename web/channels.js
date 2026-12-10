@@ -8,7 +8,7 @@ import { createReadReceipts } from "./read-receipts.js";
 import { archivedFilter, splitArchived } from "./archived-filter.js";
 import { channelTitle, hasOrchestrator, needsYou } from "./channel-attention.js";
 import { createTeamUI, teamRows, seatState, seatIdentity, nextStartLine, folderLine } from "./channel-team.js";
-import { createPeriodUI, periodPhase } from "./channel-period.js";
+import { createPeriodUI, periodPhase, periodActivity } from "./channel-period.js";
 
 export function channelIdentityDetails(agent = {}) {
   return [
@@ -874,6 +874,14 @@ export function createChannelUI({
       if (e.type.startsWith("seat.") && e.authorId === "human") {
         const line = { created: "added {} to the team", updated: "updated {}'s setup", retired: "took {} off the team" }[e.type.slice(5)];
         if (line) appendSystemLabel(() => `${historicalLabel(e.authorId, null, e.createdAt)} ${line.replace("{}", p.seat.name)}.`);
+      }
+      if (e.type.startsWith("period.")) {
+        const describe = () => periodActivity(e, {
+          actor: () => historicalLabel(e.authorId, null, e.createdAt),
+          seatName: (id) => state?.seats?.find((s) => s.id === id)?.name || "A former member",
+          time: (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+        });
+        if (describe()) appendSystemLabel(describe);
       }
     }
   }

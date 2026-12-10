@@ -893,7 +893,9 @@
 .period-continue-dialog textarea { width: 100%; }
 .period-seats { border: 0; padding: 0; margin: 12px 0 0; }
 .period-seats legend { font-weight: 600; padding: 0; }
-.period-seat-option { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); font-weight: normal; }
-.period-seat-option input { margin-top: 3px; }
+.channel-dialog label.period-seat-option { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.channel-dialog label.period-seat-option input { width: auto; flex: none; margin: 3px 0 0; }
+.channel-dialog label.period-seat-option span { margin-left: 0; font-size: 13px; }
+.channel-dialog label.period-seat-option > span { color: var(--text); }
 .period-seat-option span { display: grid; gap: 2px; }
 .period-seat-option small { color: var(--text-secondary); overflow-wrap: anywhere; }

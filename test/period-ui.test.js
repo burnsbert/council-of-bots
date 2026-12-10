@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   periodPhase, timeLeft, stopRows, planLabel, outcomeLabel, continueLabel,
-  reconnectLine, changeGroups, gapsLine, checkpointText, hostLabel, quietLabel, taskCheckpointLine,
+  reconnectLine, changeGroups, gapsLine, checkpointText, hostLabel, quietLabel, taskCheckpointLine, periodActivity,
 } from "../web/channel-period.js";
 import { archiveMenuItem, endedBanner, pauseControl } from "../web/channels.js";
 
@@ -92,4 +92,20 @@ test("a stopped project can be archived, shows no Pause, and Finish project repl
   assert.equal(pauseControl({ stoppedAt: 1 }).hidden, true);
   assert.equal(pauseControl({}).hidden, false);
   assert.match(endedBanner({ endedAt: 0 }, () => "today").text, /^Project finished today/);
+});
+
+test("the Activity feed says when the project stopped and continued, and how each member came back", () => {
+  const ctx = { actor: () => "You", seatName: (id) => ({ s1: "Alice", s2: "Bob" })[id] || "A former member", time: () => "6:35 PM" };
+  const line = (type, payload) => periodActivity({ type, payload }, ctx);
+  assert.equal(line("period.stopping", { deadlineAt: 1 }), "You stopped the project for now. Wrap-up notes are due by 6:35 PM.");
+  assert.equal(line("period.stopped", {}), "The project is stopped for now.");
+  assert.equal(line("period.continued", { focus: "Return view", seatIds: ["s1", "s2"] }), "You continued the project with Alice and Bob. Focus: Return view");
+  assert.equal(line("period.continued", { seatIds: [] }), "You continued the project without the saved team.");
+  assert.equal(line("period.seat-outcome", { seatId: "s1", outcome: "confirmed", confirmedMode: "reused" }), "Alice is back in the same session.");
+  assert.equal(line("period.seat-outcome", { seatId: "s1", outcome: "confirmed", confirmedMode: "fresh_context" }), "Alice is back in a new session with project context.");
+  assert.equal(line("period.seat-outcome", { seatId: "s2", outcome: "needs_attention", reason: "No answer" }), "Bob needs you to reconnect it: No answer");
+  assert.equal(line("period.seat-outcome", { seatId: "s2", outcome: "failed", reason: "Folder gone" }), "Bob couldn't start: Folder gone");
+  assert.equal(line("period.seat-outcome", { seatId: "s2", outcome: "offline" }), "Bob is offline.");
+  // The reconnect request itself is the member's; its outcome is what the human needs.
+  assert.equal(line("period.reconnect-requested", { seatId: "s1" }), null);
 });

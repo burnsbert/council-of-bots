@@ -8,6 +8,13 @@ const live = (agent) => !!agent && !agent.leftAt && agent.endedAt == null;
 // Agent cards come first, each with its seat if it has one. Seats nobody has
 // joined yet (a member the Human added) follow. Retired seats with no card
 // stay out of the panel; their history keeps its names.
+// A stop's saved notes, with readable field names.
+const NOTE_FIELDS = { finished: "Finished", inProgress: "In progress", nextStep: "Next step", files: "Files", blockers: "Blockers" };
+export const checkpointText = (text = "") =>
+  text.replace(/^(finished|inProgress|nextStep|files|blockers):/gm, (_, key) => `${NOTE_FIELDS[key]}:`);
+// Who left no notes at a stop.
+export const gapNames = (gaps = []) => gaps.map((g) => typeof g === "string" ? g : g.name || "a former member").join(", ");
+
 export function teamRows(agents = [], seats = []) {
   agents ||= []; seats ||= [];
   const carded = new Set(agents.map((a) => a.seatId).filter(Boolean));
@@ -273,9 +280,9 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
         if (p.focus) item.append(node("p", `Focus: ${p.focus}`, "work-history-focus"));
         const finished = periodTasks(p, state?.tasks).finished;
         item.append(node("small", `Team: ${periodTeam(p, state?.seats)} · ${finished} task${finished === 1 ? "" : "s"} finished`));
-        if (p.checkpoint) item.append(node("p", `Where it left off: ${p.checkpoint}`));
+        if (p.checkpoint) item.append(node("p", "Where it left off:"), node("pre", checkpointText(p.checkpoint), "period-checkpoint"));
         if (p.nextStep) item.append(node("p", `Next step: ${p.nextStep}`));
-        if (p.gaps?.length) item.append(node("p", `Not recorded: ${p.gaps.join("; ")}`, "work-history-gaps"));
+        if (p.gaps?.length) item.append(node("p", `No notes from: ${gapNames(p.gaps)}`, "work-history-gaps"));
         return item;
       }) : [node("li", "No work recorded yet. A stretch of work starts when the channel does.", "work-history-empty")]));
     } catch (e) {

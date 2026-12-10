@@ -1,5 +1,5 @@
 // Stop for now, the return view and Continue on the channel page.
-import { seatIdentity, folderLine } from "./channel-team.js";
+import { seatIdentity, folderLine, checkpointText } from "./channel-team.js";
 
 // Where the project stands. "continuing" means Continue was pressed and some
 // chosen member isn't back yet.
@@ -84,9 +84,28 @@ export function changeGroups(changes = []) {
 
 export const gapsLine = (gaps = []) => gaps.length ? `${gaps.length} agent${gaps.length === 1 ? "" : "s"} didn't leave notes` : "";
 
-const FIELDS = { finished: "Finished", inProgress: "In progress", nextStep: "Next step", files: "Files", blockers: "Blockers" };
-export const checkpointText = (text = "") =>
-  text.replace(/^(finished|inProgress|nextStep|files|blockers):/gm, (_, key) => `${FIELDS[key]}:`);
+export { checkpointText };
+
+// The Activity feed's line for a period event, or null to leave it out.
+export function periodActivity(e, { actor, seatName, time }) {
+  const p = e.payload || {};
+  const names = (ids = []) => ids.map(seatName).join(ids.length === 2 ? " and " : ", ").replace(/, ([^,]*)$/, ", and $1");
+  switch (e.type) {
+    case "period.stopping": return `${actor()} stopped the project for now. Wrap-up notes are due by ${time(p.deadlineAt)}.`;
+    case "period.stopped": return "The project is stopped for now.";
+    case "period.continued":
+      return `${actor()} continued the project ${p.seatIds?.length ? `with ${names(p.seatIds)}` : "without the saved team"}${p.focus ? `. Focus: ${p.focus}` : "."}`;
+    case "period.seat-outcome": {
+      const name = seatName(p.seatId), reason = p.reason ? `: ${p.reason}` : ".";
+      if (p.outcome === "confirmed") return `${name} is back in ${p.confirmedMode === "fresh_context" ? "a new session with project context" : "the same session"}.`;
+      if (p.outcome === "needs_attention") return `${name} needs you to reconnect it${reason}`;
+      if (p.outcome === "failed") return `${name} couldn't start${reason}`;
+      if (p.outcome === "offline") return `${name} is offline${reason}`;
+      return p.outcome === "checking" ? `Checking ${name}'s session.` : null;
+    }
+    default: return null;
+  }
+}
 
 export const visitKey = (channelId) => `council.channel-return.${channelId}`;
 const newId = () => crypto.randomUUID();
@@ -97,7 +116,7 @@ const dialogHtml = `
       <h2 id="period-continue-heading">Continue the project</h2>
       <label for="period-focus">What should the team do this time?</label>
       <textarea id="period-focus" rows="3" maxlength="4000" placeholder="For example: finish the return view, then check it in a browser"></textarea>
-      <fieldset class="period-seats"><legend>Team</legend><p class="channel-help">Untick members to continue with part of the team. Unticked members stay offline and keep their tasks.</p><div id="period-seat-list"></div></fieldset>
+      <fieldset class="period-seats"><legend>Team</legend><p id="period-seats-help" class="channel-help">Untick members to continue with part of the team. Unticked members stay offline and keep their tasks.</p><div id="period-seat-list"></div></fieldset>
       <p id="period-continue-note" class="channel-help">Members that come back use model quota on their platforms. Each reads the project record and confirms its tasks before working.</p>
       <p id="period-continue-error" role="alert" hidden></p>
       <div class="channel-dialog-actions"><button type="button" id="period-continue-cancel" data-close="period-continue-dialog">Cancel</button><button type="submit" id="period-continue-submit" class="primary">Continue</button></div>
@@ -325,7 +344,9 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     error("period-continue-error");
     $("period-focus").value = ""; $("period-focus").readOnly = false;
     $("period-continue-submit").disabled = false;
-    $("period-continue-cancel").textContent = "Cancel";
+    $("period-continue-cancel").hidden = false;
+    $("period-seats-help").hidden = false;
+    $("period-continue-note").textContent = "Members that come back use model quota on their platforms. Each reads the project record and confirms its tasks before working.";
     renderSeats();
     $("period-continue-dialog").showModal();
     $("period-focus").focus();
@@ -354,7 +375,8 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     continueRequest.sent = true;
     $("period-focus").readOnly = true;
     $("period-continue-submit").textContent = "Done";
-    $("period-continue-cancel").textContent = "Close";
+    $("period-continue-cancel").hidden = true;
+    $("period-seats-help").hidden = true;
     $("period-continue-note").textContent = "Each member's step updates here as it happens. You can close this; the channel page keeps showing anyone who isn't back yet.";
   }
 

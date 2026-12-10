@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { engineOptions, engineHelp, teamRows, seatState, seatIdentity, nextStartLine, folderLine, previewLine, seatChanges, periodRange, periodTeam, periodTasks } from "../web/channel-team.js";
+import { gapNames, checkpointText, engineOptions, engineHelp, teamRows, seatState, seatIdentity, nextStartLine, folderLine, previewLine, seatChanges, periodRange, periodTeam, periodTasks } from "../web/channel-team.js";
 
 const seat = (extra = {}) => ({ id: "s1", version: 1, name: "Ada", roles: [], instructions: "", engine: "claude", model: "opus", effort: "high", requestedCwd: "", cwd: "/home/x/.council-of-bots/working-sessions/c/s1", cwdOwner: "council", hostKind: "invited", retiredAt: null, agentId: "a1", ...extra });
 const agent = (extra = {}) => ({ id: "a1", name: "Ada", engine: "claude", model: "opus", effort: "high", seatId: "s1", leftAt: null, endedAt: null, managed: 0, ...extra });
@@ -84,4 +84,10 @@ test("the platform list says it's still checking until the installed-tools check
   assert.equal(engineHelp(catalog, "grok", true), "Council doesn't detect this platform here. It's kept as saved.");
   assert.equal(engineHelp(catalog, "vibe", true), "Mistral Vibe isn't installed on this computer.");
   assert.equal(engineHelp(catalog, "codex", true), "");
+});
+
+test("work history names who left no notes and shows the notes with readable fields", () => {
+  assert.equal(gapNames([{ seatId: "s1", name: "Alice", taskIds: ["COB-1"] }, { seatId: "s2", taskIds: [] }]), "Alice, a former member");
+  assert.equal(gapNames(["Bob"]), "Bob");
+  assert.equal(checkpointText("Alice\nfinished: Layout\nblockers: none"), "Alice\nFinished: Layout\nBlockers: none");
 });

@@ -190,7 +190,7 @@ test("a write decided before Stop and delivered after the member reconnects chan
 
 test("the read link ends with the reader's grant, then the stop, then its reconnect request", async (t) => {
   const { app, c, id, alice, first } = await project(t);
-  const tail = () => readUnread(c, c.agent(id, alice.self.id), app.url).trim().split("\n").at(-2);
+  const tail = () => readUnread(c, c.agent(id, alice.self.id), app.url).trim().split("\n").at(-1);
   await channelRequest({ accessFile: alice.sessionAccess.accessFile, path: "/messages", method: "POST", body: { text: "Hello", ...first } });
   const human = async (text) => fetch(`${app.url}/api/channels/${id}/messages`, { method: "POST", headers: { Authorization: `Bearer ${app.control}`, "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
   await human("Start");

@@ -195,7 +195,9 @@ export function readUnread(channels, agent, origin) {
   names.set("human", humanName === "Human" ? "the human" : `${oneLine(humanName)} (the human)`);
   for (const s of channels.all("SELECT id,name FROM channel_seats WHERE channelId=?", id)) if (!names.has(s.id)) names.set(s.id, s.name);
   const lines = [], shown = [];
-  let size = 0, full = false;
+  // Room for the closing work-period line, so a full read stays in budget.
+  const period = periodLine(channels, agent, origin);
+  let size = period ? period.text.length : 0, full = false, cut = false;
   for (const e of history.events) {
     const text = describeEvent(e, agent, (x) => names.get(x) || "someone");
     let line = text && `#${e.id} ${text}`;
@@ -203,6 +205,7 @@ export function readUnread(channels, agent, origin) {
       if (lines.length) { full = true; break; }
       // Don't split a character such as an emoji in two.
       const code = line.charCodeAt(READ_BUDGET - 1), end = code >= 0xd800 && code <= 0xdbff ? READ_BUDGET - 1 : READ_BUDGET;
+      cut = true;
       line = `${line.slice(0, end)}\n  [Cut at ${READ_BUDGET} characters. The whole event is in JSON history: /history?after=${e.id - 1}]`;
     }
     if (line) { lines.push(line); size += line.length; }
@@ -212,8 +215,10 @@ export function readUnread(channels, agent, origin) {
   channels.markSeen(id, agent.id, shown);
   channels.recordRead(id, agent.id, { cursor: full ? shown.at(-1).id : history.cursor, hasMore: more });
   const channel = channels.channel(id), title = quote(channel.title);
-  const period = periodLine(channels, agent, origin);
-  if (!lines.length && !more) return `Nothing unread in ${title}.\n${period ? `${period}\n` : ""}`;
+  // A stop or a reconnect request always shows; the plain grant line closes a
+  // complete read that had something to act on.
+  const periodText = period && (period.always || (lines.length && !more && !cut)) ? period.text : null;
+  if (!lines.length && !more) return `Nothing unread in ${title}.\n${periodText ? `${periodText}\n` : ""}`;
   const help = fetchCommand(`${origin}/r/${channels.readKey(agent)}/help`);
   const ended = channel.endedAt != null;
   const leads = !ended && channels.teamLeadId(id) === agent.id;
@@ -223,9 +228,9 @@ export function readUnread(channels, agent, origin) {
     `Unread in ${title} for ${oneLine(agent.name)}. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing}${leads ? ` ${teamLeadReminder(orchestratorId === agent.id)}` : ""}`,
     ...lines,
     ...identity,
-    ...(period ? [period] : []),
     more ? "More unread: open this link again."
       : ended ? "This work session has ended; posting is closed." : `To post or act: ${help}`,
+    ...(periodText ? [periodText] : []),
   ].join("\n") + "\n";
 }
 
@@ -237,14 +242,14 @@ function periodLine(channels, agent, origin) {
   const attempt = channels.periods.ownAttempt(id, agent.id);
   if (attempt) {
     const answer = { periodId: attempt.periodId, seatId: attempt.seatId, attemptId: attempt.attemptId, actualCwd: "your session's real current directory", nativeSessionId: "your platform's own session ID, where it shows one" };
-    return `Reconnect before ${when(attempt.expiresAt)}: POST /periods/reconnect with ${JSON.stringify(answer)}. Never guess the folder or session ID. Steps: ${fetchCommand(`${origin}/api/channels/${id}/help/reconnect`)}`;
+    return { always: true, text: `Reconnect before ${when(attempt.expiresAt)}: POST /periods/reconnect with ${JSON.stringify(answer)}. Never guess the folder or session ID. Steps: ${fetchCommand(`${origin}/api/channels/${id}/help/reconnect`)}` };
   }
-  if (channel.stoppedAt != null) return "The project is stopped for now: do no project work and post nothing. Keep your alert listener running; Council alerts you if the human continues.";
+  if (channel.stoppedAt != null) return { always: true, text: "The project is stopped for now: do no project work and post nothing. Keep your alert listener running; Council alerts you if the human continues." };
   const grant = channels.periods.grant(id, agent.id);
   const pair = grant ? `"periodId":"${grant.periodId}","grantVersion":${grant.grantVersion}` : "";
   if (channel.stoppingAt != null)
-    return `The project is stopping: take no new work, and save your wrap-up notes with POST /periods/wrap-up before the deadline${pair ? `, with ${pair}` : ""}.`;
-  return pair ? `Put your grant in every POST body: ${pair}` : null;
+    return { always: true, text: `The project is stopping: take no new work, and save your wrap-up notes with POST /periods/wrap-up before the deadline${pair ? `, with ${pair}` : ""}.` };
+  return pair ? { always: false, text: `Put your grant in every POST body: ${pair}` } : null;
 }
 
 export function readLinkHelp(channels, agent, origin) {

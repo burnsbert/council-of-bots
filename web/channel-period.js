@@ -42,7 +42,7 @@ export const planLabel = (plan) => PLANS[plan] || "";
 export function outcomeLabel(seat = {}) {
   switch (seat.outcome) {
     case "checking": return seat.plan === "fresh_context" ? "Starting new session with project context…" : "Checking open session…";
-    case "confirmed": return seat.confirmedMode === "fresh_context" ? "Back: new session with project context" : "Back: reusing open session";
+    case "confirmed": return seat.folderRecorded ? "Back: folder recorded without comparison" : seat.confirmedMode === "fresh_context" ? "Back: new session with project context" : "Back: reusing open session";
     case "needs_attention": return "Needs you: reconnect";
     case "offline": return "Offline";
     case "failed": return "Couldn't start";
@@ -97,6 +97,7 @@ export function periodActivity(e, { actor, seatName, time }) {
       return `${actor()} continued the project ${p.seatIds?.length ? `with ${names(p.seatIds)}` : "without the saved team"}${p.focus ? `. Focus: ${p.focus}` : "."}`;
     case "period.seat-outcome": {
       const name = seatName(p.seatId), reason = p.reason ? `: ${p.reason}` : ".";
+      if (p.folderRecorded) return `${name} reconnected. Folder recorded without comparison.`;
       if (p.outcome === "confirmed") return `${name} is back in ${p.confirmedMode === "fresh_context" ? "a new session with project context" : "the same session"}.`;
       if (p.outcome === "needs_attention") return `${name} needs you to reconnect it${reason}`;
       if (p.outcome === "failed") return `${name} couldn't start${reason}`;

@@ -41,6 +41,16 @@ export class ChannelSeats {
       ${memberLeftTrigger}
     `);
     this.allowReservedRuns();
+    if (!channels.all("PRAGMA table_info(channel_seats)").some(c => c.name === "clearedFolderRunId")) {
+      channels.atomic(() => {
+        channels.db.exec("ALTER TABLE channel_seats ADD COLUMN clearedFolderRunId TEXT");
+        // Preserve the distinction in activity recorded before folder evidence was labelled.
+        channels.db.exec(`UPDATE channel_events SET payload=json_set(payload,'$.folderRecorded',json('true'))
+          WHERE type='period.seat-outcome' AND json_extract(payload,'$.outcome')='confirmed'
+          AND EXISTS (SELECT 1 FROM channel_reconnects r WHERE r.id=json_extract(payload,'$.attemptId')
+            AND r.expectedCwd='')`);
+      });
+    }
   }
   // M-1 made a run's agentId NOT NULL. A launch reserves its run before any member
   // exists, so rebuild the table once with it nullable, keeping every row, column

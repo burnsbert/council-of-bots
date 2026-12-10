@@ -690,6 +690,22 @@ export function createChannelUI({
   // The seat's folder, and its next-start settings where they differ from the session.
   function seatLines(seat, agent) {
     const lines = [];
+    if (seat?.folderObservation) {
+      lines.push(node("small", `Recorded session folder: ${seat.folderObservation.cwd}`, "channel-seat-folder"));
+      if (!seat.retiredAt && !state.channel.endedAt && !state.channel.archived) {
+        const clear = node("button", "Clear recorded folder");
+        clear.type = "button";
+        clear.setAttribute("aria-label", `Clear recorded folder for ${seat.name}`);
+        clear.onclick = async () => {
+          clear.disabled = true;
+          try {
+            await api(`/channels/${current}/periods/clear-folder`, {seatId:seat.id, runId:seat.folderObservation.runId});
+            await refresh();
+          } catch (error) { toast(error.message); clear.disabled = false; }
+        };
+        lines.push(clear);
+      }
+    }
     const folder = folderLine(seat);
     if (folder) lines.push(node("small", folder, "channel-seat-folder"));
     const next = nextStartLine(seat, agent);

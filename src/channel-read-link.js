@@ -167,7 +167,7 @@ export function describeEvent(e, me, nameOf) {
       return `the human continued the project and asks you to reconnect (attempt ${oneLine(p.attemptId)}, expires ${when(p.expiresAt)})` +
         (p.text ? `\n  ${indent(p.text)}` : ". Answer with POST /periods/reconnect as the last line of this read shows.");
     case "period.seat-outcome": {
-      const outcome = p.outcome === "confirmed" && p.confirmedMode
+      const outcome = p.folderRecorded ? "membership confirmed, folder recorded without comparison" : p.outcome === "confirmed" && p.confirmedMode
         ? `confirmed, ${p.confirmedMode === "fresh_context" ? "new session with project context" : "same session"}`
         : oneLine(String(p.outcome || "").replace(/_/g, " "));
       return `reconnect for ${who(p.seatId)}: ${outcome}${p.reason ? ` - ${oneLine(p.reason)}` : ""}`;

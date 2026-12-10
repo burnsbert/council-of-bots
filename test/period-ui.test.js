@@ -101,6 +101,7 @@ test("the Activity feed says when the project stopped and continued, and how eac
   assert.equal(line("period.stopped", {}), "The project is stopped for now.");
   assert.equal(line("period.continued", { focus: "Return view", seatIds: ["s1", "s2"] }), "You continued the project with Alice and Bob. Focus: Return view");
   assert.equal(line("period.continued", { seatIds: [] }), "You continued the project without the saved team.");
+  assert.equal(line("period.seat-outcome", {seatId:"s1",outcome:"confirmed",confirmedMode:"reused",folderRecorded:true}),"Alice reconnected. Folder recorded without comparison.");
   assert.equal(line("period.seat-outcome", { seatId: "s1", outcome: "confirmed", confirmedMode: "reused" }), "Alice is back in the same session.");
   assert.equal(line("period.seat-outcome", { seatId: "s1", outcome: "confirmed", confirmedMode: "fresh_context" }), "Alice is back in a new session with project context.");
   assert.equal(line("period.seat-outcome", { seatId: "s2", outcome: "needs_attention", reason: "No answer" }), "Bob needs you to reconnect it: No answer");

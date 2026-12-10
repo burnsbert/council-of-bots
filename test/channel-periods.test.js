@@ -80,7 +80,7 @@ test("stop cuts off grants, concurrent Continue reuses one operation, and origin
 });
 
 test("an invited session without a selected folder establishes its directory on the first return", async (t) => {
-  const { call, root, alice, periodId } = await fixture(t, {}, false);
+  const { call, c, id, root, alice, periodId } = await fixture(t, {}, false);
   const seatId = alice.self.seatId;
   async function nextAttempt(id) {
     await call("/periods/stop", { periodId: id });
@@ -100,6 +100,18 @@ test("an invited session without a selected folder establishes its directory on 
   assert.equal(second.expectedCwd, root);
   assert.equal((await connect(second, tmpdir())).status, 409);
   assert.equal((await connect(second, root)).status, 200);
+  const observed = c.periods.folderObservation(c.seats.get(id, seatId));
+  const clear = {seatId, runId:observed.runId};
+  assert.equal((await call("/periods/clear-folder", clear, alice.token)).status,403);
+  assert.equal((await call("/periods/clear-folder", {...clear,runId:"old"})).status,409);
+  assert.equal((await call("/periods/clear-folder", clear)).status,200);
+  assert.equal(c.periods.folderObservation(c.seats.get(id, seatId)),null);
+  assert.equal(c.get("SELECT actualCwd FROM channel_seat_runs WHERE id=?",clear.runId).actualCwd,root);
+  const third = await nextAttempt(second.periodId);
+  assert.equal(third.expectedCwd,"");
+  assert.equal((await connect(third,tmpdir(),"wrong")).status,409);
+  assert.equal((await connect(third,tmpdir())).status,200);
+  assert.equal(c.periods.folderObservation(c.seats.get(id,seatId)).cwd,tmpdir());
 });
 
 test("expired reconnect needs a fresh attempt; events during downtime appear only in their intended context", async (t) => {

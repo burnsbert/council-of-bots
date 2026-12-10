@@ -145,7 +145,10 @@ export async function channelHttp({
   if (req.method === "GET") {
     if (!action) {
       const snapshot = channels.snapshot(id, agent);
-      if (isBrowser) for (const seat of snapshot.seats) seat.terminal = terminalHost.browserSummary(id, seat.id);
+      if (isBrowser) for (const seat of snapshot.seats) {
+        seat.terminal = terminalHost.browserSummary(id, seat.id);
+        if (seat.hostKind === "invited" && seat.cwdOwner === "council") seat.folderObservation = channels.periods.folderObservation(seat);
+      }
       json(res, 200, { ...snapshot, ...(url.searchParams.get("catchUp") === "1" && agent && channels.periods.grant(id,agent.id) ?
         { catchUp:channels.periods.catchUp(id,agent,channels.periods.currentId(id)) } : {}), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
       return true;
@@ -290,7 +293,8 @@ export async function channelHttp({
         result = action.endsWith("wrap-up") ? channels.periods.wrapUp(id, agent, body) : channels.periods.reconnect(id, agent, body);
       } else {
         human();
-        if (action === "periods/stop") result = channels.periods.stop(id, body);
+        if (action === "periods/clear-folder") result = channels.periods.clearFolder(id, body);
+        else if (action === "periods/stop") result = channels.periods.stop(id, body);
         else if (action === "periods/stop-now") result = channels.periods.closeStop(id, body);
         else if (action === "periods/continue") result = channels.periods.continue(id, body);
         else if (action === "periods/retry-seat") result = channels.periods.retry(id, body);

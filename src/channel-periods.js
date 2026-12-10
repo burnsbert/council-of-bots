@@ -326,6 +326,27 @@ export class ChannelPeriods {
     ))
       this.closeStop(row.channelId, row);
   }
+  folderObservation(seat, last = this.channels.get("SELECT * FROM channel_seat_runs WHERE seatId=? ORDER BY rowid DESC LIMIT 1", seat.id)) {
+    if (seat.hostKind !== "invited" || seat.cwdOwner !== "council" || !last?.actualCwd ||
+        last.id === seat.clearedFolderRunId) return null;
+    return { runId: last.id, cwd: last.actualCwd };
+  }
+  clearFolder(id, {seatId, runId}) {
+    const c = this.channels;
+    return c.atomic(() => {
+      c.writable(id);
+      const seat = c.seats.get(id, asId(seatId, "Seat"));
+      const observation = this.folderObservation(seat);
+      if (seat.retiredAt || !observation || observation.runId !== runId)
+        fail(409, "The recorded folder changed. Refresh the member before clearing it.");
+      c.run("UPDATE channel_seats SET clearedFolderRunId=? WHERE id=?", runId, seat.id);
+      // A pending check used the previous comparison. Retry starts a fresh attempt.
+      c.run(`UPDATE channel_reconnects SET outcome='failed',reason='Recorded folder cleared. Retry this member.'
+        WHERE seatId=? AND periodId=? AND superseded=0 AND outcome IN ('checking','needs_attention')`,seat.id,this.currentId(id));
+      c.event(id,"seat.folder-cleared",{seatId:seat.id},"human");
+      return {ok:true};
+    });
+  }
   plan(seat) {
     const c = this.channels,
       last = c.get("SELECT * FROM channel_seat_runs WHERE seatId=? ORDER BY rowid DESC LIMIT 1", seat.id);
@@ -333,7 +354,7 @@ export class ChannelPeriods {
     // An invited process never starts in Council's generated directory by virtue of joining.
     const unselectedInvite = seat.hostKind === "invited" && seat.cwdOwner === "council";
     let expectedCwd = seat.cwd;
-    if (unselectedInvite) expectedCwd = last?.actualCwd || "";
+    if (unselectedInvite) expectedCwd = this.folderObservation(seat,last)?.cwd || "";
     else if (seat.hostKind === "managed" && last?.actualCwd) expectedCwd = last.actualCwd;
     let plan = "manual_reconnect",
       outcome = "needs_attention",
@@ -618,8 +639,8 @@ export class ChannelPeriods {
       let reason = "Session confirmed";
       if (!attempt.expectedCwd) {
         reason = attempt.nativeSessionId
-          ? "Membership and platform session confirmed. Working directory recorded."
-          : "Membership confirmed. Working directory recorded.";
+          ? "Membership and platform session confirmed. Folder recorded without comparison."
+          : "Membership confirmed. Folder recorded without comparison.";
       }
       c.run(
         "UPDATE channel_reconnects SET outcome='confirmed',confirmedMode=?,reason=? WHERE id=?",
@@ -633,7 +654,7 @@ export class ChannelPeriods {
       c.event(
         id,
         "period.seat-outcome",
-        { periodId, seatId, attemptId, outcome: "confirmed", confirmedMode: mode },
+        { periodId, seatId, attemptId, outcome: "confirmed", confirmedMode: mode, folderRecorded: !attempt.expectedCwd },
         null,
         agent.id,
       );
@@ -670,7 +691,7 @@ export class ChannelPeriods {
   continueOperation(periodId) {
     const c = this.channels;
     const seats = c.all(
-      `SELECT r.id AS attemptId,r.seatId,r.plan,r.outcome,r.reason,r.confirmedMode,r.expiresAt
+      `SELECT r.id AS attemptId,r.seatId,r.plan,r.outcome,r.reason,r.confirmedMode,r.expiresAt,(r.expectedCwd='' AND r.outcome='confirmed') AS folderRecorded
       FROM channel_reconnects r WHERE periodId=? AND superseded=0 ORDER BY rowid`,
       periodId,
     );

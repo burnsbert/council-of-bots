@@ -151,6 +151,11 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
         : "Changes apply the next time this member starts."
       : "Saves this member's setup on the team. Council doesn't start members from here yet: to bring an agent in now, use Invite existing agents.";
     $("seat-identity-link").hidden = !agent;
+    // The orchestrator's name is set in Settings, and its roles are fixed.
+    const orchestrating = !!agent && agent.id === getState()?.channel.orchestratorId;
+    $("seat-name").readOnly = $("seat-roles").readOnly = orchestrating;
+    $("seat-name").title = orchestrating ? "The orchestrator's name is set in Settings" : "";
+    $("seat-roles").title = orchestrating ? "The orchestrator's roles are orchestrator and team lead" : "";
     if (seat) {
       $("seat-name").value = seat.name;
       $("seat-roles").value = (seat.roles || []).join(", ");

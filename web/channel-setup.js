@@ -1,8 +1,11 @@
-// Setting up the team (team-setup-contract.md): choose the lead, add members by
-// hand or from the lead's suggestion, preview where each will run, then one
-// Start. Also what a started member's card says, and the command to paste for
-// a member Council can't start in its own terminal. Nothing here starts a
-// member except a press on Start, Start lead, or a card's Start.
+import { effortOptions, engineHelp, engineOptions, seatChanges } from "./channel-team.js";
+
+// Setting up the team (team-setup-contract.md), one step at a time: choose and
+// start the lead; choose whether the lead or the Human picks the rest; then
+// change, add or remove members and Start them. Also what a started member's
+// card says, and the command to paste for a member Council can't start in its
+// own terminal. Nothing here starts a member except a press on Start lead,
+// Start team, or a card's Start.
 
 export const FILE_ACCESS = {
   "project-read": "Read only, project folder",
@@ -28,6 +31,16 @@ const liveMember = (seat, agents = []) => agents.some((a) => a.seatId === seat.i
 // A seat Council can start now: on the team, not joined by hand, nothing running for it.
 export function startable(seat, agents = []) {
   return !!seat && !seat.retiredAt && ["planned", "terminal", "manual"].includes(seat.hostKind) && !liveMember(seat, agents) && !LIVE_RUN.includes(seat.run?.state);
+}
+// The "Bring your agents into this channel" banner is for a channel with no team
+// yet: once a seat is planned, or a member other than the orchestrator is active, it goes.
+export const inviteWelcome = ({ readOnly, active = [], orchestratorId, seats = [] }) =>
+  !readOnly && !active.some((a) => a.id !== orchestratorId) && !seats.some((s) => !s.retiredAt);
+
+// Starting this one seat again is allowed when its start is a paste-a-command prompt nobody has
+// used yet: the new Start replaces that prompt. Never applied to a whole team at once.
+export function restartable(seat, agents = []) {
+  return startable(seat, agents) || (!!seat && !seat.retiredAt && !liveMember(seat, agents) && seat.run?.mode === "manual" && seat.run?.state === "starting");
 }
 
 const toolName = (run) => [run.tool, run.version].filter(Boolean).join(" ") || "The tool";
@@ -76,45 +89,62 @@ export function keptSeats(rows) {
 }
 export const parseRoles = (text) => text.split(",").map((r) => r.trim()).filter(Boolean);
 
-export function createSetupUI({ api, node, getState, getChannelId, isHalted, refresh, confirmAction, toast, teamUI, terminalUI }) {
+// The step a reopened setup view starts on: the lead first, until it has started.
+export function setupStep(lead, others = [], proposal = null, agents = []) {
+  if (!lead || restartable(lead, agents)) return 1;
+  return proposal || others.length ? 3 : 2;
+}
+
+export function createSetupUI({ api, node, getState, getChannelId, getEngines, folderPicker, isHalted, refresh, confirmAction, toast, teamUI, terminalUI }) {
   const $ = (id) => document.getElementById(id);
   const holder = document.createElement("div");
   holder.innerHTML = `
     <dialog id="setup-dialog" class="channel-dialog setup-dialog" aria-labelledby="setup-heading">
       <button type="button" class="channel-dialog-x" data-close="setup-dialog" aria-label="Close" title="Close">×</button>
       <h2 id="setup-heading">Set up the team</h2>
-      <p class="channel-help">Nothing starts until you press Start. Each member runs as if you'd started its tool in its folder yourself: its own settings and approval prompts apply.</p>
-      <section class="setup-step" aria-labelledby="setup-lead-heading">
-        <h3 id="setup-lead-heading">1. The lead</h3>
-        <p id="setup-lead-current" class="setup-current"></p>
-        <div class="setup-row"><label for="setup-lead-seat">Lead</label><select id="setup-lead-seat"></select><button type="button" id="setup-add-lead">Add member…</button></div>
+      <p id="setup-progress" class="setup-progress"></p>
+      <form id="setup-step-1" class="setup-page" data-step="1" novalidate>
+        <h3>The lead</h3>
+        <p class="channel-help">The lead starts as soon as you press Start lead, then helps put the team together.</p>
         <fieldset class="setup-choices"><legend>Its role</legend>
-          <label><input type="radio" name="setup-lead-kind" value="orchestrator"><span><strong>Orchestrator.</strong> It leads on its own: it owns the task list, decides agreements directly and runs milestones.</span></label>
+          <label><input type="radio" name="setup-lead-kind" value="orchestrator" checked><span><strong>Orchestrator.</strong> It leads on its own: it owns the task list, decides agreements directly and runs milestones.</span></label>
           <label><input type="radio" name="setup-lead-kind" value="directed"><span><strong>Team lead, you direct.</strong> Not an orchestrator: its decisions are proposals that need the other agents' support, its milestone changes stay tentative until you confirm them, and it defers to you on assigning work.</span></label>
         </fieldset>
-        <div class="setup-row"><button type="button" id="setup-lead-save">Save lead</button><button type="button" id="setup-lead-clear">No lead</button></div>
-      </section>
-      <section class="setup-step" aria-labelledby="setup-team-heading">
-        <h3 id="setup-team-heading">2. The rest of the team</h3>
-        <fieldset class="setup-choices"><legend class="sr-only">How to choose the team</legend>
-          <label><input type="radio" name="setup-path" value="manual" checked><span><strong>Choose the team yourself.</strong> Add members by hand; one Start launches everyone, the lead included. No model quota is spent before Start.</span></label>
-          <label><input type="radio" name="setup-path" value="suggest"><span><strong>Let the lead suggest a team.</strong> Only the lead starts. It reads the brief and proposes members for you to edit, keep or drop.</span></label>
+        <label for="setup-lead-name">First name</label>
+        <input id="setup-lead-name" maxlength="40" autocomplete="off" required>
+        <p id="setup-lead-name-help" class="channel-help"></p>
+        <div class="seat-engine-row"><div><label for="setup-lead-engine">Platform</label><select id="setup-lead-engine" required></select></div><div><label for="setup-lead-model">Model</label><input id="setup-lead-model" list="setup-lead-model-options" maxlength="200" placeholder="Default" autocomplete="off"><datalist id="setup-lead-model-options"></datalist></div><div><label for="setup-lead-effort">Thinking level</label><select id="setup-lead-effort"></select></div></div>
+        <p id="setup-lead-engine-help" class="channel-help"></p>
+        <details id="setup-lead-more"><summary>Working directory</summary>
+          <div class="folder-field"><input id="setup-lead-cwd" placeholder="Blank: a folder Council makes for the lead" spellcheck="false" autocomplete="off" aria-label="Working directory"><button type="button" id="setup-lead-cwd-browse">Browse…</button></div>
+          <p class="channel-help">Where the lead's tool starts. Its own settings and approval prompts apply there, as if you had started it in that folder yourself.</p>
+        </details>
+        <p class="channel-help">${whereLine()}</p>
+        <p id="setup-error-1" class="setup-error" role="alert" tabindex="-1" hidden></p>
+        <div class="channel-dialog-actions"><button type="button" data-close="setup-dialog">Cancel</button><button type="submit" id="setup-lead-start" class="primary">Start lead</button></div>
+      </form>
+      <form id="setup-step-2" class="setup-page" data-step="2" hidden>
+        <h3>Who picks the rest of the team?</h3>
+        <p class="setup-current"><span id="setup-lead-status" aria-live="polite"></span> <button type="button" id="setup-lead-command-2" class="link-button" hidden>Show command</button> <button type="button" id="setup-lead-terminal-2" class="link-button" hidden>Open its terminal</button></p>
+        <p id="setup-lead-terminal-help-2" class="channel-help" hidden>Its terminal may be asking something, such as whether to trust its folder. Open it to answer; Set up team brings you back here.</p>
+        <fieldset class="setup-choices"><legend class="sr-only">Who picks the team</legend>
+          <label><input type="radio" name="setup-path" value="suggest"><span><strong id="setup-suggest-title">The lead picks the team.</strong> It reads the brief and proposes members. You review, change or remove them on the next step before anyone else starts. This uses the lead's model quota.</span></label>
+          <label><input type="radio" name="setup-path" value="manual"><span><strong>I'll pick the team.</strong> You add the members yourself on the next step.</span></label>
         </fieldset>
-        <div id="setup-manual"><ul id="setup-members" class="setup-list"></ul><button type="button" id="setup-add">Add member…</button></div>
-        <div id="setup-suggest" hidden>
-          <p class="setup-quota">The suggestion uses model quota: the lead reads the brief and works out a team.</p>
-          <div class="setup-row"><button type="button" id="setup-start-lead" class="primary">Start lead</button><button type="button" id="setup-ask-again">Ask again</button></div>
-          <p id="setup-suggest-status" class="channel-help" aria-live="polite"></p>
-          <div id="setup-proposal"></div>
-        </div>
-      </section>
-      <section class="setup-step" aria-labelledby="setup-start-heading">
-        <h3 id="setup-start-heading">3. Preview and Start</h3>
-        <ul id="setup-preview" class="setup-list"></ul>
-        <p id="setup-error" role="alert" tabindex="-1" hidden></p>
+        <p id="setup-error-2" class="setup-error" role="alert" tabindex="-1" hidden></p>
+        <div class="channel-dialog-actions"><button type="button" data-close="setup-dialog">Close</button><button type="submit" id="setup-next-2" class="primary">Next</button></div>
+      </form>
+      <form id="setup-step-3" class="setup-page" data-step="3" hidden>
+        <h3>The team</h3>
+        <p class="setup-current"><span id="setup-team-lead"></span> <button type="button" id="setup-lead-command-3" class="link-button" hidden>Show command</button> <button type="button" id="setup-lead-terminal-3" class="link-button" hidden>Open its terminal</button></p>
+        <p id="setup-lead-terminal-help-3" class="channel-help" hidden>Its terminal may be asking something, such as whether to trust its folder. Open it to answer; Set up team brings you back here.</p>
+        <p id="setup-suggest-status" class="channel-help" aria-live="polite"></p>
+        <ul id="setup-members" class="setup-list" aria-label="Team members"></ul>
+        <div class="setup-row"><button type="button" id="setup-add">Add member…</button><button type="button" id="setup-ask-again" hidden>Ask the lead again</button></div>
+        <p id="setup-error-3" class="setup-error" role="alert" tabindex="-1" hidden></p>
         <ul id="setup-results" class="setup-results" aria-live="polite" tabindex="-1" aria-label="Start results"></ul>
-        <div class="channel-dialog-actions"><button type="button" data-close="setup-dialog">Close</button><button type="button" id="setup-start" class="primary">Start</button></div>
-      </section>
+        <div class="channel-dialog-actions"><button type="button" id="setup-back-3">Back</button><button type="button" data-close="setup-dialog">Close</button><button type="submit" id="setup-start" class="primary">Start team</button></div>
+      </form>
     </dialog>
     <dialog id="start-command-dialog" class="channel-dialog" aria-labelledby="start-command-heading">
       <button type="button" class="channel-dialog-x" data-close="start-command-dialog" aria-label="Close" title="Close">×</button>
@@ -139,13 +169,14 @@ export function createSetupUI({ api, node, getState, getChannelId, isHalted, ref
   const state = () => getState();
   const seats = () => (state()?.seats || []).filter((s) => !s.retiredAt && s.hostKind !== "managed");
   const seatById = (id) => (state()?.seats || []).find((s) => s.id === id);
+  const leadSeat = () => seatById(state()?.channel.leadSeatId);
+  const others = () => seats().filter((seat) => seat.id !== state()?.channel.leadSeatId);
   const uuid = () => crypto.randomUUID();
-  let previews = new Map(), previewKey = "", proposalRows = null, proposalId = null, commandSeat = null;
-  // Each part is rebuilt only when what it shows changes, so the 2.5 s refresh
-  // never undoes a tick, an unsaved choice or an edit, or moves the focus.
-  let leadKey = null, membersKey = null, rowsKey = null, shownProposal = null;
-  const unticked = new Set();
   const setText = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  // path drives step 3; chosen is what the Human picked on step 2 this time (none to start).
+  let step = 1, path = "suggest", chosen = null, catalog = [], checked = false, commandSeat = null, orchestratorName = "Orchestrator";
+  let previews = new Map(), previewKey = "", membersKey = null;
+  const applying = new Set();
 
   // A refusal that names both orchestrators asks the Human to confirm the
   // replacement, then sends again with replace: true. Cancelling gives null.
@@ -174,137 +205,180 @@ export function createSetupUI({ api, node, getState, getChannelId, isHalted, ref
     return outcomes;
   }
 
-  function showResults(outcomes) {
-    $("setup-results").replaceChildren(...outcomes.map((o) => {
-      const li = node("li", o.text, `setup-result is-${o.kind}`);
-      if (o.kind === "manual") {
-        const show = node("button", "Show command"); show.type = "button";
-        show.onclick = () => void openCommand(o.seatId);
-        li.append(" ", show);
-      }
-      return li;
-    }));
+  function showStep(next, { focus = true } = {}) {
+    step = next;
+    for (const page of document.querySelectorAll("#setup-dialog .setup-page")) page.hidden = page.dataset.step !== String(step);
+    setText("setup-progress", `Step ${step} of 3`);
+    for (const n of [1, 2, 3]) error(`setup-error-${n}`);
+    if (step === 2) for (const radio of document.querySelectorAll("input[name=setup-path]")) radio.checked = radio.value === chosen;
+    membersKey = null;
+    render();
+    if (!focus) return;
+    const first = step === 1 ? document.querySelector("input[name=setup-lead-kind]:checked")
+      : step === 2 ? document.querySelector("input[name=setup-path]:checked") : $("setup-start").disabled ? $("setup-add") : $("setup-start");
+    first?.focus();
   }
 
-  async function startFromDialog(seatIds, options) {
-    error("setup-error");
-    $("setup-start").disabled = $("setup-start-lead").disabled = true;
-    try { showResults(await start(seatIds, options)); }
-    catch (e) { error("setup-error", e.message); }
-    finally {
-      render();
-      // The pressed button is disabled now; keep the keyboard in the dialog, on what happened.
-      if (!$("setup-dialog").contains(document.activeElement) || document.activeElement.disabled)
-        ($("setup-results").querySelector("button") || ($("setup-results").children.length ? $("setup-results") : $("setup-error").hidden ? $("setup-lead-seat") : $("setup-error"))).focus();
+  // Step 1: the lead's platform, model and thinking level.
+  function renderEngineOptions(selected) {
+    $("setup-lead-engine").replaceChildren(...engineOptions(catalog, selected, checked).map((o) => new Option(o.label, o.value)));
+    if (selected) $("setup-lead-engine").value = selected;
+    renderModelOptions();
+  }
+  function renderModelOptions() {
+    const engine = catalog.find((e) => e.id === $("setup-lead-engine").value);
+    $("setup-lead-model-options").replaceChildren(...(engine?.models || []).map((m) => new Option(m.label || m.id, m.id)));
+    renderEffortOptions();
+    $("setup-lead-engine-help").textContent = engineHelp(catalog, $("setup-lead-engine").value, checked);
+  }
+  function renderEffortOptions(selected = $("setup-lead-effort").value) {
+    $("setup-lead-effort").replaceChildren(...effortOptions(catalog, $("setup-lead-engine").value, $("setup-lead-model").value.trim(), selected).map((o) => new Option(o.label, o.value)));
+    $("setup-lead-effort").value = selected;
+  }
+  $("setup-lead-engine").onchange = () => renderModelOptions();
+  $("setup-lead-model").oninput = () => renderEffortOptions();
+  folderPicker?.attach($("setup-lead-cwd"), $("setup-lead-cwd-browse"));
+  const leadKind = () => document.querySelector("input[name=setup-lead-kind]:checked")?.value || "orchestrator";
+  // The name field follows the role until the Human types their own name.
+  const defaultName = (kind) => (kind === "orchestrator" ? orchestratorName : "Lead");
+  function renderKind() {
+    const name = $("setup-lead-name").value.trim();
+    if (!name || ["orchestrator", "directed"].some((k) => name === defaultName(k))) $("setup-lead-name").value = defaultName(leadKind());
+    $("setup-lead-name-help").textContent = leadKind() === "orchestrator"
+      ? "While it orchestrates, the channel shows it by the orchestrator name from Settings."
+      : "The name it goes by in the channel.";
+  }
+  for (const radio of document.querySelectorAll("input[name=setup-lead-kind]")) radio.onchange = renderKind;
+
+  async function fillLeadForm() {
+    const lead = leadSeat();
+    for (const radio of document.querySelectorAll("input[name=setup-lead-kind]")) radio.checked = radio.value === (lead?.leadKind || "orchestrator");
+    try { orchestratorName = (await api("/settings")).orchestratorName || "Orchestrator"; } catch { /* keep the built-in name */ }
+    $("setup-lead-name").value = lead?.name || defaultName(lead?.leadKind || "orchestrator");
+    $("setup-lead-model").value = lead?.model || "";
+    $("setup-lead-cwd").value = lead?.requestedCwd || "";
+    $("setup-lead-more").open = !!lead?.requestedCwd;
+    renderKind();
+    renderEngineOptions(lead?.engine || "");
+    renderEffortOptions(lead?.effort || "");
+    try {
+      catalog = await getEngines();
+      checked = true;
+      const model = $("setup-lead-model").value, effort = $("setup-lead-effort").value;
+      renderEngineOptions($("setup-lead-engine").value || lead?.engine || catalog.find((e) => e.installed)?.id || "");
+      $("setup-lead-model").value = model; renderEffortOptions(effort);
+    } catch (e) {
+      error("setup-error-1", `Couldn't list platforms: ${e.message}`);
+      if (!$("setup-lead-engine").value) $("setup-lead-engine").options[0].text = "No platforms listed";
     }
   }
 
-  $("setup-start").onclick = () => {
-    const ids = [...$("setup-preview").querySelectorAll("input[type=checkbox]:checked")].map((c) => c.value);
-    if (!ids.length) { error("setup-error", "Tick at least one member to start."); return; }
-    void startFromDialog(ids);
+  // Start lead: save the lead's seat, make it the lead, start it, then step 2.
+  $("setup-step-1").onsubmit = async (event) => {
+    event.preventDefault();
+    error("setup-error-1");
+    const form = {
+      name: $("setup-lead-name").value.trim(), engine: $("setup-lead-engine").value,
+      model: $("setup-lead-model").value.trim(), effort: $("setup-lead-effort").value.trim(), requestedCwd: $("setup-lead-cwd").value.trim(),
+    };
+    if (!form.name) { error("setup-error-1", "Give the lead a first name."); $("setup-lead-name").focus(); return; }
+    if (!form.engine) { error("setup-error-1", "Choose the lead's platform."); $("setup-lead-engine").focus(); return; }
+    const button = $("setup-lead-start");
+    button.disabled = true;
+    try {
+      const existing = leadSeat(), asOrchestrator = leadKind() === "orchestrator" ? { orchestratorLead: true } : {};
+      let created = false, seatId = existing && restartable(existing, state().agents) ? existing.id : null;
+      if (seatId) {
+        const changes = seatChanges(existing, { ...form, roles: existing.roles || [], instructions: existing.instructions || "" });
+        if (Object.keys(changes).length) await api(`/channels/${channelId()}/seats/${seatId}`, { action: "edit", version: existing.version, ...changes, ...asOrchestrator });
+      } else {
+        seatId = (await api(`/channels/${channelId()}/seats`, { ...form, roles: [], instructions: "", ...asOrchestrator })).id;
+        created = true;
+      }
+      await refresh();
+      const seat = seatById(seatId);
+      if (state().channel.leadSeatId !== seatId || seat.leadKind !== leadKind()) {
+        const set = await withReplace((replace) => api(`/channels/${channelId()}/seats/${seatId}`, { action: "set_lead", leadKind: leadKind(), version: seatById(seatId).version, ...(replace ? { replace: true } : {}) }));
+        if (!set) { // Kept the other orchestrator: nothing starts, and a seat made just now goes.
+          if (created) await api(`/channels/${channelId()}/seats/${seatId}`, { action: "retire", version: seatById(seatId).version }).catch(() => {});
+          await refresh();
+          return;
+        }
+        await refresh();
+      }
+      const [outcome] = await start([seatId]);
+      if (outcome?.kind === "failed") { error("setup-error-1", outcome.text); $("setup-error-1").focus(); return; }
+      showStep(2);
+      if (outcome?.kind === "manual") void openCommand(seatId);
+    } catch (e) {
+      await refresh().catch(() => {});
+      error("setup-error-1", e.message);
+      $("setup-error-1").focus();
+    } finally {
+      button.disabled = false;
+    }
   };
-  $("setup-start-lead").onclick = () => {
-    const lead = state()?.channel.leadSeatId;
-    if (!lead) { error("setup-error", "Choose and save the lead first."); return; }
-    void startFromDialog([lead], { suggestTeam: true });
+
+  // Step 2: the lead picks the team (asked now), or the Human does.
+  $("setup-step-2").onsubmit = async (event) => {
+    event.preventDefault();
+    error("setup-error-2");
+    const picked = document.querySelector("input[name=setup-path]:checked")?.value;
+    if (!picked) { error("setup-error-2", "Choose who picks the rest of the team."); document.querySelector("input[name=setup-path]")?.focus(); return; }
+    path = chosen = picked;
+    if (path === "suggest" && !state()?.teamProposal) {
+      const button = $("setup-next-2");
+      button.disabled = true;
+      try { await api(`/channels/${channelId()}/team/suggest`, { requestId: uuid() }); }
+      catch (e) { error("setup-error-2", e.code === "no_lead" ? `${leadSeat()?.name || "The lead"} isn't running, so it can't be asked. Start it from its card, or pick the team yourself.` : e.message); return; }
+      finally { button.disabled = false; }
+    }
+    showStep(3);
   };
+  $("setup-back-3").onclick = () => showStep(2);
+  // A dialog over this one (Remove, Edit, Show command) can return focus to a button
+  // that's gone by then: keep the keyboard in this view.
+  document.addEventListener("close", (event) => {
+    if (event.target === $("setup-dialog") || !$("setup-dialog").open) return;
+    setTimeout(() => { if (!$("setup-dialog").contains(document.activeElement)) (step === 3 ? $("setup-add") : $(`setup-step-${step}`).querySelector("input, button"))?.focus(); });
+  }, true);
+  $("setup-lead-command-2").onclick = $("setup-lead-command-3").onclick = () => { const lead = leadSeat(); if (lead) void openCommand(lead.id); };
+  // The setup view covers the terminal panel: close it so the Human can answer there.
+  $("setup-lead-terminal-2").onclick = $("setup-lead-terminal-3").onclick = () => {
+    const lead = leadSeat();
+    if (!lead) return;
+    $("setup-dialog").close();
+    void terminalUI.open(lead.id, { focus: true });
+  };
+  $("setup-add").onclick = () => void teamUI.open();
   $("setup-ask-again").onclick = async () => {
+    error("setup-error-3");
     try {
       await api(`/channels/${channelId()}/team/suggest`, { requestId: uuid() });
+      path = "suggest";
       $("setup-suggest-status").dataset.asked = "1";
-      setText("setup-suggest-status", "Asked the lead again. Its suggestion appears here when it arrives.");
-    } catch (e) { error("setup-error", e.message); }
+      setText("setup-suggest-status", `Asked ${leadSeat()?.name || "the lead"} again. Its suggestions are added here when they arrive.`);
+    } catch (e) { error("setup-error-3", e.message); }
   };
 
-  // The lead: set_lead or clear_lead on the seat, confirming any replacement.
-  $("setup-lead-save").onclick = async () => {
-    error("setup-error");
-    const seat = seatById($("setup-lead-seat").value);
-    const kind = document.querySelector("input[name=setup-lead-kind]:checked")?.value;
-    if (!seat) { error("setup-error", "Add a member first, then choose it as the lead."); return; }
-    if (!kind) { error("setup-error", "Choose Orchestrator or Team lead, you direct."); return; }
-    try {
-      await withReplace((replace) => api(`/channels/${channelId()}/seats/${seat.id}`, { action: "set_lead", leadKind: kind, version: seatById(seat.id).version, ...(replace ? { replace: true } : {}) }));
-      await refresh();
-      leadKey = null;
-      render();
-    } catch (e) { error("setup-error", e.message); }
-  };
-  $("setup-lead-clear").onclick = async () => {
-    error("setup-error");
-    const lead = seatById(state()?.channel.leadSeatId);
-    if (!lead) return;
-    try {
-      await api(`/channels/${channelId()}/seats/${lead.id}`, { action: "clear_lead", version: lead.version });
-      await refresh();
-      leadKey = null;
-      render();
-    } catch (e) { error("setup-error", e.message); }
-  };
-  $("setup-add-lead").onclick = $("setup-add").onclick = () => void teamUI.open();
-  for (const radio of document.querySelectorAll("input[name=setup-path]")) radio.onchange = () => render();
-
-  // The lead's suggestion: edit, keep or drop entries, then add the kept ones as members.
-  function renderProposal(proposal) {
-    const box = $("setup-proposal");
-    if (!proposal) { proposalRows = null; proposalId = null; shownProposal = null; box.replaceChildren(); return; }
-    if (proposalId !== `${proposal.id}:${proposal.version}`) {
-      proposalId = `${proposal.id}:${proposal.version}`;
-      proposalRows = (proposal.members || []).map((m) => ({ ...m, roles: m.roles || [], keep: true }));
+  // The lead's suggestion becomes planned members as it arrives, for the Human to
+  // change or remove here; nothing starts until Start team.
+  async function applyProposal(proposal) {
+    const key = `${proposal.id}:${proposal.version}`;
+    if (applying.has(key)) return;
+    applying.add(key);
+    const failed = [];
+    for (const seat of keptSeats((proposal.members || []).map((m) => ({ ...m, roles: m.roles || [], keep: true })))) {
+      try { await api(`/channels/${channelId()}/seats`, seat); }
+      catch (e) { failed.push(`${seat.name}: ${e.message}`); }
     }
-    if (shownProposal === proposalId) return;
-    shownProposal = proposalId;
+    try {
+      await api(`/channels/${channelId()}/team/proposals/${proposal.id}`, { version: proposal.version, action: "close", outcome: "applied" });
+    } catch (e) { failed.push(e.message); }
     delete $("setup-suggest-status").dataset.asked;
-    const list = node("ol", undefined, "setup-proposal-list");
-    proposalRows.forEach((row, i) => {
-      const li = node("li", undefined, "setup-proposal-entry");
-      const keep = Object.assign(document.createElement("input"), { type: "checkbox", checked: row.keep, id: `setup-keep-${i}` });
-      keep.onchange = () => { row.keep = keep.checked; };
-      const keepLabel = node("label", `Keep ${row.name || "this member"}`); keepLabel.htmlFor = keep.id;
-      const field = (label, key, attrs = {}) => {
-        const id = `setup-p${i}-${key}`;
-        const input = Object.assign(document.createElement(key === "instructions" ? "textarea" : "input"), { id, value: key === "roles" ? row.roles.join(", ") : row[key] || "", ...attrs });
-        input.oninput = () => { row[key] = key === "roles" ? parseRoles(input.value) : input.value; };
-        const l = node("label", label); l.htmlFor = id;
-        return [l, input];
-      };
-      li.append(node("div", undefined, "setup-keep"));
-      li.firstChild.append(keep, keepLabel);
-      if (row.reason) li.append(node("p", `Why: ${row.reason}`, "channel-help"));
-      li.append(...field("Name", "name", { maxLength: 40 }), ...field("Roles", "roles", { maxLength: 100 }), ...field("Instructions", "instructions", { rows: 3, maxLength: 8000 }));
-      const grid = node("div", undefined, "seat-engine-row");
-      for (const [label, key] of [["Platform", "engine"], ["Model", "model"], ["Thinking level", "effort"]]) {
-        const cell = node("div"); cell.append(...field(label, key, { maxLength: 200 })); grid.append(cell);
-      }
-      li.append(grid, ...field("Working directory", "requestedCwd", { placeholder: "Blank: a folder Council makes for this member", spellcheck: false }));
-      if (row.folderMissing) li.append(node("p", "This folder doesn't exist yet. Choose another, or create it first.", "setup-warning"));
-      list.append(li);
-    });
-    const actions = node("div", undefined, "setup-row");
-    const apply = node("button", "Add the kept members", "primary"); apply.type = "button";
-    apply.onclick = () => void applyProposal(proposal, "applied");
-    const discard = node("button", "Discard the suggestion"); discard.type = "button";
-    discard.onclick = () => void applyProposal(proposal, "discarded");
-    actions.append(apply, discard);
-    box.replaceChildren(node("p", proposal.summary || "The lead suggests:", "setup-proposal-summary"), list, actions);
-  }
-  async function applyProposal(proposal, outcome) {
-    error("setup-error");
-    try {
-      if (outcome === "applied") {
-        const kept = keptSeats(proposalRows);
-        if (!kept.length) throw new Error("Keep at least one member, or discard the suggestion.");
-        for (const seat of kept) await api(`/channels/${channelId()}/seats`, seat);
-      }
-      await api(`/channels/${channelId()}/team/proposals/${proposal.id}`, { version: proposal.version, action: "close", outcome });
-      await refresh();
-      render();
-    } catch (e) {
-      // Some kept members may already be added; the list shows what's on the team now.
-      await refresh().catch(() => {});
-      error("setup-error", e.message);
-    }
+    $("setup-suggest-status").dataset.summary = proposal.summary || "";
+    await refresh().catch(() => {});
+    if (failed.length) error("setup-error-3", `Some suggested members couldn't be added. ${failed.join(" ")}`);
   }
 
   // Where each member will run, asked of the server without reserving anything.
@@ -317,109 +391,122 @@ export function createSetupUI({ api, node, getState, getChannelId, isHalted, ref
       if (previewKey !== key) return;
       previews = new Map((result.seats || []).map((p) => [p.seatId, p]));
     } catch {
-      previews = new Map(); // Not offered yet, or failed: the general line stands.
+      previews = new Map(); // Failed: the general line stands.
     }
-    rowsKey = null;
-    renderPreview();
+    membersKey = null;
+    renderMembers();
   }
 
-  function renderPreview() {
-    const s = state(), agents = s?.agents || [];
-    const ready = seats().filter((seat) => startable(seat, agents));
-    const leadId = s?.channel.leadSeatId;
-    // A seat's settings or the lead changing asks where it runs again.
+  function renderMembers() {
+    const s = state(), agents = s?.agents || [], team = others();
+    const ready = team.filter((seat) => startable(seat, agents));
     void loadPreviews(ready.map((seat) => seat.id), JSON.stringify(ready.map((seat) => [seat.id, seat.version])));
-    const key = JSON.stringify([ready.map((seat) => [seat.id, seat.version, seat.leadKind]), leadId, seats().length]);
-    const count = () => {
-      const ticked = ready.filter((seat) => !unticked.has(seat.id)).length;
-      $("setup-start").disabled = !ticked || isHalted();
-      setText("setup-start", ticked > 1 ? `Start ${ticked} members` : "Start");
-    };
-    count();
-    if (key === rowsKey) return;
-    rowsKey = key;
-    $("setup-preview").replaceChildren(...ready.map((seat) => {
-      const li = node("li", undefined, "setup-preview-row");
-      const box = Object.assign(document.createElement("input"), { type: "checkbox", value: seat.id, checked: !unticked.has(seat.id), id: `setup-start-${seat.id}` });
-      box.onchange = () => { if (box.checked) unticked.delete(seat.id); else unticked.add(seat.id); count(); };
-      const label = node("label", undefined); label.htmlFor = box.id;
-      label.append(node("strong", seat.name), seat.id === leadId ? ` · ${leadLabel(seat.leadKind)}` : "");
+    $("setup-start").disabled = !ready.length || isHalted();
+    setText("setup-start", ready.length > 1 ? `Start team (${ready.length})` : ready.length ? "Start team (1)" : "Start team");
+    const key = JSON.stringify([team.map((seat) => [seat.id, seat.version, seat.run?.state, seat.run?.expired, startable(seat, agents)]), [...previews.keys()]]);
+    if (key === membersKey) return;
+    membersKey = key;
+    $("setup-members").replaceChildren(...team.map((seat) => {
+      const li = node("li", undefined, "setup-member");
+      const head = node("div", undefined, "setup-member-head");
+      head.append(node("strong", seat.name), (seat.roles || []).length ? node("span", ` · ${seat.roles.join(", ")}`) : "");
       const facts = node("div", undefined, "setup-facts");
       facts.append(node("small", `${seat.engine || "Platform not set"} · ${seat.model || "default model"} · Thinking: ${seat.effort || "default"}`),
-        node("small", `Folder: ${previews.get(seat.id)?.folder || seat.cwd || "a folder Council makes for this member"}`),
-        node("small", whereLine(previews.get(seat.id))));
-      li.append(box, label, facts);
+        node("small", `Folder: ${seat.requestedCwd ? previews.get(seat.id)?.folder || seat.cwd : "a folder Council makes for this member"}`),
+        node("small", startable(seat, agents) ? whereLine(previews.get(seat.id)) : runLine(seat.run)?.text || "Running"));
+      const actions = node("div", undefined, "setup-member-actions");
+      const edit = node("button", "Edit"); edit.type = "button"; edit.setAttribute("aria-label", `Edit ${seat.name}`);
+      edit.onclick = () => void teamUI.open(seat);
+      actions.append(edit);
+      if (startable(seat, agents)) {
+        const remove = node("button", "Remove"); remove.type = "button"; remove.setAttribute("aria-label", `Remove ${seat.name} from the team`);
+        remove.onclick = () => teamUI.retire(seat);
+        actions.append(remove);
+      }
+      li.append(head, actions, facts);
       return li;
     }));
-    if (!ready.length) $("setup-preview").append(node("li", seats().length ? "Everyone on the team is starting or running." : "Nobody to start yet. Add members above.", "channel-help"));
+    if (!team.length) $("setup-members").append(node("li", "No members yet.", "channel-help setup-empty"));
+    // A removed member's button is gone: keep the keyboard in the view, not on the page.
+    const covered = ["channel-confirm-dialog", "seat-dialog", "start-command-dialog"].some((id) => $(id)?.open);
+    if ($("setup-dialog").open && !covered && (document.activeElement === document.body || !document.activeElement)) $("setup-add").focus();
   }
 
   function render() {
     if (!$("setup-dialog").open) return;
     const s = state();
     if (!s) return;
-    const all = seats(), leadId = s.channel.leadSeatId, lead = seatById(leadId);
-    const halted = isHalted();
-    // 1. Lead: the saved lead is shown again only when it, or the team, changes.
-    const nextLeadKey = JSON.stringify([all.map((seat) => [seat.id, seat.name]), leadId, lead?.leadKind]);
-    if (nextLeadKey !== leadKey) {
-      leadKey = nextLeadKey;
-      const chosen = $("setup-lead-seat").value;
-      $("setup-lead-seat").replaceChildren(...(all.length ? all.map((seat) => new Option(seat.name, seat.id)) : [new Option("Add a member first", "")]));
-      $("setup-lead-seat").value = leadId || (all.some((seat) => seat.id === chosen) ? chosen : all[0]?.id || "");
-      for (const radio of document.querySelectorAll("input[name=setup-lead-kind]")) radio.checked = radio.value === lead?.leadKind;
+    const lead = leadSeat(), halted = isHalted();
+    if (halted) error(`setup-error-${step}`, "The project is stopped. Use Continue to bring the team back.");
+    $("setup-lead-start").disabled = halted;
+    // The lead by the name it goes by once joined (an orchestrator takes the Settings name).
+    const name = (s.agents || []).find((a) => a.seatId === lead?.id && !a.leftAt)?.name || lead?.name || "the lead";
+    const role = leadLabel(lead?.leadKind);
+    const leadLine = lead ? [name, role.toLowerCase() === name.toLowerCase() ? "" : role, runLine(lead.run)?.text || "running"].filter(Boolean).join(" · ") : "";
+    const waitingForPaste = runLine(lead?.run)?.action === "command";
+    const inTerminal = lead?.run?.mode === "terminal" && !lead?.agentId && lead.run.state === "starting";
+    for (const n of [2, 3]) { $(`setup-lead-terminal-${n}`).hidden = !inTerminal; $(`setup-lead-terminal-help-${n}`).hidden = !inTerminal; }
+    if (step === 2) {
+      setText("setup-lead-status", leadLine);
+      $("setup-lead-command-2").hidden = !waitingForPaste;
+      setText("setup-suggest-title", `${name[0].toUpperCase()}${name.slice(1)} picks the team.`);
     }
-    setText("setup-lead-current", lead ? `Lead: ${lead.name} · ${leadLabel(lead.leadKind)}` : "No lead yet. Until there is one, the oldest member present leads, without orchestrator powers.");
-    $("setup-lead-clear").hidden = !lead;
-    // 2. The rest of the team
-    const suggest = document.querySelector("input[name=setup-path]:checked")?.value === "suggest";
-    $("setup-manual").hidden = suggest;
-    $("setup-suggest").hidden = !suggest;
-    const others = all.filter((seat) => seat.id !== leadId);
-    const nextMembersKey = JSON.stringify([others.map((seat) => [seat.id, seat.version, seat.name, seat.engine, seat.model, seat.cwd]), !!lead]);
-    if (nextMembersKey !== membersKey) {
-      membersKey = nextMembersKey;
-      $("setup-members").replaceChildren(...others.map((seat) => {
-        const li = node("li", undefined, "setup-member");
-        li.append(node("strong", seat.name), node("small", ` ${seat.engine || ""} · ${seat.model || "default model"} · ${seat.cwd || "Council folder"}`));
-        const edit = node("button", "Edit"); edit.type = "button"; edit.setAttribute("aria-label", `Edit ${seat.name}`);
-        edit.onclick = () => void teamUI.open(seat);
-        const remove = node("button", "Remove"); remove.type = "button"; remove.setAttribute("aria-label", `Remove ${seat.name} from the team`);
-        remove.onclick = () => teamUI.retire(seat);
-        li.append(edit, remove);
+    if (step !== 3) return;
+    setText("setup-team-lead", leadLine && `Lead: ${leadLine}`);
+    $("setup-lead-command-3").hidden = !waitingForPaste;
+    const proposal = s.teamProposal;
+    if (proposal && path === "suggest") void applyProposal(proposal);
+    const leadJoined = !!lead?.agentId;
+    $("setup-ask-again").hidden = !leadJoined || !!proposal;
+    $("setup-ask-again").textContent = `Ask ${name} again`;
+    const status = $("setup-suggest-status");
+    const everyoneStarted = others().length && !others().some((seat) => startable(seat, s.agents));
+    if (!status.dataset.asked) setText("setup-suggest-status", everyoneStarted ? "Everyone on the team has been started. Add more members here, or close this view."
+      : path !== "suggest" ? "Add the members you want. Nothing starts until Start team."
+      : proposal ? `Adding ${name}'s suggestions…`
+      : status.dataset.summary != null || others().length ? `${status.dataset.summary ? status.dataset.summary + " " : ""}Change or remove anyone, or add more, then press Start team.`
+      : leadJoined ? `Waiting for ${name}'s suggestions. They're added here when they arrive; you can add members yourself meanwhile.`
+      : `Waiting for ${name} to join. It will then suggest the team, and its suggestions are added here.`);
+    renderMembers();
+  }
+
+  // Start team: every member not yet started. The lead is already running.
+  $("setup-step-3").onsubmit = async (event) => {
+    event.preventDefault();
+    error("setup-error-3");
+    const ids = others().filter((seat) => startable(seat, state().agents)).map((seat) => seat.id);
+    if (!ids.length) { error("setup-error-3", "Add at least one member to start."); return; }
+    $("setup-start").disabled = true;
+    try {
+      const outcomes = await start(ids);
+      $("setup-results").replaceChildren(...outcomes.map((o) => {
+        const li = node("li", o.text, `setup-result is-${o.kind}`);
+        if (o.kind === "manual") {
+          const show = node("button", "Show command"); show.type = "button";
+          show.onclick = () => void openCommand(o.seatId);
+          li.append(" ", show);
+        }
         return li;
       }));
-      if (!others.length) $("setup-members").append(node("li", lead ? "No other members yet." : "No members yet.", "channel-help"));
-    }
-    const leadRunning = lead && !startable(lead, s.agents);
-    $("setup-start-lead").disabled = !lead || leadRunning || halted;
-    $("setup-ask-again").hidden = !leadRunning;
-    if (!$("setup-suggest-status").dataset.asked) setText("setup-suggest-status", !lead ? "Choose and save the lead first."
-      : !leadRunning ? `Start lead starts only ${lead.name}.`
-      : s.teamProposal ? "" : `Waiting for ${lead.name}'s suggestion. It appears here when it arrives; you can also add members by hand.`);
-    renderProposal(s.teamProposal); // Shown only on the suggestion path; edits survive switching paths.
-    // 3. Preview and Start
-    if (halted) error("setup-error", "The project is stopped. Use Continue to bring the team back.");
-    renderPreview();
-  }
+      ($("setup-results").querySelector("button") || $("setup-results")).focus();
+    } catch (e) { error("setup-error-3", e.message); $("setup-error-3").focus(); }
+    finally { membersKey = null; render(); }
+  };
 
   // Closing returns focus to what opened the view (Set up team, unless told otherwise).
   let returnTo = null;
   $("setup-dialog").addEventListener("close", () => { if (returnTo?.isConnected && !returnTo.hidden) setTimeout(() => returnTo.focus()); });
   function open({ returnFocus } = {}) {
     returnTo = returnFocus || document.activeElement;
-    error("setup-error");
     $("setup-results").replaceChildren();
-    previewKey = ""; leadKey = membersKey = rowsKey = shownProposal = null;
-    unticked.clear();
+    previewKey = ""; membersKey = null; path = "suggest"; chosen = null;
     delete $("setup-suggest-status").dataset.asked;
+    delete $("setup-suggest-status").dataset.summary;
     const s = state();
-    // A lead that's already running and a suggestion waiting mean the suggestion path.
-    const suggest = !!s?.teamProposal;
-    for (const radio of document.querySelectorAll("input[name=setup-path]")) radio.checked = radio.value === (suggest ? "suggest" : "manual");
+    const next = setupStep(leadSeat(), others(), s?.teamProposal, s?.agents);
     $("setup-dialog").showModal();
-    render();
-    $("setup-lead-seat").focus();
+    if (next === 1) void fillLeadForm();
+    showStep(next);
   }
 
   // The command to paste for a member Council doesn't run itself.

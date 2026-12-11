@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { keptSeats, leadLabel, orchestratorLabel, parseRoles, runLine, startOutcome, startable, whereLine } from "../web/channel-setup.js";
+import { inviteWelcome, keptSeats, leadLabel, orchestratorLabel, parseRoles, runLine, setupStep, startOutcome, restartable, startable, whereLine } from "../web/channel-setup.js";
 
 // The setup view's wording and choices (team-setup-contract.md, "Setup view shapes").
 
@@ -51,6 +51,12 @@ test("only seats Council can start, with nothing running for them, are startable
   assert.equal(startable(seat(), [{ seatId: "s", leftAt: null }]), false);
   assert.equal(startable(seat(), [{ seatId: "s", leftAt: 9 }]), true);
   assert.equal(startable(null), false);
+  const unused = seat({ hostKind: "manual", run: { state: "starting", mode: "manual" } });
+  assert.equal(startable(unused), false, "Start team leaves an unused prompt alone");
+  assert.equal(restartable(unused), true, "one seat's unused paste-a-command start can be replaced");
+  assert.equal(restartable(seat({ hostKind: "terminal", run: { state: "starting", mode: "terminal" } })), false, "a Council terminal start can't");
+  assert.equal(restartable(unused, [{ seatId: "s", leftAt: null }]), false, "nor a seat whose member joined");
+  assert.equal(setupStep(unused), 1, "setup goes back to choosing the lead");
 });
 
 test("the lead's role and the running orchestrator are named the way the spec does", () => {
@@ -74,4 +80,46 @@ test("the kept entries of a suggestion become seats as edited", () => {
     { name: "Pia", roles: ["review"], instructions: "", engine: "claude", model: "", effort: "", requestedCwd: "" },
   ]);
   assert.deepEqual(parseRoles(" Front End, , UX "), ["Front End", "UX"]);
+});
+
+test("a reopened setup view starts on the lead until it has started, then on who picks, then on the team", () => {
+  const lead = { id: "L", hostKind: "planned", run: null };
+  assert.equal(setupStep(null), 1, "no lead yet");
+  assert.equal(setupStep(lead), 1, "a lead that hasn't started");
+  assert.equal(setupStep({ ...lead, run: { state: "failed" } }), 1, "a lead whose start failed");
+  const running = { ...lead, hostKind: "terminal", run: { state: "starting", mode: "terminal" } };
+  assert.equal(setupStep(running), 2, "the lead is starting: choose who picks the team");
+  assert.equal(setupStep({ ...lead, hostKind: "terminal", agentId: "a" }, [], null, [{ id: "a", seatId: "L" }]), 2, "a joined lead");
+  assert.equal(setupStep(running, [{ id: "B" }]), 3, "members already on the team");
+  assert.equal(setupStep(running, [], { id: "p" }), 3, "a suggestion waiting");
+});
+
+test("the thinking level is a list of the chosen model's levels, whatever is selected now", async () => {
+  const { effortOptions } = await import("../web/channel-team.js");
+  const catalog = [{ id: "codex", models: [
+    { id: "big", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium", isDefault: true },
+    { id: "small", efforts: ["low", "high"] },
+  ] }];
+  const values = (opts) => opts.map((o) => o.value);
+  assert.deepEqual(values(effortOptions(catalog, "codex", "big", "xhigh")), ["", "low", "medium", "high", "xhigh"], "a chosen level doesn't hide the others");
+  assert.equal(effortOptions(catalog, "codex", "big")[0].label, "Default (medium)");
+  assert.deepEqual(values(effortOptions(catalog, "codex", "", "")), ["", "low", "medium", "high", "xhigh"], "no model: the default model's levels");
+  assert.deepEqual(values(effortOptions(catalog, "codex", "small", "")), ["", "low", "high"]);
+  const kept = effortOptions(catalog, "codex", "small", "xhigh");
+  assert.deepEqual(kept[0], { value: "xhigh", label: "xhigh (not offered by this model)" }, "a saved level stays visible");
+  assert.deepEqual(values(effortOptions([], "codex", "big", "")), [""], "nothing listed: Default only");
+  const claude = [{ id: "claude", models: [{ id: "default", efforts: ["low", "high"] }, { id: "opus", efforts: ["low", "high", "max"] }] }];
+  assert.deepEqual(values(effortOptions(claude, "claude", "", "")), ["", "low", "high"], "a model named default is the default");
+  const agy = [{ id: "agy", models: [{ id: "a-high", efforts: ["high"] }, { id: "a-low", efforts: ["low"] }] }];
+  assert.deepEqual(values(effortOptions(agy, "agy", "", "")), ["", "high", "low"], "no default model: every level the platform lists");
+});
+
+test("the invite-your-agents banner shows only for a channel with no team yet", () => {
+  const base = { readOnly: false, active: [], orchestratorId: null, seats: [] };
+  assert.equal(inviteWelcome(base), true, "an empty channel");
+  assert.equal(inviteWelcome({ ...base, seats: [{ id: "s1", retiredAt: null }] }), false, "a team is being set up");
+  assert.equal(inviteWelcome({ ...base, seats: [{ id: "s1", retiredAt: 5 }] }), true, "only retired seats");
+  assert.equal(inviteWelcome({ ...base, active: [{ id: "a1" }] }), false, "someone joined");
+  assert.equal(inviteWelcome({ ...base, active: [{ id: "o" }], orchestratorId: "o" }), true, "only the orchestrator");
+  assert.equal(inviteWelcome({ ...base, readOnly: true }), false, "an ended channel");
 });

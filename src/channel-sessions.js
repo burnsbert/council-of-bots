@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { retroRequest } from "./channel-session-report.js";
 import { fail } from "./store.js";
 import { channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { teamLeadDuty } from "./channel-team-lead.js";
@@ -250,7 +251,7 @@ export class ChannelSessions {
     p.busy = true;
     try {
       const input = stopping
-        ? { control:"wrap-up", grant, task:"Stop for now. Return JSON with your finished work, inProgress, nextStep, files and blockers as strings. Start no new work." }
+        ? { control:"wrap-up", grant, task:`Stop for now. Return JSON with your finished work, inProgress, nextStep, files and blockers as strings.${c.periods.lastStop(id)?.retro ? ` Also include wentWell, wentPoorly, councilIssues and suggestion as strings. ${retroRequest}` : ""} Start no new work.` }
         : { control:"reconnect", reconnect, task:"The Human pressed Continue. Confirm your actual working directory and native session ID if exposed. Return JSON with actualCwd, nativeSessionId and attemptId for the current attempt." };
       const raw = await p.session.turn(JSON.stringify(input));
       if (this.closed || p.ending || p.stopped) return;

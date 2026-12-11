@@ -219,6 +219,14 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
     return card;
   }
   return {
+    // Opens one of the channel's files by its ID, such as a session report.
+    async open(fileId) {
+      const id = getState()?.channel.id;
+      if (!files.some((f) => f.id === fileId) && id) await load(id);
+      const file = files.find((f) => f.id === fileId);
+      if (file) await preview(file);
+      else toast("That file isn't in the channel's files any more.");
+    },
     // Called on every channel refresh. The list walks the channel folder, so
     // while the tab is closed it is fetched at most every 30 seconds, for the count.
     render(visible) {

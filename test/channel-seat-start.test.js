@@ -63,8 +63,15 @@ test("Start reserves each seat once, reports per seat, replays a repeated reques
   const reused = await call("/seats/start", { requestId: "req-1", seatIds: [ada.id] });
   assert.equal(reused.status, 409);
   assert.equal(reused.data.code, "different_request");
+  // A paste-a-command start nobody used doesn't lock the seat: starting again replaces it.
+  const oldJoin = c.launch.joinFile(a.startId);
   const again = await call("/seats/start", { requestId: "req-2", seatIds: [ada.id] });
-  assert.equal(again.data.results[0].code, "already_running");
+  assert.equal(again.data.results[0].mode, "manual", JSON.stringify(again.data));
+  assert.notEqual(again.data.results[0].startId, a.startId);
+  assert.deepEqual({ ...c.get("SELECT state,reason FROM channel_seat_runs WHERE id=?", a.startId) },
+    { state: "failed", reason: "Replaced by a new start" });
+  assert.equal(existsSync(oldJoin), false, "the old prompt's join file is gone");
+  assert.equal((await call("/seats/start", { requestId: "req-3", seatIds: [ada.id] })).data.results[0].mode, "manual", "and again");
 
   const command = await call(`/seats/${ada.id}/start-command`);
   assert.equal(command.status, 200);
@@ -228,4 +235,42 @@ test("the claim reply carries the Human's instructions, and the member rereads t
   assert.match((await call("", undefined, token)).data.self.instructions, /accessibility/, "still there on a later read");
   const invited = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "claude", sessionName: "zed" });
   assert.equal((await call("", undefined, invited.token)).data.self.instructions, undefined, "an invited member has none");
+});
+
+test("asking a lead that is still starting for a team adds the ask to its start, and it arrives when the lead joins", async (t) => {
+  const { c, id, call, ada, ben } = await fixture(t);
+  assert.equal((await call(`/seats/${ada.id}`, { action: "set_lead", leadKind: "directed", version: ada.version })).status, 200);
+  assert.equal((await call("/team/suggest", { requestId: "early" })).data.code, "no_lead", "nothing started: nobody to ask");
+  const start = (await call("/seats/start", { requestId: "lead", seatIds: [ada.id] })).data.results[0];
+  assert.doesNotMatch((await call(`/seats/${ada.id}/start-command`)).data.instructions, /channel_team_propose/, "started without the ask");
+
+  const asked = await call("/team/suggest", { requestId: "pick" });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.equal(asked.data.deferred, true);
+  assert.equal((await call("/team/suggest", { requestId: "pick" })).status, 200, "a repeated request is the same request");
+  assert.equal(c.all("SELECT 1 FROM channel_events WHERE channelId=? AND type='team.suggestion-requested'", id).length, 0, "no event for a member that doesn't exist yet");
+  assert.match((await call(`/seats/${ada.id}/start-command`)).data.instructions, /channel_team_propose/);
+  assert.doesNotMatch((await call(`/seats/${ada.id}/start-command`)).data.prompt, /channel_team_propose/, "the command line is unchanged");
+
+  const joined = await claimSeat({ joinFile: c.launch.joinFile(start.startId), engine: "claude", sessionName: "ada", actualCwd: ada.cwd });
+  assert.match(joined.self.instructions, /channel_team_propose/, "the joining lead is told to propose a team");
+  // Once joined, asking again is the usual targeted wake-up.
+  assert.equal((await call("/team/suggest", { requestId: "again" })).data.deferred, undefined);
+  assert.equal(c.get("SELECT recipientId FROM channel_events WHERE channelId=? AND type='team.suggestion-requested'", id).recipientId, joined.self.id);
+  void ben;
+});
+
+test("the orchestrator lead's seat may take the orchestrator name; any other seat still can't", async (t) => {
+  const { c, call } = await fixture(t);
+  const { orchestratorName } = await import("../src/settings.js");
+  const name = orchestratorName(c.root);
+  const refused = await call("/seats", { name, engine: "claude" });
+  assert.ok([400, 409].includes(refused.status), JSON.stringify(refused.data));
+  const lead = await call("/seats", { name, engine: "claude", orchestratorLead: true });
+  assert.equal(lead.status, 201, JSON.stringify(lead.data));
+  assert.equal(lead.data.name, name);
+  const other = (await call("/seats", { name: "Lena", engine: "claude" })).data;
+  const renamed = await call(`/seats/${other.id}`, { action: "edit", version: other.version, name });
+  assert.ok([400, 409].includes(renamed.status), "an edit without the flag is refused too");
+  assert.equal((await call(`/seats/${other.id}`, { action: "edit", version: other.version, name: "Human", orchestratorLead: true })).status, 400, "the flag allows only the orchestrator name");
 });

@@ -164,3 +164,50 @@ test("Start lead on the suggestion path asks the lead seat, and only it, to prop
   assert.doesNotMatch((await call(`/seats/${ada.id}/start-command`)).data.prompt, /channel_team_propose/);
   void ben;
 });
+
+test("the start preview says where each seat will run, using Start's checks, and reserves nothing", async (t) => {
+  const started = [];
+  const host = { available: () => ({ available: true }), start: (spec) => started.push(spec), browserSummary: () => null, on() {}, emit() {} };
+  const { c, call, ada, ben } = await fixture(t, { baseline: "2.1.345", host });
+  const preview = await call(`/seats/start-preview?seatIds=${ada.id},${ben.id}`);
+  assert.equal(preview.status, 200, JSON.stringify(preview.data));
+  const [a, b] = preview.data.seats;
+  assert.deepEqual([a.seatId, a.mode, a.tool, a.version, a.folder], [ada.id, "terminal", "claude", "2.1.345", ada.cwd]);
+  assert.match(a.testedOn, /2\.1\.345/);
+  assert.deepEqual([b.seatId, b.code], [ben.id, "not_installed"]);
+  assert.equal(started.length, 0);
+  assert.equal(c.get("SELECT COUNT(*) AS n FROM channel_seat_runs").n, 0, "nothing reserved");
+  host.available = () => ({ available: false, reason: "No terminals here" });
+  const manual = (await call(`/seats/start-preview?seatIds=${ada.id}`)).data.seats[0];
+  assert.deepEqual([manual.mode, manual.reason], ["manual", "No terminals here: start it yourself and paste the prompt"]);
+  const { invite } = c.channel(c.get("SELECT channelId FROM channel_seats WHERE id=?", ada.id).channelId);
+  const member = c.join(c.get("SELECT channelId FROM channel_seats WHERE id=?", ada.id).channelId, { invite, name: "Zed", engine: "claude", sessionName: "zed" });
+  assert.equal((await call(`/seats/start-preview?seatIds=${ada.id}`, undefined, member.token)).status, 403);
+});
+
+test("the Human's snapshot names the orchestrator's kind and the open team proposal", async (t) => {
+  const { c, id, call, ada } = await fixture(t);
+  assert.equal((await call("")).data.orchestratorKind, null);
+  const seat = c.seats.get(id, ada.id);
+  await call(`/seats/${ada.id}`, { action: "set_lead", leadKind: "orchestrator", version: seat.version });
+  let snap = (await call("")).data;
+  assert.equal(snap.orchestratorKind, "terminal");
+  assert.equal(snap.fileAccess, undefined);
+  assert.equal(snap.teamProposal, null);
+  c.run("INSERT INTO channel_team_proposals VALUES('p1',?,?,'a1',1,'Team','[{\"name\":\"Cy\"}]','superseded',1,2)", id, ada.id);
+  c.run("INSERT INTO channel_team_proposals VALUES('p2',?,?,'a1',1,'Team','[{\"name\":\"Di\"}]','open',3,NULL)", id, ada.id);
+  snap = (await call("")).data;
+  assert.equal(snap.teamProposal.id, "p2");
+  assert.deepEqual(snap.teamProposal.members, [{ name: "Di" }]);
+  c.run("UPDATE channel_team_proposals SET state='applied' WHERE id='p2'");
+  assert.equal((await call("")).data.teamProposal, null, "a closed proposal isn't open");
+  const hidden = c.join(id, { name: "Hector", engine: "claude" }, true);
+  await call(`/seats/${ada.id}`, { action: "clear_lead", version: c.seats.get(id, ada.id).version });
+  c.orchestrator(id, hidden.self.id);
+  snap = (await call("")).data;
+  assert.equal(snap.orchestratorKind, "hidden");
+  assert.equal(typeof snap.fileAccess, "string");
+  const member = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "claude", sessionName: "zed" });
+  const theirs = (await call("", undefined, member.token)).data;
+  assert.equal(theirs.teamProposal, undefined, "agents don't get the proposal in their snapshot");
+});

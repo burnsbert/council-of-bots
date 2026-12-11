@@ -5,7 +5,7 @@ import { accessInstructions, readChannelAccess } from "./channel-access.js";
 import { readLinkHelp, readUnread } from "./channel-read-link.js";
 import { startNotificationHelper } from "./notification-client.js";
 import { notificationEngine } from "./channel-notifications.js";
-import { humanAddress, taskPrefix } from "./settings.js";
+import { fileAccess, humanAddress, taskPrefix } from "./settings.js";
 import { channelInstructions, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { channelFolder } from "./session-access.js";
@@ -163,7 +163,13 @@ export async function channelHttp({
     if (!action) {
       const snapshot = channels.snapshot(id, agent);
       if (isBrowser) snapshot.terminalAvailability = terminalHost.available();
-      if (isHuman) for (const seat of snapshot.seats) seat.run = channels.launch.runView(seat.id);
+      if (isHuman) {
+        for (const seat of snapshot.seats) seat.run = channels.launch.runView(seat.id);
+        // The setup view's open proposal and the orchestrator's kind (team-setup-contract.md section 6, 2).
+        snapshot.teamProposal = channels.proposals.list(id).filter((p) => p.state === "open").at(-1) ?? null;
+        snapshot.orchestratorKind = channels.lead.kind(id);
+        if (snapshot.orchestratorKind === "hidden") snapshot.fileAccess = fileAccess(channels.root);
+      }
       if (isBrowser) for (const seat of snapshot.seats) {
         seat.terminal = terminalHost.browserSummary(id, seat.id);
         if (seat.hostKind === "invited" && seat.cwdOwner === "council") seat.folderObservation = channels.periods.folderObservation(seat);
@@ -173,6 +179,11 @@ export async function channelHttp({
       return true;
     }
     if (action === "team/proposals") { json(res, 200, { proposals: channels.proposals.list(id) }); return true; }
+    if (action === "seats/start-preview") {
+      human();
+      json(res, 200, await channels.launch.preview(id, String(url.searchParams.get("seatIds") || "").split(",").filter(Boolean).slice(0, 50)));
+      return true;
+    }
     if (/^seats\/[a-f0-9-]{36}\/start-command$/i.test(action)) { human(); json(res, 200, channels.launch.startCommand(id, action.split("/")[1])); return true; }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
     if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }

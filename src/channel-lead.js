@@ -15,6 +15,13 @@ export class ChannelLead {
     const seat = ch.leadSeatId ? c.get("SELECT * FROM channel_seats WHERE id=? AND retiredAt IS NULL", ch.leadSeatId) : null;
     return { orchestrator, seat };
   }
+  // How the orchestrator runs: hidden (Launch orchestrator), terminal (its own
+  // session and approvals, started by Council or joined), or null.
+  kind(channelId) {
+    const { orchestrator, seat } = this.current(channelId);
+    if (orchestrator) return orchestrator.managed ? "hidden" : "terminal";
+    return seat?.leadKind === "orchestrator" ? "terminal" : null;
+  }
   // Unassign whoever holds the orchestrator role or seat. A replaced Council-started
   // orchestrator's terminal is returned for the caller to close after the transaction.
   release(channelId, orchestrator, seat) {

@@ -253,7 +253,8 @@ export class ChannelLaunch {
       channelId, requestId, asked, JSON.stringify(results));
     return { requestId, results };
   }
-  async startSeat(channelId, seatId, requestId, { attemptId = null, suggestTeam = false } = {}) {
+  // Start's checks and plan, shared with the preview; reserves nothing.
+  async planSeat(channelId, seatId, { attemptId = null, suggestTeam = false, startId = randomUUID() } = {}) {
     const c = this.channels, seat = c.seats.get(channelId, seatId);
     if (seat.retiredAt != null) refuse(409, "retired_seat", "This seat was removed");
     if (seat.hostKind === "invited" || seat.hostKind === "managed") refuse(409, "not_startable", `${seat.name} joins on its own; Council doesn't start it`);
@@ -263,7 +264,7 @@ export class ChannelLaunch {
     const model = !seat.model ? null : !tool.models?.length ? { resolvedModel: seat.model }
       : tool.models.find((m) => m.id === seat.model || m.model === seat.model) ?? null;
     if (seat.model && !model) refuse(409, "unknown_model", `Model ${seat.model} is not offered by ${seat.engine} here; pick another model`);
-    const startId = randomUUID(), joinFile = this.joinFile(startId);
+    const joinFile = this.joinFile(startId);
     // Section 6: only the lead seat, started on the suggestion path, is asked for a team.
     const suggest = suggestTeam && c.channel(channelId).leadSeatId === seatId;
     const prompt = this.prompt(channelId, seat, joinFile, suggest);
@@ -275,9 +276,29 @@ export class ChannelLaunch {
     const host = c.terminalHost, available = plan.mode === "terminal" ? host?.available?.() ?? { available: false, reason: "Council terminals aren't available" } : null;
     const mode = plan.mode === "terminal" && available.available ? "terminal" : "manual";
     const reason = mode === "manual" ? (plan.reason || `${available.reason}: start it yourself and paste the prompt`) : null;
+    return { seat, tool, plan, mode, reason, suggest };
+  }
+  // GET seats/start-preview: where each seat would run, before anything starts.
+  async preview(channelId, seatIds) {
+    const seats = [];
+    for (const seatId of new Set(seatIds)) {
+      try {
+        const { seat, tool, plan, mode, reason } = await this.planSeat(channelId, seatId);
+        seats.push({ seatId, mode, reason, tool: seat.engine, version: tool.version ?? null, testedOn: mode === "terminal" ? plan.testedOn : null, folder: seat.cwd });
+      } catch (error) {
+        if (!error.details?.code && error.status !== 404) throw error;
+        seats.push({ seatId, code: error.details?.code ?? "not_found", error: error.message });
+      }
+    }
+    return { seats };
+  }
+  async startSeat(channelId, seatId, requestId, { attemptId = null, suggestTeam = false } = {}) {
+    const c = this.channels, startId = randomUUID();
+    const { seat, tool, plan, mode, reason, suggest } = await this.planSeat(channelId, seatId, { attemptId, suggestTeam, startId });
     await this.reserve(channelId, seatId, { requestId, startId, attemptId, suggestTeam: suggest, cliVersion: tool.version ?? null, mode, tool: seat.engine, reason,
       launchMode: mode === "terminal" ? plan.launchMode : "fresh", requestedNativeId: mode === "terminal" ? plan.requestedNativeId : null });
     if (mode === "manual") return { seatId, startId, mode, reason };
+    const host = c.terminalHost;
     try {
       await host.start({ channelId, seatId, launchId: startId, executable: plan.executable, argv: plan.argv, cwd: plan.cwd, env: childEnvironment() });
     } catch (error) {

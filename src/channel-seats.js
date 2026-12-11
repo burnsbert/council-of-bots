@@ -206,7 +206,7 @@ export class ChannelSeats {
   }
   // The only place a member's Council-created folder is deleted with its contents.
   // A folder where git shows unsaved work is kept and named instead (COB-35).
-  cleanup(channelId, rows) {
+  async cleanup(channelId, rows) {
     const kept = [];
     if (!rows.length) return { pending: false, kept };
     if (!this.ownedParents(channelId, false)) return { pending: true, kept };
@@ -214,14 +214,17 @@ export class ChannelSeats {
     for (const row of rows) {
       const path = this.directory(channelId, row.id);
       if (this.directoryIdentity(path) !== row.directoryIdentity) { pending = true; continue; }
-      const reason = this.workInFolder(path);
-      if (reason) kept.push({ path, reason });
-      else rmSync(path, { recursive: true });
+      const reason = await this.workInFolder(path);
+      if (reason) { kept.push({ path, reason }); continue; }
+      // The check waited on git: delete only the folder it checked (COB-37).
+      if (!this.ownedParents(channelId, false) || this.directoryIdentity(path) !== row.directoryIdentity) { pending = true; continue; }
+      rmSync(path, { recursive: true });
     }
     return { pending, kept };
   }
+  // The git check for any member folder Council made. `git` is replaceable in tests.
   workInFolder(path) {
-    return workInFolder(path);
+    return workInFolder(path, this.git);
   }
   create(channelId, input) { return this.save(channelId, input.id ?? randomUUID(), input, true); }
   update(channelId, id, input) { return this.save(channelId, id, input, false); }

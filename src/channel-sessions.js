@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fail } from "./store.js";
@@ -7,7 +7,6 @@ import { teamLeadDuty } from "./channel-team-lead.js";
 import { wakesOrchestrator } from "./channel-event-types.js";
 import { accessInstructions, channelFolder, sessionAccess } from "./session-access.js";
 import { fileAccess } from "./settings.js";
-import { workInFolder } from "./folder-work.js";
 
 // One optional coordinator per channel. Only explicit incoming work wakes it;
 // there is no bid loop, timer-driven inference, or automatic agent spawning.
@@ -475,7 +474,7 @@ export class ChannelSessions {
     // Members' folders where git shows unsaved work are kept, and named to the Human (COB-35).
     let keptFolders = [];
     try {
-      const folders = this.channels.seats.cleanup(channelId, ownedFolders);
+      const folders = await this.channels.seats.cleanup(channelId, ownedFolders);
       keptFolders = folders.kept;
       cleanupPending = folders.pending || cleanupPending;
     } catch { cleanupPending = true; }
@@ -487,11 +486,16 @@ export class ChannelSessions {
         if (dirname(target) !== directory) throw new Error("Invalid session workspace");
         // A managed orchestrator works here. Keep its unsaved work like a member
         // folder's, but never the revoked membership's binding (COB-36).
-        const reason = existsSync(target) ? workInFolder(target) : null;
+        const seats = this.channels.seats, identity = seats.directoryIdentity(target);
+        const reason = identity ? await seats.workInFolder(target) : null;
         if (reason) {
           rmSync(join(target, "binding.json"), { force: true });
           keptFolders.push({ path: target, reason });
-        } else rmSync(target, { recursive: true, force: true });
+          continue;
+        }
+        // The check waited on git: delete only the folder it checked (COB-37).
+        if (identity && seats.directoryIdentity(target) !== identity) { cleanupPending = true; continue; }
+        rmSync(target, { recursive: true, force: true });
       }
       catch { cleanupPending = true; }
     }

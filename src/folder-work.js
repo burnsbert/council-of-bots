@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 
@@ -11,9 +11,16 @@ const inside = (parent, child) => {
 const realOrSelf = (path) => {
   try { return realpathSync(path); } catch { return path; }
 };
-function defaultGit(args) {
-  return execFileSync("git", args, { encoding: "utf8", timeout: 15000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+// git runs through execFile, so the server keeps answering while it works (COB-37).
+// A call that fails or passes the timeout rejects, and the folder is kept.
+export function gitRunner({ command = "git", prefix = [], timeout = 15000 } = {}) {
+  return (args) => new Promise((resolve, reject) => {
+    const child = execFile(command, [...prefix, ...args], { encoding: "utf8", timeout, windowsHide: true },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)));
+    child.stdin?.end();
+  });
 }
+const defaultGit = gitRunner();
 // Repositories at or below a folder, a few levels deep. null: too many entries to check.
 function nestedRepos(folder, depth = 3, budget = { left: 2000 }) {
   const found = [];
@@ -32,12 +39,12 @@ function nestedRepos(folder, depth = 3, budget = { left: 2000 }) {
 }
 
 // Returns a reason to keep the folder, or null when deleting it loses nothing git can see.
-export function workInFolder(folder, git = defaultGit) {
-  const run = (args) => {
-    try { return { ok: true, out: String(git(args)) }; } catch { return { ok: false, out: "" }; }
+export async function workInFolder(folder, git = defaultGit) {
+  const run = async (args) => {
+    try { return { ok: true, out: String(await git(args)) }; } catch { return { ok: false, out: "" }; }
   };
   const repos = new Set();
-  const top = run(["-C", folder, "rev-parse", "--show-toplevel"]);
+  const top = await run(["-C", folder, "rev-parse", "--show-toplevel"]);
   if (top.ok && top.out.trim()) repos.add(top.out.trim());
   const nested = nestedRepos(folder);
   if (nested === null) return "it holds too many files for Council to check for unsaved work";
@@ -45,16 +52,16 @@ export function workInFolder(folder, git = defaultGit) {
   const here = realOrSelf(folder);
   for (const repo of repos) {
     // Explicit flags, so a user setting such as status.showUntrackedFiles=no can't hide work.
-    const status = run(["-C", repo, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", "--", inside(here, realOrSelf(repo)) ? "." : here]);
+    const status = await run(["-C", repo, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", "--", inside(here, realOrSelf(repo)) ? "." : here]);
     if (!status.ok) return "it holds a git repository Council couldn't check";
     if (status.out.trim()) return "it has uncommitted changes";
-    const worktrees = run(["-C", repo, "worktree", "list", "--porcelain"]);
+    const worktrees = await run(["-C", repo, "worktree", "list", "--porcelain"]);
     if (!worktrees.ok) return "it holds a git repository Council couldn't check";
     if (worktrees.out.split(/\r?\n/).filter((line) => line.startsWith("worktree ")).length > 1)
       return "its repository has another worktree, where a background session may have left edits";
     // A repository inside the folder goes with it: keep it if it has commits no remote holds.
     if (inside(here, realOrSelf(repo))) {
-      const unpushed = run(["-C", repo, "log", "--branches", "--not", "--remotes", "--oneline", "-n", "1"]);
+      const unpushed = await run(["-C", repo, "log", "--branches", "--not", "--remotes", "--oneline", "-n", "1"]);
       if (!unpushed.ok) return "it holds a git repository Council couldn't check";
       if (unpushed.out.trim()) return "it holds commits that no remote has";
     }

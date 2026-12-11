@@ -7,6 +7,7 @@ import { teamLeadDuty } from "./channel-team-lead.js";
 import { wakesOrchestrator } from "./channel-event-types.js";
 import { accessInstructions, channelFolder, sessionAccess } from "./session-access.js";
 import { fileAccess } from "./settings.js";
+import { workInFolder } from "./channel-claude-background.js";
 
 // One optional coordinator per channel. Only explicit incoming work wakes it;
 // there is no bid loop, timer-driven inference, or automatic agent spawning.
@@ -468,7 +469,17 @@ export class ChannelSessions {
     await this.end(channelId);
     if ([...this.live.values()].some((p) => p.channelId === channelId))
       fail(409, "Confirm managed session exit before deleting this channel");
-    const ownedFolders = this.channels.seats.foldersToDelete(channelId);
+    // Decision b68181ee: a Claude background member's folder is kept, and the Human
+    // told where, if git shows work that deleting it would lose.
+    const background = new Set(this.channels.all(`SELECT DISTINCT r.seatId FROM channel_seat_runs r JOIN channel_seats s ON s.id=r.seatId
+      WHERE s.channelId=? AND r.mode='claude_bg'`, channelId).map((row) => row.seatId));
+    const keptFolders = [];
+    const ownedFolders = this.channels.seats.foldersToDelete(channelId).filter((row) => {
+      if (!background.has(row.id)) return true;
+      const path = this.channels.seats.directory(channelId, row.id), reason = this.workInFolder(path);
+      if (reason) keptFolders.push({ path, reason });
+      return !reason;
+    });
     const members = this.channels.remove(channelId);
     let cleanupPending = await this.channels.access.forget(members);
     try { cleanupPending = this.channels.seats.cleanup(channelId, ownedFolders) || cleanupPending; } catch { cleanupPending = true; }
@@ -485,6 +496,9 @@ export class ChannelSessions {
     // The channel's folder goes with it.
     try { rmSync(channelFolder(this.root, channelId), { recursive: true, force: true }); }
     catch { cleanupPending = true; }
-    return { ok: true, cleanupPending };
+    return { ok: true, cleanupPending, keptFolders };
+  }
+  workInFolder(path) {
+    return workInFolder(path);
   }
 }

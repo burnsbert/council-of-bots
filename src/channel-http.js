@@ -112,10 +112,10 @@ export async function channelHttp({
   const match = path.match(/^\/api\/channels\/([a-f0-9-]{36})(?:\/(.*))?$/);
   if (!match) return false;
   const [, id, action = ""] = match;
-  const terminal = /^seats\/([a-f0-9-]{36})\/terminal(?:\/(claim|input|resize|detach|close))?$/.exec(action);
+  const terminal = /^seats\/([a-f0-9-]{36})\/terminal(?:\/(claim|input|resize|detach|close|confirm_gone))?$/.exec(action);
   if (terminal) {
     if (!isBrowser) fail(403, "Browser credential required", { code: "browser_required" });
-    if (req.method === "GET" && !terminal[2]) terminalHost.attach(id, terminal[1], res);
+    if (req.method === "GET" && !terminal[2]) await terminalHost.attach(id, terminal[1], res);
     else if (req.method === "POST" && terminal[2]) json(res, 200, await terminalHost.action(id, terminal[1], terminal[2], body));
     else fail(405, "Unsupported terminal operation");
     return true;

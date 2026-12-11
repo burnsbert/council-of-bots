@@ -4,7 +4,7 @@ import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { execFile } from "node:child_process";
 import { channelRequestCommand, protectSecret } from "./channel-access.js";
-import { joinPrompt, launchPlan, seatInstructions, verifiedVersions } from "./channel-launch-profiles.js";
+import { backgroundPlan, backgroundVerified, joinPrompt, launchPlan, seatInstructions, verifiedVersions } from "./channel-launch-profiles.js";
 import { channelNamePlatform } from "./channel-names.js";
 import { fail, string } from "./store.js";
 import { engineNames } from "./engines.js";
@@ -14,7 +14,7 @@ const LIVE_RUN = "('starting','joined','unknown')";
 const hashClaim = (claim) => createHash("sha256").update(String(claim)).digest();
 const refuse = (status, code, message) => fail(status, message, { code });
 // A started CLI gets the user's environment minus Council's own bridge secrets.
-const childEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COUNCIL|CONVERSO)_BINDING$/i.test(key)));
+export const childEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COUNCIL|CONVERSO)_BINDING$/i.test(key)));
 // Known aliases match by platform; anything else must be the same ID once
 // normalized, so two different unknown engines never match.
 export function sameEngine(reported, expected) {
@@ -36,6 +36,7 @@ export class ChannelLaunch {
     this.channels = channels;
     this.pending = join(channels.root, "session-access", "pending");
     this.verified = verifiedVersions;
+    this.backgroundVerified = backgroundVerified;
     this.tools = async () => ({ executable: null }); // server.js wires the engine catalog
     this.helpCache = new Map();
     this.inFlight = new Map();
@@ -108,7 +109,7 @@ export class ChannelLaunch {
         VALUES(?,?,?,NULL,'starting',?,?,?,?,?,?,?,?,?,?,?,?)`, startId, seatId, periodId, cliVersion, string(requestId, "requestId", 100),
         launchMode, requestedNativeId, hashClaim(claim).toString("hex"), c.now() + CLAIM_WINDOW, mode, tool ?? seat.engine, reason, attemptId, suggestTeam ? 1 : 0, instructions);
       // Section 1: a started seat records how it's hosted; invited seats keep theirs.
-      if (seat.hostKind === "planned" || seat.hostKind === "terminal" || seat.hostKind === "manual")
+      if (["planned", "terminal", "manual", "claude_bg"].includes(seat.hostKind))
         c.run("UPDATE channel_seats SET hostKind=? WHERE id=?", mode, seatId);
     });
     try {
@@ -222,7 +223,7 @@ export class ChannelLaunch {
     return c.atomic(() => {
       const row = c.get(`SELECT r.* FROM channel_reconnects r JOIN channel_seats s ON s.id=r.seatId
         WHERE r.id=? AND r.plan='fresh_context' AND r.outcome='checking' AND r.launchClaimed=0 AND r.superseded=0
-        AND s.hostKind IN ('terminal','manual','planned')`, attemptId);
+        AND s.hostKind IN ('terminal','manual','planned','claude_bg')`, attemptId);
       if (row) c.run("UPDATE channel_reconnects SET launchClaimed=1 WHERE id=?", row.id);
       return row ?? null;
     });
@@ -271,12 +272,21 @@ export class ChannelLaunch {
     // Section 6: only the lead seat, started on the suggestion path, is asked for a team.
     const suggest = suggestTeam && c.channel(channelId).leadSeatId === seatId;
     const prompt = this.prompt(seat, joinFile);
-    const helpText = this.verified[seat.engine]?.baseline ? await this.help(tool) : "";
+    const backgroundOn = seat.engine === "claude" && !!this.backgroundVerified[process.platform]?.baseline;
+    const helpText = this.verified[seat.engine]?.baseline || backgroundOn ? await this.help(tool) : "";
     // On Continue, a seat whose last run exited with a confirmed native ID may resume it (section 4).
-    const previous = attemptId && c.get("SELECT nativeSessionId FROM channel_seat_runs WHERE seatId=? AND state='closed' AND nativeSessionId IS NOT NULL ORDER BY rowid DESC LIMIT 1", seatId);
+    // A background run's own session ID is the one to resume.
+    const previous = attemptId && c.get(`SELECT COALESCE(backgroundSessionId,nativeSessionId) AS nativeSessionId FROM channel_seat_runs
+      WHERE seatId=? AND state='closed' AND COALESCE(backgroundSessionId,nativeSessionId) IS NOT NULL ORDER BY rowid DESC LIMIT 1`, seatId);
     const plan = launchPlan({ seat, prompt, cliVersion: tool.version, helpText, executable: tool.executable, model, newSessionId: randomUUID(), verified: this.verified,
       resume: previous ? { nativeSessionId: previous.nativeSessionId } : null });
-    const host = c.terminalHost, available = plan.mode === "terminal" ? host?.available?.() ?? { available: false, reason: "Council terminals aren't available" } : null;
+    const host = c.terminalHost;
+    // Claude's background host, once switched on for this OS (decision 0371440b). Its
+    // viewer needs the pseudo-terminal; failing any check, the seat uses a Council terminal.
+    const background = backgroundOn && backgroundPlan({ seat, prompt, cliVersion: tool.version, helpText, executable: tool.executable, model,
+      newSessionId: randomUUID(), verified: this.backgroundVerified, resume: previous ? { nativeSessionId: previous.nativeSessionId } : null });
+    if (background && host?.startBackground && host.available?.().available) return { seat, tool, plan: background, mode: "claude_bg", reason: null, suggest };
+    const available = plan.mode === "terminal" ? host?.available?.() ?? { available: false, reason: "Council terminals aren't available" } : null;
     const mode = plan.mode === "terminal" && available.available ? "terminal" : "manual";
     const reason = mode === "manual" ? (plan.reason || `${available.reason}: start it yourself and paste the prompt`) : null;
     return { seat, tool, plan, mode, reason, suggest };
@@ -299,9 +309,26 @@ export class ChannelLaunch {
     const c = this.channels, startId = randomUUID();
     const { seat, tool, plan, mode, reason, suggest } = await this.planSeat(channelId, seatId, { attemptId, suggestTeam, startId });
     await this.reserve(channelId, seatId, { requestId, startId, attemptId, suggestTeam: suggest, instructions: this.instructions(channelId, seat, suggest), cliVersion: tool.version ?? null, mode, tool: seat.engine, reason,
-      launchMode: mode === "terminal" ? plan.launchMode : "fresh", requestedNativeId: mode === "terminal" ? plan.requestedNativeId : null });
+      launchMode: mode === "manual" ? "fresh" : plan.launchMode, requestedNativeId: mode === "manual" ? null : plan.requestedNativeId });
     if (mode === "manual") return { seatId, startId, mode, reason };
     const host = c.terminalHost;
+    if (mode === "claude_bg") {
+      let record;
+      try {
+        record = await host.startBackground({ channelId, seatId, launchId: startId, executable: plan.executable, argv: plan.argv, cwd: plan.cwd,
+          env: childEnvironment(), sessionId: plan.requestedNativeId });
+      } catch (error) {
+        c.run("UPDATE channel_seat_runs SET state='failed',reason=?,claimHash=NULL,claimExpiresAt=NULL WHERE id=?", String(error.message).slice(0, 500), startId);
+        await this.consumed(startId);
+        return { seatId, startId, code: "start_failed", error: error.message };
+      }
+      // A session Council can't name may still be running: Needs attention, and nothing replaces it.
+      if (record?.status === "unknown") {
+        c.run("UPDATE channel_seat_runs SET state='unknown',reason=? WHERE id=?", record.reason, startId);
+        return { seatId, startId, code: "start_unknown", error: record.reason };
+      }
+      return { seatId, startId, mode, testedOn: plan.testedOn, version: tool.version ?? null };
+    }
     try {
       await host.start({ channelId, seatId, launchId: startId, executable: plan.executable, argv: plan.argv, cwd: plan.cwd, env: childEnvironment() });
     } catch (error) {

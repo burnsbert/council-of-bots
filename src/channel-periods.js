@@ -356,6 +356,8 @@ export class ChannelPeriods {
     let expectedCwd = seat.cwd;
     if (unselectedInvite) expectedCwd = this.folderObservation(seat,last)?.cwd || "";
     else if (seat.hostKind === "managed" && last?.actualCwd) expectedCwd = last.actualCwd;
+    // A Claude background session may have moved into its own worktree (claude-background-contract.md section 6).
+    else if (seat.hostKind === "claude_bg" && last?.backgroundCwd) expectedCwd = last.backgroundCwd;
     let plan = "manual_reconnect",
       outcome = "needs_attention",
       reason = "Reconnect in the original member session.";
@@ -368,13 +370,14 @@ export class ChannelPeriods {
       plan = "fresh_context";
       outcome = "checking";
       reason = "Starting the saved managed profile with project context.";
-    } else if (["terminal", "manual", "planned"].includes(seat.hostKind)) {
+    } else if (["terminal", "manual", "planned", "claude_bg"].includes(seat.hostKind)) {
       // Council-started seats (team-setup-contract.md section 8): with no member left,
       // Council starts the seat again, unless its old terminal may still be running.
       const live = c.get("SELECT 1 FROM channel_seat_runs WHERE seatId=? AND processStatus IN ('starting','running','closing','unknown')", seat.id);
       plan = live ? "unavailable" : "fresh_context";
       outcome = live ? "offline" : "checking";
-      reason = live ? "Its terminal may still be running. Close it or confirm its exit, then retry this seat."
+      reason = live ? (seat.hostKind === "claude_bg" ? "Its Claude background session may still be running. Close it or confirm it's gone, then retry this seat."
+        : "Its terminal may still be running. Close it or confirm its exit, then retry this seat.")
         : seat.hostKind === "manual" ? "Council makes a new join file and prompt to paste for this seat."
           : "Council starts this seat again with the catch-up.";
     } else if (!agent || agent.leftAt != null) {

@@ -95,6 +95,42 @@ export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable
   };
 }
 
+// Claude's background host (claude-background-contract.md, decision 0371440b). Off on
+// every OS until a quota-approved live test passes there; its version becomes the baseline.
+export const backgroundVerified = {
+  darwin: { baseline: null, resume: [] },
+  linux: { baseline: null, resume: [] },
+  win32: { baseline: null, resume: [] },
+};
+const hasCommand = (help, name) => new RegExp(`^\\s+${name}(\\|\\w+)?\\s`, "m").test(help || "");
+
+// Plan a claude seat in `claude --bg`, or return null to use a Council terminal (the
+// spec's "fails its checks when starting"). argv is claude's own arguments: the owner
+// adds the executable. Every argument stays within ARG_LIMIT.
+export function backgroundPlan({ seat, prompt, cliVersion, helpText = "", executable, model, resume = null, newSessionId, platform = process.platform, verified = backgroundVerified }) {
+  const checks = verified[platform];
+  if (seat.engine !== "claude" || !checks?.baseline || !executable) return null;
+  if (/\.(cmd|bat)$/i.test(executable.path || executable.command)) return null;
+  if (seat.model && !model) return null;
+  if (typeof prompt !== "string" || !prompt || prompt.startsWith("-")) return null;
+  const profile = launchProfiles.claude;
+  const resumeId = resume?.nativeSessionId && matches(cliVersion, checks.resume) ? resume.nativeSessionId : null;
+  const chosen = { cwd: seat.cwd, model: seat.model ? model.resolvedModel || seat.model : "", effort: seat.effort || "", prompt, sessionId: resumeId ? null : newSessionId, resumeId };
+  if (!["--bg", ...profile.flags(chosen)].every((flag) => hasFlag(helpText, flag))) return null;
+  if (!["agents", "attach", "stop"].every((name) => hasCommand(helpText, name))) return null;
+  const argv = ["--bg", ...profile.args(chosen)];
+  if (argv.some((arg) => Buffer.byteLength(arg) > ARG_LIMIT)) return null;
+  return {
+    mode: "claude_bg",
+    executable,
+    argv,
+    cwd: seat.cwd,
+    launchMode: resumeId ? "resume" : "fresh",
+    requestedNativeId: resumeId || chosen.sessionId,
+    testedOn: checks.baseline,
+  };
+}
+
 // #7146: on some machines a Node script CLI is killed at startup when one argument
 // reaches about 1,000 characters. Every argument Council passes stays within this, in bytes.
 export const ARG_LIMIT = 800;

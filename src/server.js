@@ -11,6 +11,7 @@ import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { ChannelContinue } from "./channel-continue.js";
 import { ChannelTerminalHost } from "./channel-terminal-host.js";
+import { ChannelClaudeBackground, ChannelSeatHosts } from "./channel-claude-background.js";
 import { channelHttp } from "./channel-http.js";
 import { listFolders } from "./folders.js";
 import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress, validateFileAccess, fileAccess } from "./settings.js";
@@ -176,7 +177,12 @@ export async function startServer({
     authority.close();
     throw error;
   }
-  const terminalHost = new ChannelTerminalHost(channels);
+  // Council terminals, plus Claude's background host (switched off until its live
+  // test passes). Routes and lifecycle paths see one host that picks the owner per seat.
+  const ptyHost = new ChannelTerminalHost(channels);
+  const backgroundHost = new ChannelClaudeBackground(channels);
+  backgroundHost.claude = async () => (await channels.launch.tools("claude"))?.executable ?? null;
+  const terminalHost = new ChannelSeatHosts(ptyHost, backgroundHost);
   channels.terminalHost = terminalHost;
   // Council-started seats (channel-launch.js): the engine catalog supplies the tool,
   // the launch layer owns which runs take input and what an exit means.
@@ -220,7 +226,8 @@ export async function startServer({
       teamPlanner.active ||
       mutations > ownMutation
     );
-    const ownedTerminals = terminalHost.owners().length;
+    // A restart ends Council terminals only; Claude background sessions keep running.
+    const ownedTerminals = terminalHost.restartOwners().length;
     const busy = !!(
       ownedTerminals ||
       participants.live.size ||
@@ -425,8 +432,8 @@ export async function startServer({
         restartPending = true;
         if (status.ownedTerminals) {
           try {
-            await Promise.all(terminalHost.owners().map(r => terminalHost.close(r.channelId, r.seatId, r.launchId)));
-            if (terminalHost.owners().length) fail(409, "Could not confirm all terminal exits. Reconcile them before restart.");
+            await Promise.all(ptyHost.owners().map(r => ptyHost.close(r.channelId, r.seatId, r.launchId)));
+            if (ptyHost.owners().length) fail(409, "Could not confirm all terminal exits. Reconcile them before restart.");
           } catch (error) { restartPending = false; throw error; }
         }
         json(res, 202, { ok: true, instance });

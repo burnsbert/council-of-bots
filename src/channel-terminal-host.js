@@ -25,6 +25,15 @@ const unfinished = "('starting','running','closing','unknown')";
 const reject = (status, code, message) => fail(status, message, { code });
 
 export class ChannelTerminalHost extends EventEmitter {
+  // Runs this host owns. The Claude background owner (channel-claude-background.js)
+  // extends this host for its viewers and owns the runs with mode 'claude_bg'.
+  modeSql(alias = "r") {
+    return `COALESCE(${alias}.mode,'')<>'claude_bg'`;
+  }
+  // A Council restart ends Council terminals, so what was live is unknown until checked.
+  startupSql() {
+    return `UPDATE channel_seat_runs SET processStatus='unknown' WHERE processStatus IN ('running','starting','closing') AND ${this.modeSql("channel_seat_runs")}`;
+  }
   constructor(channels) {
     super();
     this.channels = channels;
@@ -41,14 +50,13 @@ export class ChannelTerminalHost extends EventEmitter {
       processStatus: "TEXT",
       exitCode: "INTEGER",
       exitedAt: "INTEGER",
+      mode: "TEXT",
     }))
       if (!columns.includes(name))
         channels.db.exec(
           `ALTER TABLE channel_seat_runs ADD COLUMN ${name} ${type}`,
         );
-    channels.run(
-      "UPDATE channel_seat_runs SET processStatus='unknown' WHERE processStatus IN ('running','starting','closing')",
-    );
+    channels.run(this.startupSql());
     this.onChannelEvent = (event) => {
       const type = event.type;
       if (type === "period.stopping" || type === "period.stopped")
@@ -86,7 +94,7 @@ export class ChannelTerminalHost extends EventEmitter {
     return (
       this.channels.get(
         select +
-          " WHERE s.channelId=? AND r.seatId=? AND r.processStatus IS NOT NULL ORDER BY r.rowid DESC LIMIT 1",
+          ` WHERE s.channelId=? AND r.seatId=? AND r.processStatus IS NOT NULL AND ${this.modeSql()} ORDER BY r.rowid DESC LIMIT 1`,
         channelId,
         seatId,
       ) ?? null
@@ -95,7 +103,7 @@ export class ChannelTerminalHost extends EventEmitter {
   owners(channelId) {
     return this.channels.all(
       select +
-        ` WHERE r.processStatus IN ${unfinished}` +
+        ` WHERE r.processStatus IN ${unfinished} AND ${this.modeSql()}` +
         (channelId ? " AND s.channelId=?" : ""),
       ...(channelId ? [channelId] : []),
     );
@@ -145,53 +153,9 @@ export class ChannelTerminalHost extends EventEmitter {
   }
   start({ channelId, seatId, launchId, executable, argv, cwd, env }) {
     const c = this.channels;
-    const seat = c.seats.get(channelId, seatId);
-    const prior = c.get(
-      select + " WHERE s.channelId=? AND r.seatId=? AND r.id=?",
-      channelId,
-      seatId,
-      launchId,
-    );
-    if (!prior) fail(409, "Reserve this terminal launch before starting");
-    if (prior.status) return prior;
-    const ch = c.writable(channelId);
-    if (
-      this.stopping ||
-      ch.stoppedAt ||
-      ch.stoppingAt ||
-      seat.retiredAt ||
-      seat.hostKind === "invited"
-    )
-      reject(409, "not_working", "Seat cannot start a terminal");
-    if (
-      !c.get(
-        "SELECT 1 FROM channel_seat_runs WHERE id=? AND periodId=?",
-        launchId,
-        c.periods.currentId(channelId),
-      )
-    )
-      fail(409, "Launch belongs to a different work period");
-    if (
-      c.get(
-        `SELECT 1 FROM channel_seat_runs WHERE seatId=? AND processStatus IN ${unfinished}`,
-        seatId,
-      )
-    )
-      fail(
-        409,
-        "Close or reconcile the previous terminal before starting another",
-      );
-    if (
-      !isAbsolute(executable) ||
-      !Array.isArray(argv) ||
-      !argv.every((arg) => typeof arg === "string") ||
-      !isAbsolute(cwd) ||
-      !statSync(cwd).isDirectory() ||
-      !env ||
-      typeof env !== "object"
-    )
-      fail(400, "Expected a resolved terminal profile");
-    const directory = realpathSync(cwd);
+    const checked = this.startChecks({ channelId, seatId, launchId, executable, argv, cwd, env });
+    if (checked.prior) return checked.prior;
+    const directory = checked.directory;
     const capability = this.available();
     if (!capability.available)
       reject(409, "terminal_unavailable", capability.reason);
@@ -235,6 +199,64 @@ export class ChannelTerminalHost extends EventEmitter {
         "Terminal program could not start. Check its profile and native installation.",
       );
     }
+    return this.track(run, child);
+  }
+  // Shared by both owners: the run is reserved in this period, the seat can start,
+  // nothing else is live for it, and the profile is resolved. Returns {prior} when
+  // this launch already started, otherwise {directory}.
+  startChecks({ channelId, seatId, launchId, executable, argv, cwd, env }) {
+    const c = this.channels;
+    const seat = c.seats.get(channelId, seatId);
+    const prior = c.get(
+      select + " WHERE s.channelId=? AND r.seatId=? AND r.id=?",
+      channelId,
+      seatId,
+      launchId,
+    );
+    if (!prior) fail(409, "Reserve this terminal launch before starting");
+    if (prior.status) return { prior };
+    const ch = c.writable(channelId);
+    if (
+      this.stopping ||
+      ch.stoppedAt ||
+      ch.stoppingAt ||
+      seat.retiredAt ||
+      seat.hostKind === "invited"
+    )
+      reject(409, "not_working", "Seat cannot start a terminal");
+    if (
+      !c.get(
+        "SELECT 1 FROM channel_seat_runs WHERE id=? AND periodId=?",
+        launchId,
+        c.periods.currentId(channelId),
+      )
+    )
+      fail(409, "Launch belongs to a different work period");
+    if (
+      c.get(
+        `SELECT 1 FROM channel_seat_runs WHERE seatId=? AND processStatus IN ${unfinished}`,
+        seatId,
+      )
+    )
+      fail(
+        409,
+        "Close or reconcile the previous terminal before starting another",
+      );
+    if (
+      !isAbsolute(executable) ||
+      !Array.isArray(argv) ||
+      !argv.every((arg) => typeof arg === "string") ||
+      !isAbsolute(cwd) ||
+      !statSync(cwd).isDirectory() ||
+      !env ||
+      typeof env !== "object"
+    )
+      fail(400, "Expected a resolved terminal profile");
+    return { directory: realpathSync(cwd) };
+  }
+  track(run, child) {
+    const c = this.channels;
+    const { channelId, seatId, launchId } = run;
     run.child = child;
     run.pid = child.pid;
     this.screens.set(seatId, run);

@@ -242,7 +242,9 @@ export function createChannelUI({
         drafts.delete(channel.id);
         if (current === channel.id) location.hash = "";
         await onListChanged();
-        toast(result.cleanupPending ? "Channel deleted. Some revoked local session files could not be removed." : "Channel deleted.");
+        const kept = (result.keptFolders || []).map((f) => `${f.path} (${f.reason})`).join("; ");
+        toast(kept ? `Channel deleted. Council kept folders that may hold unsaved work: ${kept}.`
+          : result.cleanupPending ? "Channel deleted. Some revoked local session files could not be removed." : "Channel deleted.");
       });
   };
   for (const button of dialogs.querySelectorAll("[data-close]"))

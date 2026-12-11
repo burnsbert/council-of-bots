@@ -175,6 +175,14 @@ export async function startServer({
   }
   const terminalHost = new ChannelTerminalHost(channels);
   channels.terminalHost = terminalHost;
+  // Council-started seats (channel-launch.js): the engine catalog supplies the tool,
+  // the launch layer owns which runs take input and what an exit means.
+  channels.launch.tools = async (engine) => {
+    const entry = (await participants.catalog.list()).find((e) => e.id === engine);
+    return entry?.installed ? { executable: entry.executable, version: entry.version ?? null, models: entry.models ?? [] } : { executable: null };
+  };
+  terminalHost.inputAllowed = (channelId, seatId, launchId) => channels.launch.inputAllowed(channelId, seatId, launchId);
+  terminalHost.on("exit", (event) => { try { channels.launch.exited(event); } catch (error) { console.error("Could not record a terminal exit", error); } });
   const channelSessions = new ChannelSessions(channels, {
     root,
     catalog: participants.catalog,

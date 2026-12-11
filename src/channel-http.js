@@ -156,6 +156,7 @@ export async function channelHttp({
     if (!action) {
       const snapshot = channels.snapshot(id, agent);
       if (isBrowser) snapshot.terminalAvailability = terminalHost.available();
+      if (isHuman) for (const seat of snapshot.seats) seat.run = channels.launch.runView(seat.id);
       if (isBrowser) for (const seat of snapshot.seats) {
         seat.terminal = terminalHost.browserSummary(id, seat.id);
         if (seat.hostKind === "invited" && seat.cwdOwner === "council") seat.folderObservation = channels.periods.folderObservation(seat);
@@ -164,6 +165,7 @@ export async function channelHttp({
         { catchUp:channels.periods.catchUp(id,agent,channels.periods.currentId(id)) } : {}), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
       return true;
     }
+    if (/^seats\/[a-f0-9-]{36}\/start-command$/i.test(action)) { human(); json(res, 200, channels.launch.startCommand(id, action.split("/")[1])); return true; }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
     if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }
     if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) { json(res, 200, channels.questions.get(id, action.split("/")[1])); return true; }
@@ -292,6 +294,11 @@ export async function channelHttp({
     }
   }
   if (req.method === "POST") {
+    if (action === "seats/start") {
+      human();
+      json(res, 200, await channels.launch.start(id, body));
+      return true;
+    }
     if (/^seats\/[a-f0-9-]{36}\/renew-claim$/i.test(action)) {
       human();
       json(res, 200, await channels.launch.renew(id, action.split("/")[1], body.startId));

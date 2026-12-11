@@ -69,16 +69,18 @@ test("the claim checks the secret, the engine, the folder, the seat and expiry, 
   const start = await c.launch.reserve(id, seat.id, { requestId: "r1" });
   const claim = JSON.parse(readFileSync(start.joinFile, "utf8")).claim;
   const ok = { ...start, claim };
-  assert.equal((await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim: "0".repeat(64) }, { actualCwd: seat.cwd }), null)).status, 403);
-  assert.equal((await call(`/seats/${seat.id}/claim`, claimBody(ok, { engine: "codex", actualCwd: seat.cwd }), null)).status, 409);
-  assert.equal((await call(`/seats/${seat.id}/claim`, claimBody(ok, { actualCwd: root }), null)).status, 409);
+  const refused = async (seatId, body) => { const r = await call(`/seats/${seatId}/claim`, body, null); return `${r.status} ${r.data.code}`; };
+  assert.equal(await refused(seat.id, claimBody({ ...start, claim: "0".repeat(64) }, { actualCwd: seat.cwd })), "403 claim_invalid");
+  assert.equal(await refused(seat.id, claimBody(ok, { engine: "codex", actualCwd: seat.cwd })), "409 wrong_engine");
+  assert.equal(await refused(seat.id, claimBody(ok, { actualCwd: root })), "409 wrong_folder");
   const other = (await call("/seats", { name: "Ben", engine: "claude" })).data;
-  assert.equal((await call(`/seats/${other.id}/claim`, claimBody(ok, { actualCwd: seat.cwd }), null)).status, 409);
+  assert.equal(await refused(other.id, claimBody(ok, { actualCwd: seat.cwd })), "409 claim_invalid");
   await assert.rejects(c.launch.reserve(id, seat.id, { requestId: "r2" }), (e) => e.status === 409 && e.details?.code === "already_running");
 
   c.now = ((now) => () => now + 11 * 60000)(c.now());
   const lapsed = await call(`/seats/${seat.id}/claim`, claimBody(ok, { actualCwd: seat.cwd }), null);
   assert.equal(lapsed.status, 410);
+  assert.equal(lapsed.data.code, "claim_expired");
   assert.match(lapsed.data.error, /Renew/);
   const renewed = await call(`/seats/${seat.id}/renew-claim`, { startId: start.startId });
   assert.equal(renewed.status, 200);

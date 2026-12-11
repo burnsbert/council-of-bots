@@ -4,6 +4,13 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
+
+// No real agent CLI: any catalog lookup or session start fails the test instead.
+const realToolReached = (what) => { throw new Error(`Test reached the real ${what}; use a fake`); };
+const noRealTools = {
+  catalog: { list: async () => realToolReached("tool catalog"), resolve: async () => realToolReached("tool catalog"), public: (engines) => engines },
+  sessionFactory: () => realToolReached("agent session factory"),
+};
 import { claimSeat } from "../src/channel-access.js";
 
 // Continue for Council-started seats (team-setup-contract.md section 8). Tools and
@@ -11,7 +18,7 @@ import { claimSeat } from "../src/channel-access.js";
 const help = "  --model <m>\n  --effort <e>\n  --session-id <uuid>\n  --resume [id]";
 async function fixture(t, { terminal = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "council-continue-launch-"));
-  const app = await startServer({ root, port: 0 });
+  const app = await startServer({ root, port: 0, participantOptions: noRealTools });
   t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
   const c = app.channels, started = [];
   c.launch.tools = async (engine) => engine === "claude"

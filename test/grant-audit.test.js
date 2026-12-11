@@ -4,13 +4,20 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
+
+// No real agent CLI: any catalog lookup or session start fails the test instead.
+const realToolReached = (what) => { throw new Error(`Test reached the real ${what}; use a fake`); };
+const noRealTools = {
+  catalog: { list: async () => realToolReached("tool catalog"), resolve: async () => realToolReached("tool catalog"), public: (engines) => engines },
+  sessionFactory: () => realToolReached("agent session factory"),
+};
 import { channelFolder } from "../src/session-access.js";
 
 // COB-13 audit probes: every agent-reachable ordinary write route, sent with an
 // earlier period's grant, no grant, or a malformed grant, must change nothing.
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "council-grant-audit-"));
-  const app = await startServer({ root, port: 0 });
+  const app = await startServer({ root, port: 0, participantOptions: noRealTools });
   t.after(async () => {
     await app.close();
     rmSync(root, { recursive: true, force: true });

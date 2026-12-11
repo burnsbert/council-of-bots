@@ -178,6 +178,22 @@ export const channelToolDefinitions = [
     method: "GET",
   },
   {
+    name: "channel_team_propose",
+    description:
+      "Lead seat only: propose the rest of the team for the Human to review. One entry per member: name, up to two roles, instructions, engine, model and effort from the installed tools, an absolute folder or empty for Council's own, and why. A proposal starts nothing and replaces your open one; the Human edits it and creates the seats.",
+    schema: {
+      summary: z.string().optional().describe("A short overview of the team and why"),
+      members: z.array(z.object({
+        name: z.string(), roles: z.array(z.string()).optional(), instructions: z.string().optional(),
+        engine: z.string(), model: z.string().optional(), effort: z.string().optional(),
+        requestedCwd: z.string().optional().describe("An absolute folder, or empty for Council's own folder"),
+        reason: z.string().optional(),
+      })).min(1),
+    },
+    action: "/team/proposals",
+    method: "POST",
+  },
+  {
     name: "channel_milestone_create",
     description:
       "Team lead or human only: add a milestone, a stage of the project with an outcome that says when it's done. It goes at the end unless before names a milestone. With no orchestrator, the team lead's milestone changes are tentative until the human confirms them.",

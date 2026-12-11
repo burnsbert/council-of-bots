@@ -104,7 +104,7 @@ export async function readChannelAccess(input) {
   return { ...data, token };
 }
 const CHANNEL_PATH_RE =
-  /^(?:\/(?:history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|milestones(?:\/M-[0-9]{1,6})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?|periods\/(?:wrap-up|reconnect)|help\/reconnect))?(?:\?[^#\s]*)?$/;
+  /^(?:\/(?:history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|milestones(?:\/M-[0-9]{1,6})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?|periods\/(?:wrap-up|reconnect)|help\/reconnect|team\/proposals))?(?:\?[^#\s]*)?$/;
 export function isSupportedChannelPath(path) {
   if (typeof path !== "string" || !CHANNEL_PATH_RE.test(path)) return false;
   return !path.split("?", 1)[0].split("/").some((segment) => segment === "." || segment === "..");

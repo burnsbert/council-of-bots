@@ -183,6 +183,13 @@ export async function startServer({
     return entry?.installed ? { executable: entry.executable, version: entry.version ?? null, models: entry.models ?? [] } : { executable: null };
   };
   terminalHost.inputAllowed = (channelId, seatId, launchId) => channels.launch.inputAllowed(channelId, seatId, launchId);
+  // A team proposal names only tools, models and thinking levels this computer offers.
+  channels.proposals.resolve = async (engine, model, effort) => {
+    if (model) return void (await participants.catalog.resolve(engine, model, effort));
+    const found = (await participants.catalog.list()).find((e) => e.id === engine);
+    if (!found?.installed || found.error) throw new Error(found?.error || `${engine} isn't installed`);
+    if (effort) throw new Error("Choose a model before a thinking level");
+  };
   terminalHost.on("exit", (event) => { try { channels.launch.exited(event); } catch (error) { console.error("Could not record a terminal exit", error); } });
   const channelSessions = new ChannelSessions(channels, {
     root,

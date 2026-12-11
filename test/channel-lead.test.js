@@ -4,13 +4,20 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
+
+// No real agent CLI: any catalog lookup or session start fails the test instead.
+const realToolReached = (what) => { throw new Error(`Test reached the real ${what}; use a fake`); };
+const noRealTools = {
+  catalog: { list: async () => realToolReached("tool catalog"), resolve: async () => realToolReached("tool catalog"), public: (engines) => engines },
+  sessionFactory: () => realToolReached("agent session factory"),
+};
 import { claimSeat } from "../src/channel-access.js";
 
 // The lead (team-setup-contract.md section 2; decision 75c5ecce with its
 // "never two orchestrators" condition).
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "council-lead-"));
-  const app = await startServer({ root, port: 0 });
+  const app = await startServer({ root, port: 0, participantOptions: noRealTools });
   t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
   const c = app.channels, id = c.create({ title: "Leads" }).channel.id;
   const member = (name) => c.join(id, { invite: c.channel(id).invite, name, engine: "codex", sessionName: name });

@@ -6,12 +6,19 @@ import { join } from "node:path";
 import { startServer } from "../src/server.js";
 import { channelRequest, claimSeat } from "../src/channel-access.js";
 import { sameEngine } from "../src/channel-launch.js";
+
+// No real agent CLI: any catalog lookup or session start fails the test instead.
+const realToolReached = (what) => { throw new Error(`Test reached the real ${what}; use a fake`); };
+const noRealTools = {
+  catalog: { list: async () => realToolReached("tool catalog"), resolve: async () => realToolReached("tool catalog"), public: (engines) => engines },
+  sessionFactory: () => realToolReached("agent session factory"),
+};
 import { orchestratorName } from "../src/settings.js";
 
 // The one-time seat claim (team-setup-contract.md section 5, decision af7cacf0).
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "council-claim-"));
-  const app = await startServer({ root, port: 0 });
+  const app = await startServer({ root, port: 0, participantOptions: noRealTools });
   t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
   const c = app.channels, project = join(root, "project");
   mkdirSync(project);

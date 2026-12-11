@@ -25,6 +25,7 @@ import { channelFolder } from "./session-access.js";
 import { mkdirSync } from "node:fs";
 import { ChannelLaunch } from "./channel-launch.js";
 import { ChannelLead } from "./channel-lead.js";
+import { ChannelTeamProposals } from "./channel-team-proposals.js";
 import { periodInstructions } from "./channel-period-guidance.js";
 
 const hash = (value) =>
@@ -158,6 +159,7 @@ export class Channels extends EventEmitter {
         this.seats = new ChannelSeats(this);
         this.launch = new ChannelLaunch(this);
         this.lead = new ChannelLead(this);
+        this.proposals = new ChannelTeamProposals(this);
         this.seats.backfill();
       });
       // External memberships survive a restart. Managed bridge credentials do

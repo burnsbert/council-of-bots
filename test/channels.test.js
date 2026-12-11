@@ -756,6 +756,7 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_task_create",
     "channel_task_update",
     "channel_tasks",
+    "channel_team_propose",
   ]);
   const result = await client.callTool({
     name: "channel_message",

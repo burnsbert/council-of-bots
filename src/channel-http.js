@@ -172,6 +172,7 @@ export async function channelHttp({
         { catchUp:channels.periods.catchUp(id,agent,channels.periods.currentId(id)) } : {}), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
       return true;
     }
+    if (action === "team/proposals") { json(res, 200, { proposals: channels.proposals.list(id) }); return true; }
     if (/^seats\/[a-f0-9-]{36}\/start-command$/i.test(action)) { human(); json(res, 200, channels.launch.startCommand(id, action.split("/")[1])); return true; }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
     if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }
@@ -301,6 +302,21 @@ export async function channelHttp({
     }
   }
   if (req.method === "POST") {
+    if (action === "team/proposals") {
+      if (!agent) fail(403, "The lead's member proposes the team");
+      json(res, 200, await channels.proposals.propose(id, agent, body));
+      return true;
+    }
+    if (/^team\/proposals\/[a-f0-9-]{36}$/i.test(action)) {
+      human();
+      json(res, 200, channels.proposals.close(id, action.split("/")[2], body));
+      return true;
+    }
+    if (action === "team/suggest") {
+      human();
+      json(res, 200, channels.proposals.suggest(id, body));
+      return true;
+    }
     if (action === "seats/start") {
       human();
       json(res, 200, await channels.launch.start(id, body));

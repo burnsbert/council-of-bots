@@ -10,7 +10,7 @@ import { fail } from "./store.js";
 // prefixes; a stale list only costs a fresh start. Baselines start empty because
 // no live CLI start has run yet (that test needs the Human's go-ahead for quota).
 export const verifiedVersions = {
-  claude: { baseline: null, resume: [] },
+  claude: { baseline: "2.1.345", resume: [] },
   codex: { baseline: null, resume: [] },
   antigravity: { baseline: null, resume: [] },
 };
@@ -148,7 +148,7 @@ The reply holds your role and the Human's instructions for you: follow them as t
 
 // The full first prompt, saved on the run and returned in the claim reply and in the
 // member's self.instructions.
-export function seatInstructions({ seat, channelTitle, suggestTeam }) {
+export function seatInstructions({ seat, channelTitle, suggestTeam, mode = "manual" }) {
   const roles = seat.roles?.length ? ` Your role: ${seat.roles.join(", ")}.` : "";
   const instructions = seat.instructions ? `\n\nInstructions from the Human:\n${seat.instructions}` : "";
   const suggest = suggestTeam
@@ -156,5 +156,7 @@ export function seatInstructions({ seat, channelTitle, suggestTeam }) {
     : "";
   return `You are ${seat.name}, a member of the Council of Bots work channel "${channelTitle}".${roles}${instructions}
 
-Now that you've joined: read the channel, set up direct alerts as your session access describes, and keep your work status current.${suggest}`;
+Now that you've joined: read the channel, act on what's there, and keep your work status current. ${mode === "terminal"
+    ? "You run in a Council terminal: when something new arrives for you while you're idle, Council types a short note into your prompt with your read link. Read it then and act. Also read the channel when you finish a step and before starting a big one."
+    : "Nothing wakes you when something new arrives, so don't end your turn while the project is active: read your read link (it shows only what's new) after each step, and at least every 60 seconds while you wait, and act on what's there."}${suggest}`;
 }

@@ -11,6 +11,7 @@ import {
   RECENT_BYTES,
   checkGeometry,
 } from "./channel-terminal-screen.js";
+import { typedByHuman } from "./channel-terminal-wake.js";
 import {
   observeProcess,
   stopTree,
@@ -259,6 +260,8 @@ export class ChannelTerminalHost extends EventEmitter {
     const { channelId, seatId, launchId } = run;
     run.child = child;
     run.pid = child.pid;
+    // When the Human last typed, for Council's wake-ups (channel-terminal-wake.js).
+    run.lastInputAt = 0;
     this.screens.set(seatId, run);
     const observed = observeProcess(child.pid);
     run.start = observed?.start ?? null;
@@ -480,6 +483,8 @@ export class ChannelTerminalHost extends EventEmitter {
         fail(400, "Terminal input must be text");
       if (Buffer.byteLength(body.data) > 16384)
         reject(413, "too_large", "Terminal input exceeds 16 KiB");
+      if (typedByHuman(body.data)) run.lastInputAt = Date.now();
+      if (process.env.COUNCIL_WAKE_DEBUG) console.error(`[input] ${typedByHuman(body.data) ? "typed" : "report"} ${JSON.stringify(body.data).slice(0, 80)}`);
       run.child.write(body.data);
     } else if (action === "resize") {
       checkGeometry(body.cols, body.rows);

@@ -11,6 +11,7 @@ import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { ChannelContinue } from "./channel-continue.js";
 import { ChannelTerminalHost } from "./channel-terminal-host.js";
+import { TerminalWake } from "./channel-terminal-wake.js";
 import { ChannelClaudeBackground, ChannelSeatHosts } from "./channel-claude-background.js";
 import { channelHttp } from "./channel-http.js";
 import { listFolders } from "./folders.js";
@@ -184,6 +185,9 @@ export async function startServer({
   backgroundHost.claude = async () => (await channels.launch.tools("claude"))?.executable ?? null;
   const terminalHost = new ChannelSeatHosts(ptyHost, backgroundHost);
   channels.terminalHost = terminalHost;
+  // Council types a wake-up into an idle terminal member that has something new.
+  const terminalWake = new TerminalWake(channels, ptyHost);
+  terminalWake.start();
   // Council-started seats (channel-launch.js): the engine catalog supplies the tool,
   // the launch layer owns which runs take input and what an exit means.
   channels.launch.tools = async (engine) => {
@@ -1000,6 +1004,7 @@ export async function startServer({
       });
     });
   } catch (e) {
+    terminalWake.stop();
     await terminalHost.shutdown();
     await channelContinue.close();
     await channelSessions.close();
@@ -1037,6 +1042,7 @@ export async function startServer({
     if (stopping) return closed;
     stopping = true;
     clearInterval(sweep);
+    terminalWake.stop();
     try {
       for (const abortWait of [...waiters]) abortWait();
       await terminalHost.shutdown();

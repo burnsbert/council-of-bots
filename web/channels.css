@@ -871,6 +871,10 @@
 .channel-period.is-stopped { background: var(--rail); border-left-color: var(--line); }
 .channel-period .channel-help { margin: 4px 0 8px; }
 .channel-period .is-error { color: var(--danger); }
+.period-stop-choices { display: grid; gap: 10px; margin: 14px 0 4px; }
+.period-stop-choice { display: grid; gap: 4px; text-align: left; padding: 12px 14px; border-radius: 8px; white-space: normal; line-height: 1.4; }
+.period-stop-choice strong { font-size: 14px; }
+.period-stop-choice span { font-size: 13px; opacity: 0.85; }
 .period-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .period-head strong { font-size: 14px; }
 .period-time { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
@@ -947,6 +951,18 @@
 
 /* Setting up the team: lead, the rest of the team, then preview and one Start. */
 .setup-dialog { width: min(680px, calc(100vw - 28px)); }
+.setup-progress { margin: -4px 0 10px; font-size: 12px; color: var(--text-secondary); }
+.setup-page h3 { font-size: 15px; margin: 0 0 6px; }
+.setup-page .seat-engine-row { margin-top: 4px; }
+#setup-lead-more { margin: 10px 0 0; font-size: 13px; }
+#setup-lead-more summary { cursor: pointer; }
+#setup-lead-more + p { margin-top: 12px; }
+.setup-member { align-items: flex-start; }
+.setup-member-head { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.setup-member-actions { display: flex; gap: 6px; flex: none; }
+.setup-member .setup-facts { padding-left: 0; }
+.setup-empty { padding: 8px 0; border-top: 1px solid var(--line); }
+.setup-error { color: var(--danger); font-size: 13px; margin: 8px 0 0; }
 .setup-step { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; }
 .setup-step h3 { font-size: 15px; margin: 0 0 8px; }
 .setup-current { margin: 0 0 4px; font-size: 13px; }

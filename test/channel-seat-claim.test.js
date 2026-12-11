@@ -75,7 +75,8 @@ test("a reserved run is claimed once: a new member bound to the seat, its access
 
 test("the claim checks the secret, the engine, the folder, the seat and expiry, and Renew keeps the same run", async (t) => {
   const { c, id, call, seat, root, app } = await fixture(t);
-  const start = await c.launch.reserve(id, seat.id, { requestId: "r1" });
+  // A Council terminal start: a second Start is refused (an unused paste-a-command one is replaced instead).
+  const start = await c.launch.reserve(id, seat.id, { requestId: "r1", mode: "terminal" });
   const claim = JSON.parse(readFileSync(start.joinFile, "utf8")).claim;
   const ok = { ...start, claim };
   const refused = async (seatId, body) => { const r = await call(`/seats/${seatId}/claim`, body, null); return `${r.status} ${r.data.code}`; };
@@ -211,4 +212,22 @@ test("engines match by known alias or by exact ID, never because both are unknow
   assert.equal(sameEngine("mystery-one", "mystery-two"), false);
   assert.equal(sameEngine("Mystery One", "mystery_one"), true);
   assert.equal(sameEngine("", "general"), false);
+});
+
+test("a seat Council starts keeps the platform, model and thinking level the Human chose; the member shows the level it was started with", async (t) => {
+  const { c, id, call } = await fixture(t);
+  const seat = (await call("/seats", { name: "Lead", engine: "claude", model: "haiku", effort: "low" })).data;
+  const start = await c.launch.reserve(id, seat.id, { requestId: "r-low", cliVersion: "2.1.345" });
+  const saved = JSON.parse(readFileSync(start.joinFile, "utf8"));
+  // Claude can't see its own thinking level, so it reports "default"; Council passed --effort low.
+  const claimed = await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim: saved.claim }, { model: "Haiku 5.5 (claude-haiku-5-5)", effort: "default", actualCwd: seat.cwd }), null);
+  assert.equal(claimed.status, 201, JSON.stringify(claimed.data));
+  const memberId = claimed.data.self.id;
+  assert.equal(c.agent(id, memberId).effort, "low", "the member shows the level Council started it with");
+  // Renaming the member, or it reporting its identity, must not rewrite the seat's launch settings.
+  assert.equal((await call(`/agents/${memberId}/rename`, { name: "Boss" })).status, 200);
+  c.updateIdentity(id, memberId, { engine: "claude_code", model: "Haiku 5.5 (claude-haiku-5-5)", effort: "default" });
+  assert.equal(c.agent(id, memberId).effort, "low", "its own later report doesn't change the level it was started with");
+  const after = c.seats.get(id, seat.id);
+  assert.deepEqual({ name: after.name, engine: after.engine, model: after.model, effort: after.effort }, { name: "Boss", engine: "claude", model: "haiku", effort: "low" });
 });

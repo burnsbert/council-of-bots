@@ -105,6 +105,10 @@ test("every MCP write tool takes the grant pair, reads don't, and the wrap-up an
   assert.deepEqual(sent.body, { ...FIRST, ...notes, submissionId: sent.body.submissionId });
   await client.callTool({ name: "channel_period_wrap_up", arguments: { ...FIRST, ...notes, submissionId: "again-1" } });
   assert.equal(stub.requests.at(-1).body.submissionId, "again-1");
+  // Stop / With Retro: the retrospective rides in the same wrap-up.
+  const retro = { wentWell: "Clear tasks (#4)", wentPoorly: "Slow join", councilIssues: "Two invite buttons", suggestion: "One button" };
+  await client.callTool({ name: "channel_period_wrap_up", arguments: { ...FIRST, ...notes, ...retro, submissionId: "retro-1" } });
+  assert.deepEqual(stub.requests.at(-1).body, { ...FIRST, ...notes, ...retro, submissionId: "retro-1" });
 
   const answer = { periodId: NEXT.periodId, seatId: randomUUID(), attemptId: randomUUID(), actualCwd: "/work/project" };
   assert.equal((await client.callTool({ name: "channel_period_reconnect", arguments: answer })).isError, undefined);

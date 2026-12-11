@@ -1,5 +1,15 @@
 import { fail } from "./store.js";
 
+// The stopped period's session report (Stop / With Retro), as a file to open.
+function sessionReport(c, id, periodId) {
+  const row = periodId && c.get("SELECT path FROM channel_session_reports WHERE periodId=?", periodId);
+  if (!row) return null;
+  try {
+    const file = c.files.registration(id, row.path);
+    return file ? { fileId: file.id, title: file.title || "Session report" } : null;
+  } catch { return null; }
+}
+
 export function projectReturn(c, id, afterEventId, until) {
   const ch = c.channel(id),
     periods = c.periods.list(id),
@@ -56,6 +66,7 @@ export function projectReturn(c, id, afterEventId, until) {
     nextStep: last?.nextStep || "",
     gaps: last?.gaps || [],
     keyFiles: c.files.keyFiles(id),
+    report: sessionReport(c, id, last?.id),
     changes,
     seats: c.seats
       .list(id)

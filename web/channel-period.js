@@ -18,7 +18,7 @@ export function timeLeft(deadlineAt, now = Date.now()) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} left`;
 }
 
-const NOTE_STATUS = { saved: "Notes saved", waiting: "Waiting for notes", missing: "No notes" };
+const NOTE_STATUS = { saved: "Notes saved", retro_waiting: "Notes saved, waiting for retro", waiting: "Waiting for notes", missing: "No notes" };
 export const stopRows = (operation, nameOf) =>
   (operation?.seats || []).map((s) => ({ seatId: s.seatId, name: nameOf(s.seatId), status: NOTE_STATUS[s.noteStatus] || "", tone: s.noteStatus, quiet: quietLabel(s.quietState) }));
 const count = (value) => Array.isArray(value) ? value.length : Number(value) || 0;
@@ -119,6 +119,18 @@ export const visitKey = (channelId) => `council.channel-return.${channelId}`;
 const newId = () => crypto.randomUUID();
 
 const dialogHtml = `
+  <dialog id="period-stop-dialog" class="channel-dialog" aria-labelledby="period-stop-heading">
+    <form method="dialog" id="period-stop-form">
+      <h2 id="period-stop-heading">Stop for now</h2>
+      <p id="period-stop-intro" class="channel-help"></p>
+      <div class="period-stop-choices">
+        <button type="button" id="period-stop-quick" class="period-stop-choice"><strong>Stop / Quick Wrap-up</strong><span>Each member saves wrap-up notes: what it finished, what's in progress, its next step, files and blockers. Up to three minutes.</span></button>
+        <button type="button" id="period-stop-retro" class="period-stop-choice"><strong>Stop / With Retro</strong><span>The same wrap-up notes, plus each member says what went well, what went poorly, what in Council got in the way, and one suggestion. Up to six minutes, then Council writes a session report into the channel's files.</span></button>
+      </div>
+      <p id="period-stop-error" role="alert" hidden></p>
+      <div class="channel-dialog-actions"><button type="button" data-close="period-stop-dialog">Cancel</button></div>
+    </form>
+  </dialog>
   <dialog id="period-continue-dialog" class="channel-dialog period-continue-dialog" aria-labelledby="period-continue-heading">
     <form id="period-continue-form">
       <h2 id="period-continue-heading">Continue the project</h2>
@@ -131,7 +143,7 @@ const dialogHtml = `
     </form>
   </dialog>`;
 
-export function createPeriodUI({ api, node, getState, getChannelId, refresh, confirmAction, toast, showWorkView, nameOf }) {
+export function createPeriodUI({ api, node, getState, getChannelId, refresh, confirmAction, toast, showWorkView, nameOf, openFile }) {
   const $ = (id) => document.getElementById(id);
   const holder = document.createElement("div");
   holder.innerHTML = dialogHtml;
@@ -189,8 +201,8 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
       await api(`/channels/${getChannelId()}/periods/stop-now`, { periodId: op.periodId }); await refresh();
     }, { label: "Stop now", danger: false });
     const head = node("div", undefined, "period-head");
-    head.append(node("strong", "Stopping"), time, stopNow);
-    panel.append(head, node("p", `Each member is saving wrap-up notes: what it finished, what's in progress, its next step, files and blockers. Council stops the project when everyone has answered or at the deadline.`, "channel-help"), list);
+    head.append(node("strong", op?.retro ? "Stopping with retro" : "Stopping"), time, stopNow);
+    panel.append(head, node("p", `Each member is saving wrap-up notes: what it finished, what's in progress, its next step, files and blockers${op?.retro ? ", plus its retrospective. Council writes the session report once" : ". Council stops the project when"} everyone has answered or at the deadline.`, "channel-help"), list);
   }
 
   function renderReturn(state) {
@@ -200,6 +212,10 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     if (!returnData) { panel.append(node("p", "Loading where the team left off…", "channel-help")); return; }
     if (returnData.error) { panel.append(node("p", `Couldn't load the return view: ${returnData.error}`, "channel-help is-error")); return; }
     const r = returnData;
+    if (r.report) {
+      const open = linkButton(r.report.title, () => openFile(r.report.fileId));
+      panel.append(section("Session report", open, node("p", "What went well and poorly in this session, with its numbers.", "channel-help")));
+    }
     const left = node("div");
     const tasksLine = taskCheckpointLine(r.taskCheckpoint);
     if (tasksLine) left.append(node("p", tasksLine));
@@ -304,16 +320,29 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     if ($("period-continue-dialog").open) renderDialogProgress();
   }
 
+  // Stop for now: a quick wrap-up, or the same wrap-up plus a retrospective and a session report.
   function confirmStop() {
     const state = getState();
-    confirmAction("Stop for now?",
-      `Each member gets up to three minutes to save wrap-up notes, then ${state.channel.title} stops. Nothing runs and no model quota is used until you press Continue. Members you invited from their own sessions are told to stop coordinating and stay under your control. You can still read everything, edit the brief and answer Q&A.`,
-      async () => {
-        await api(`/channels/${getChannelId()}/periods/stop`, { periodId: getState().channel.currentPeriodId });
-        await refresh();
-        toast("Stopping. Members are saving their notes.");
-      }, { label: "Stop for now", danger: false });
+    $("period-stop-intro").textContent = `${state.channel.title} stops once every member has answered or at the deadline. Nothing runs and no model quota is used until you press Continue. Members you invited from their own sessions are told to stop coordinating and stay under your control. You can still read everything, edit the brief and answer Q&A.`;
+    error("period-stop-error");
+    $("period-stop-dialog").showModal();
   }
+  async function stop(retro) {
+    const buttons = [$("period-stop-quick"), $("period-stop-retro")];
+    for (const b of buttons) b.disabled = true;
+    try {
+      await api(`/channels/${getChannelId()}/periods/stop`, { periodId: getState().channel.currentPeriodId, ...(retro ? { retro: true } : {}) });
+      $("period-stop-dialog").close();
+      await refresh();
+      toast(retro ? "Stopping with retro. Members are saving their notes and retrospectives." : "Stopping. Members are saving their notes.");
+    } catch (e) {
+      error("period-stop-error", e.message);
+    } finally {
+      for (const b of buttons) b.disabled = false;
+    }
+  }
+  $("period-stop-quick").onclick = () => void stop(false);
+  $("period-stop-retro").onclick = () => void stop(true);
 
   // The dialog: each saved member, ticked by default, with its plan. After
   // the press the same rows show each member's real outcome.

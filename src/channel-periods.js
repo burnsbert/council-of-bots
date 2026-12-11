@@ -2,8 +2,11 @@ import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fail, string } from "./store.js";
+import { retroFields, retroRequest } from "./channel-session-report.js";
 
 const STOP_WINDOW = 180000,
+  // Stop / With Retro: wrap-up notes plus a retrospective take longer.
+  RETRO_WINDOW = 360000,
   CHECK_WINDOW = 600000;
 const noteFields = ["finished", "inProgress", "nextStep", "files", "blockers"];
 const text = (value, label, max = 8000) => (value == null || value === "" ? "" : string(value, label, max));
@@ -37,7 +40,7 @@ export class ChannelPeriods {
       CREATE UNIQUE INDEX IF NOT EXISTS channel_open_period ON channel_periods(channelId) WHERE endedAt IS NULL;
       CREATE TABLE IF NOT EXISTS channel_stops(
         periodId TEXT PRIMARY KEY REFERENCES channel_periods(id) ON DELETE CASCADE,
-        deadlineAt INTEGER NOT NULL, closedAt INTEGER, taskCheckpoint TEXT);
+        deadlineAt INTEGER NOT NULL, closedAt INTEGER, taskCheckpoint TEXT, retro INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS channel_stop_notes(
         periodId TEXT NOT NULL REFERENCES channel_stops(periodId) ON DELETE CASCADE,
         seatId TEXT NOT NULL,agentId TEXT NOT NULL,submissionId TEXT,note TEXT,savedAt INTEGER,quietState TEXT NOT NULL DEFAULT 'unknown',
@@ -60,6 +63,7 @@ export class ChannelPeriods {
     `);
     for (const [table, column, type] of [
       ["channel_stops", "taskCheckpoint", "TEXT"],
+      ["channel_stops", "retro", "INTEGER NOT NULL DEFAULT 0"],
       ["channel_stop_notes", "quietState", "TEXT NOT NULL DEFAULT 'unknown'"],
       ["channel_reconnects", "launchClaimed", "INTEGER NOT NULL DEFAULT 0"],
     ]) {
@@ -162,6 +166,15 @@ export class ChannelPeriods {
       (!captured || (grant.periodId === captured.periodId && grant.grantVersion === captured.grantVersion))
     );
   }
+  // Whether a member has finished its wrap-up. In a retro stop that takes at
+  // least one retrospective answer, except from a Council-run member, which
+  // answers in a single turn that can't be asked again.
+  noteDone(stop, n) {
+    if (n.savedAt == null) return false;
+    if (!stop?.retro) return true;
+    const note = n.note ? JSON.parse(n.note) : {};
+    return retroFields.some((key) => note[key]) || !!this.channels.get("SELECT 1 FROM agents WHERE id=? AND managed=1", n.agentId);
+  }
   notes(periodId) {
     return this.channels.all("SELECT * FROM channel_stop_notes WHERE periodId=? ORDER BY rowid", periodId);
   }
@@ -171,11 +184,13 @@ export class ChannelPeriods {
       phase: stop.closedAt == null ? "stopping" : "stopped",
       periodId: stop.periodId,
       deadlineAt: stop.deadlineAt,
-      seats: this.notes(stop.periodId).map(({ seatId, agentId, savedAt, quietState }) => ({
-        seatId,
-        agentId,
-        quietState,
-        noteStatus: savedAt != null ? "saved" : stop.closedAt == null ? "waiting" : "missing",
+      ...(stop.retro ? { retro: true } : {}),
+      seats: this.notes(stop.periodId).map((n) => ({
+        seatId: n.seatId,
+        agentId: n.agentId,
+        quietState: n.quietState,
+        noteStatus: n.savedAt == null ? (stop.closedAt == null ? "waiting" : "missing")
+          : stop.closedAt == null && !this.noteDone(stop, n) ? "retro_waiting" : "saved",
       })),
     };
   }
@@ -188,8 +203,8 @@ export class ChannelPeriods {
       if (previous?.periodId === periodId) return this.stopOperation(previous);
       if (periodId !== this.currentId(id) || ch.stoppedAt != null)
         fail(409, "Refresh the channel before stopping this period");
-      const now = c.now();
-      c.run("INSERT INTO channel_stops(periodId,deadlineAt) VALUES(?,?)", periodId, now + STOP_WINDOW);
+      const now = c.now(), retro = body.retro === true, deadlineAt = now + (retro ? RETRO_WINDOW : STOP_WINDOW);
+      c.run("INSERT INTO channel_stops(periodId,deadlineAt,retro) VALUES(?,?,?)", periodId, deadlineAt, retro ? 1 : 0);
       c.run(
         `INSERT INTO channel_stop_notes(periodId,seatId,agentId,quietState)
         SELECT b.periodId,b.seatId,b.agentId,CASE WHEN a.managed=1 THEN 'still_stopping' ELSE 'externally_controlled' END
@@ -202,8 +217,9 @@ export class ChannelPeriods {
         "period.stopping",
         {
           periodId,
-          deadlineAt: now + STOP_WINDOW,
-          text: "Stop for now: submit final task updates and wrap-up notes before the deadline. Start no new work.",
+          deadlineAt,
+          ...(retro ? { retro: true } : {}),
+          text: `Stop for now: submit final task updates and wrap-up notes before the deadline. Start no new work.${retro ? ` ${retroRequest}` : ""}`,
         },
         "human",
       );
@@ -228,8 +244,11 @@ export class ChannelPeriods {
       if (row.submissionId === submissionId) return { savedAt: row.savedAt };
       this.requireGrant(id, agent.id, body, "periods/wrap-up");
       if (c.channel(id).stoppingAt == null) fail(409, "No wrap-up is in progress");
-      const note = Object.fromEntries(noteFields.map((key) => [key, text(body[key], key, 4000)]));
-      if (!Object.values(note).some(Boolean)) fail(400, "Include at least one wrap-up note");
+      const given = Object.fromEntries([...noteFields, ...retroFields].map((key) => [key, text(body[key], key, 4000)]));
+      if (!Object.values(given).some(Boolean)) fail(400, "Include at least one wrap-up note");
+      // A second save adds to the first: a field left empty keeps what was saved before.
+      const before = row.note ? JSON.parse(row.note) : {};
+      const note = Object.fromEntries(Object.entries(given).map(([key, value]) => [key, value || before[key] || ""]));
       const savedAt = c.now();
       c.run(
         "UPDATE channel_stop_notes SET note=?,savedAt=?,submissionId=? WHERE periodId=? AND seatId=?",
@@ -239,8 +258,11 @@ export class ChannelPeriods {
         periodId,
         row.seatId,
       );
-      if (!c.get("SELECT 1 FROM channel_stop_notes WHERE periodId=? AND savedAt IS NULL", periodId))
-        this.closeStop(id, { periodId });
+      const stop = this.lastStop(id);
+      if (this.notes(periodId).every((n) => this.noteDone(stop, n))) this.closeStop(id, { periodId });
+      // Stop / With Retro: notes without the retrospective don't finish a member. Ask again.
+      if (stop.retro && !this.noteDone(stop, { savedAt, note: JSON.stringify(note), agentId: agent.id }))
+        return { savedAt, next: "Notes saved. This stop also asks for your retrospective: send wentWell, wentPoorly, councilIssues and suggestion in another wrap-up with a new submissionId. Your saved notes are kept." };
       return { savedAt };
     });
   }
@@ -314,6 +336,8 @@ export class ChannelPeriods {
         stop.periodId,
       );
       c.run("UPDATE channels SET stoppingAt=NULL,stoppedAt=?,pausedAt=NULL WHERE id=?", at, id);
+      // The report never holds up the stop: a failed write leaves the stop closed, without one.
+      if (stop.retro) try { c.reports.write(id, stop.periodId); } catch (error) { console.error(`Session report for ${id} failed: ${error.message}`); }
       return this.stopOperation({ ...stop, closedAt: at });
     });
   }

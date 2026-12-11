@@ -106,13 +106,24 @@ export function engineHelp(catalog = [], selected = "", checked = false) {
   return engine.installed ? "" : `${engine.label} isn't installed on this computer.`;
 }
 
+// Thinking levels for the chosen model (the default model's when none is chosen).
+// A list, not suggestions filtered by what's typed; a saved level stays visible.
+export function effortOptions(catalog = [], engineId = "", modelId = "", selected = "") {
+  const models = catalog.find((e) => e.id === engineId)?.models || [];
+  const model = models.find((m) => m.id === modelId) || (!modelId ? models.find((m) => m.isDefault) || models.find((m) => m.id === "default") : null);
+  const efforts = model?.efforts || (!modelId ? [...new Set(models.flatMap((m) => m.efforts || []))] : []);
+  const options = [{ value: "", label: model?.defaultEffort ? `Default (${model.defaultEffort})` : "Default" }, ...efforts.map((e) => ({ value: e, label: e }))];
+  if (selected && !efforts.includes(selected)) options.unshift({ value: selected, label: model ? `${selected} (not offered by this model)` : selected });
+  return options;
+}
+
 const parseRoles = (text = "") => String(text).split(",").map((r) => r.trim()).filter(Boolean);
 
 export function createTeamUI({ api, node, folderPicker, getState, getChannelId, getEngines, refresh, confirmAction, validateRoles, openIdentity }) {
   const $ = (id) => document.getElementById(id);
   const dialogs = document.createElement("div");
   dialogs.innerHTML = `
-    <dialog id="seat-dialog" class="channel-dialog" aria-labelledby="seat-heading"><form id="seat-form"><h2 id="seat-heading">Add team member</h2><p id="seat-intro" class="channel-help"></p><label for="seat-name">First name</label><input id="seat-name" maxlength="40" required autocomplete="off"><label for="seat-roles">Roles <small>(up to two, separated by commas)</small></label><input id="seat-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><label for="seat-instructions">Instructions <small>(optional)</small></label><textarea id="seat-instructions" rows="4" maxlength="8000" placeholder="What this member works on and how"></textarea><div class="seat-engine-row"><div><label for="seat-engine">Platform</label><select id="seat-engine" required></select></div><div><label for="seat-model">Model</label><input id="seat-model" list="seat-model-options" maxlength="200" placeholder="Default" autocomplete="off"><datalist id="seat-model-options"></datalist></div><div><label for="seat-effort">Thinking level</label><input id="seat-effort" list="seat-effort-options" maxlength="100" placeholder="Default" autocomplete="off"><datalist id="seat-effort-options"></datalist></div></div><p id="seat-engine-help" class="channel-help"></p><label for="seat-cwd">Working directory</label><div class="folder-field"><input id="seat-cwd" placeholder="Blank: a folder Council makes for this member" spellcheck="false" autocomplete="off"><button type="button" id="seat-cwd-browse">Browse…</button></div><p id="seat-cwd-preview" class="seat-cwd-preview" aria-live="polite"></p><p class="channel-help">Where the member's tool starts. Its own settings and approval prompts apply there, as if you had started it in that folder yourself; the folder isn't a fence around what it can reach.</p><p id="seat-identity-link" hidden><button type="button" id="seat-edit-identity" class="link-button">Correct what the running session reports…</button></p><p id="seat-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="seat-dialog">Cancel</button><button type="submit" id="seat-submit" class="primary">Add member</button></div></form></dialog>
+    <dialog id="seat-dialog" class="channel-dialog" aria-labelledby="seat-heading"><form id="seat-form"><h2 id="seat-heading">Add team member</h2><p id="seat-intro" class="channel-help"></p><label for="seat-name">First name</label><input id="seat-name" maxlength="40" required autocomplete="off"><label for="seat-roles">Roles <small>(up to two, separated by commas)</small></label><input id="seat-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><label for="seat-instructions">Instructions <small>(optional)</small></label><textarea id="seat-instructions" rows="4" maxlength="8000" placeholder="What this member works on and how"></textarea><div class="seat-engine-row"><div><label for="seat-engine">Platform</label><select id="seat-engine" required></select></div><div><label for="seat-model">Model</label><input id="seat-model" list="seat-model-options" maxlength="200" placeholder="Default" autocomplete="off"><datalist id="seat-model-options"></datalist></div><div><label for="seat-effort">Thinking level</label><select id="seat-effort"></select></div></div><p id="seat-engine-help" class="channel-help"></p><label for="seat-cwd">Working directory</label><div class="folder-field"><input id="seat-cwd" placeholder="Blank: a folder Council makes for this member" spellcheck="false" autocomplete="off"><button type="button" id="seat-cwd-browse">Browse…</button></div><p id="seat-cwd-preview" class="seat-cwd-preview" aria-live="polite"></p><p class="channel-help">Where the member's tool starts. Its own settings and approval prompts apply there, as if you had started it in that folder yourself; the folder isn't a fence around what it can reach.</p><p id="seat-identity-link" hidden><button type="button" id="seat-edit-identity" class="link-button">Correct what the running session reports…</button></p><p id="seat-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="seat-dialog">Cancel</button><button type="submit" id="seat-submit" class="primary">Add member</button></div></form></dialog>
     <dialog id="work-history-dialog" class="channel-dialog work-history" aria-labelledby="work-history-heading"><button type="button" class="channel-dialog-x" data-close="work-history-dialog" aria-label="Close" title="Close">×</button><h2 id="work-history-heading">Work history</h2><p class="channel-help">Each stretch of work on this project, newest first.</p><p id="work-history-error" role="alert" hidden></p><ol id="work-history-list" class="work-history-list"></ol><div class="channel-dialog-actions"><button type="button" data-close="work-history-dialog">Close</button></div></dialog>`;
   document.body.append(...dialogs.children);
   for (const button of document.querySelectorAll("#seat-dialog [data-close], #work-history-dialog [data-close]"))
@@ -133,13 +144,12 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
     renderEffortOptions();
     $("seat-engine-help").textContent = engineHelp(catalog, $("seat-engine").value, checked);
   }
-  function renderEffortOptions() {
-    const engine = catalog.find((e) => e.id === $("seat-engine").value);
-    const model = engine?.models?.find((m) => m.id === $("seat-model").value);
-    $("seat-effort-options").replaceChildren(...(model?.efforts || []).map((e) => new Option(e, e)));
+  function renderEffortOptions(selected = $("seat-effort").value) {
+    $("seat-effort").replaceChildren(...effortOptions(catalog, $("seat-engine").value, $("seat-model").value.trim(), selected).map((o) => new Option(o.label, o.value)));
+    $("seat-effort").value = selected;
   }
   $("seat-engine").onchange = renderModelOptions;
-  $("seat-model").oninput = renderEffortOptions;
+  $("seat-model").oninput = () => renderEffortOptions();
 
   async function preview() {
     const request = ++previewRequest, channelId = getChannelId();
@@ -187,10 +197,10 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
       $("seat-roles").value = (seat.roles || []).join(", ");
       $("seat-instructions").value = seat.instructions || "";
       $("seat-model").value = seat.model || "";
-      $("seat-effort").value = seat.effort || "";
       $("seat-cwd").value = seat.requestedCwd || "";
     }
     renderEngineOptions(seat?.engine || "");
+    renderEffortOptions(seat?.effort || "");
     $("seat-dialog").showModal();
     $("seat-name").focus();
     void preview();
@@ -200,7 +210,7 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
       if ($("seat-dialog").open && editing === seat) {
         const model = $("seat-model").value, effort = $("seat-effort").value;
         renderEngineOptions($("seat-engine").value || seat?.engine || catalog.find((e) => e.installed)?.id || "");
-        $("seat-model").value = model; $("seat-effort").value = effort; renderEffortOptions();
+        $("seat-model").value = model; renderEffortOptions(effort);
       }
     } catch (e) {
       if (!$("seat-dialog").open || editing !== seat) return;

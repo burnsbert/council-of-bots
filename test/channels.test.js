@@ -410,7 +410,9 @@ test("channels are separate hubs with invitation instructions and durable first-
 test("channel transport preserves Unicode and literal question marks, and rejects damaged UTF-8", async (t) => {
   const f = await fixture(t), id = await f.create();
   const agent = await f.joinAgent(id, "Alice");
-  assert.match(agent.textEncoding, /do not pipe scripts containing Unicode/i);
+  // The PowerShell pipe warning only matters where the server, and so its agents, run Windows.
+  if (process.platform === "win32") assert.match(agent.textEncoding, /do not pipe scripts containing Unicode/i);
+  else assert.equal(agent.textEncoding, undefined);
   assert.match(agent.workGuidance, /Read the shared task list/);
   assert.match(agent.questionGuidance, /Q&A tab/);
   assert.match(agent.questionGuidance, /lettered options \(a, b, c…\) and always mark one as recommended/);
@@ -438,7 +440,8 @@ test("channel transport preserves Unicode and literal question marks, and reject
   assert.match(help, /\/tasks and \/decisions/);
   const inviteDoc = await (await fetch(`${f.app.url}/join-channel/${f.app.channels.channel(id).invite}`)).text();
   assert.match(inviteDoc, /Read the shared task list/);
-  assert.match(inviteDoc, /UTF-8/);
+  if (process.platform === "win32") assert.match(inviteDoc, /do not pipe scripts containing Unicode/);
+  else assert.doesNotMatch(inviteDoc, /do not pipe scripts containing Unicode/);
   const response = await fetch(`${f.app.url}/api/channels/${id}/messages`, {
     method: "POST",
     headers: { Authorization: `Bearer ${agent.token}`, "Content-Type": "application/json" },
@@ -1351,4 +1354,15 @@ test("saved seat folders and profiles survive restart and leave; Remove retires 
   await f.call(path + "/delete", {});
   assert.ok(existsSync(chosen));
   assert.equal(existsSync(managedDir.cwd), false);
+});
+
+test("only the orchestrator gets the orchestrator guidance in its snapshot", async (t) => {
+  const f = await fixture(t), id = await f.create();
+  const alice = await f.joinAgent(id, "Alice"), bob = await f.joinAgent(id, "Bob");
+  const c = f.app.channels;
+  c.assignOrchestrator(id, alice.self.id);
+  assert.ok(c.channel(id).orchestratorGuidance, "the channel has guidance");
+  assert.ok(c.snapshot(id, c.agent(id, alice.self.id)).channel.orchestratorGuidance);
+  assert.equal(c.snapshot(id, c.agent(id, bob.self.id)).channel.orchestratorGuidance, undefined);
+  assert.ok(c.snapshot(id).channel.orchestratorGuidance, "the Human's view keeps it");
 });

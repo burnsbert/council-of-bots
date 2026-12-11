@@ -99,6 +99,12 @@ export class TerminalScreen {
     this.term.resize(cols, rows);
     this.append({ type: "resize", seq: ++this.seq, cols, rows });
   }
+  // The visible rows as plain text.
+  lines() {
+    const buffer = this.term.buffer.active, rows = [];
+    for (let i = 0; i < this.term.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? "");
+    return rows;
+  }
   frames() {
     if (!this.saved)
       fail(

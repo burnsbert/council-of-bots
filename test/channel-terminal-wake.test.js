@@ -1,0 +1,184 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startServer } from "../src/server.js";
+import { claimSeat } from "../src/channel-access.js";
+import { TerminalWake, QUIET_MS, TYPING_MS, RETRY_MS } from "../src/channel-terminal-wake.js";
+
+// A member Council runs in its terminal can't hear the channel once its turn ends.
+// Council types one line into its prompt when something new is there for it.
+const realToolReached = (what) => { throw new Error(`Test reached the real ${what}; use a fake`); };
+const noRealTools = {
+  catalog: { list: async () => realToolReached("tool catalog"), resolve: async () => realToolReached("tool catalog"), public: (e) => e },
+  sessionFactory: () => realToolReached("agent session factory"),
+};
+const PROMPT = ["", "● Joined the channel.", "", "────────────", "❯ ", "────────────", "  ? for shortcuts"];
+
+async function fixture(t, { join: joinSeat = true, folder = "" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "council-wake-"));
+  const app = await startServer({ root, port: 0, participantOptions: noRealTools });
+  t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const c = app.channels;
+  c.launch.tools = async () => ({ executable: { command: "/fake/claude", args: [], path: "/fake/claude" }, version: "2.1.345", models: [], help: async () => "" });
+  const id = c.create({ title: "Wake" }).channel.id;
+  const call = async (path, body) => {
+    const r = await fetch(`${app.url}/api/channels/${id}${path}`, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + app.control, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    return r.json();
+  };
+  const seat = await call("/seats", { name: "Ada", engine: "claude", ...(folder ? { requestedCwd: folder } : {}) });
+  const start = (await call("/seats/start", { requestId: "s", seatIds: [seat.id] })).results[0];
+  const joined = joinSeat ? await claimSeat({ joinFile: c.launch.joinFile(start.startId), engine: "claude", sessionName: "ada", actualCwd: seat.cwd }) : null;
+  const agentId = joined?.self.id;
+  if (joined) c.run("UPDATE agents SET readThrough=(SELECT MAX(id) FROM channel_events WHERE channelId=?) WHERE id=?", id, agentId);
+  let clock = 1_000_000;
+  const writes = [];
+  const run = { channelId: id, seatId: seat.id, launchId: start.startId, lastInputAt: 0,
+    // The screen has looked like this for a while: the member is idle.
+    seenScreen: PROMPT.join("\n"), screenAt: clock - QUIET_MS,
+    screen: { lines: () => run.shown }, shown: PROMPT, child: { write: (d) => writes.push(d) } };
+  const wake = new TerminalWake(c, { screens: new Map([[seat.id, run]]) }, { now: () => clock, later: (fn) => fn() });
+  return { c, id, agentId, run, wake, writes, now: () => clock, tick: (ms = 0) => { clock += ms; wake.tick(); }, read: () => c.run("UPDATE agents SET readThrough=(SELECT MAX(id) FROM channel_events WHERE channelId=?) WHERE id=?", id, agentId) };
+}
+
+test("an idle terminal member is woken once for something new addressed to it, with its read link", async (t) => {
+  const { c, id, agentId, writes, tick, read } = await fixture(t);
+  tick();
+  assert.deepEqual(writes, [], "nothing new: nothing typed");
+  c.message(id, null, { text: "Ada, please start", to: agentId });
+  tick();
+  assert.equal(writes.length, 2, JSON.stringify(writes));
+  assert.match(writes[0], /^Council: new activity in .*Wake.*Read it: curl -sS http:\/\/127\.0\.0\.1:\d+\/r\/\S+$/);
+  assert.doesNotMatch(writes[0], /[\r\n]/, "one line, then Enter on its own");
+  assert.equal(writes[1], "\r");
+  tick(QUIET_MS);
+  assert.equal(writes.length, 2, "rings once until it reads");
+  tick(RETRY_MS);
+  assert.equal(writes.length, 4, "then once more if it still hasn't read");
+  tick(RETRY_MS * 3);
+  assert.equal(writes.length, 4, "and no more than that");
+  read();
+  c.message(id, null, { text: "Next thing" });
+  tick();
+  assert.equal(writes.length, 6, "a new broadcast from the Human after it read rings again");
+});
+
+test("Council doesn't type while the member is busy, the Human is typing, or the screen is asking something", async (t) => {
+  const { c, id, agentId, run, writes, tick, now } = await fixture(t);
+  c.message(id, null, { text: "Hello", to: agentId });
+  // An idle CLI still repaints; what counts is whether the text on screen changes.
+  run.shown = [...PROMPT, "✻ Working… (3s)"];
+  tick();
+  run.shown = [...PROMPT, "✻ Working… (4s)"];
+  tick(QUIET_MS - 1);
+  assert.equal(writes.length, 0, "the screen is still changing: it's working");
+  run.shown = PROMPT;
+  tick(1);
+  assert.equal(writes.length, 0, "it has only just settled");
+  run.lastInputAt = now() + QUIET_MS;
+  tick(QUIET_MS);
+  assert.equal(writes.length, 0, "the Human typed here a moment ago");
+  run.shown = [...PROMPT.slice(0, 3), " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " Esc to cancel"];
+  tick(TYPING_MS);
+  tick(QUIET_MS);
+  assert.equal(writes.length, 0, "a question on screen would take the typing as its answer");
+  run.shown = ["❯ half a sentence the Human left"];
+  tick();
+  tick(QUIET_MS);
+  assert.equal(writes.length, 0, "only into an empty prompt");
+  run.shown = PROMPT;
+  tick();
+  tick(QUIET_MS);
+  assert.equal(writes.length, 2);
+});
+
+test("Council doesn't wake a member for its own posts or for others' DMs, nor one with working alerts", async (t) => {
+  const { c, id, agentId, writes, tick } = await fixture(t);
+  const other = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "codex" });
+  c.message(id, c.agent(id, agentId), { text: "My own update" });
+  c.message(id, null, { text: "For Zed only", to: other.self.id });
+  tick();
+  assert.equal(writes.length, 0);
+  c.run("INSERT INTO channel_notifications(agentId,connectionId,engine,sessionId,cursor,checkedAt,state) VALUES(?,?,?,?,?,?,?)", agentId, "x", "claude", "ada", 0, c.now(), "ready");
+  c.run("UPDATE agents SET sessionName='ada' WHERE id=?", agentId);
+  c.message(id, null, { text: "Ada?", to: agentId });
+  tick();
+  assert.equal(writes.length, 0, "its own alert helper rings it");
+});
+
+test("a real terminal screen reads as plain rows, and an empty Claude prompt counts as ready", async () => {
+  const { TerminalScreen } = await import("../src/channel-terminal-screen.js");
+  const { readyForInput } = await import("../src/channel-terminal-wake.js");
+  const screen = new TerminalScreen(() => {});
+  try {
+    await screen.write("\x1b[1m● Done.\x1b[0m\r\n\r\n────────\r\n❯ \r\n────────\r\n  ? for shortcuts");
+    const lines = screen.lines();
+    assert.equal(lines.length, 24);
+    assert.equal(lines[0], "● Done.");
+    assert.equal(readyForInput(lines), true);
+    await screen.write("\x1b[4;1H❯ draft text");
+    assert.equal(readyForInput(screen.lines()), false, "the Human's half-typed text");
+  } finally { screen.dispose(); }
+});
+
+const TRUST = (yes) => ["Accessing workspace:", "", " Quick safety check: Is this a project you created or one you trust?", "",
+  ` ${yes ? " " : "❯"} No, exit`, ` ${yes ? "❯" : " "} Yes, I trust this folder`, "", " Enter to confirm · Esc to cancel"];
+
+test("Claude's folder-trust question is answered Yes in a folder Council made, checking the choice before Enter", async (t) => {
+  const { run, writes, tick } = await fixture(t, { join: false });
+  run.shown = TRUST(false);
+  tick();
+  assert.deepEqual(writes, ["\x1b[B"], "moves to Yes first");
+  tick();
+  assert.deepEqual(writes, ["\x1b[B", "\x1b[B"], "the screen hasn't changed yet: tries again");
+  run.shown = TRUST(true);
+  tick();
+  assert.deepEqual(writes.at(-1), "\r", "Enter only with Yes selected");
+  const count = writes.length;
+  tick(); tick();
+  assert.equal(writes.length, count, "answered once");
+});
+
+test("the trust question in a folder the Human chose is left to the Human", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "council-own-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const { run, writes, tick } = await fixture(t, { join: false, folder });
+  run.shown = TRUST(true);
+  tick(); tick(TYPING_MS);
+  assert.deepEqual(writes, []);
+});
+
+test("the lead's read shows the Human's request for a team, not just its event type", async () => {
+  const { describeEvent } = await import("../src/channel-read-link.js");
+  const text = describeEvent({ type: "team.suggestion-requested", authorId: "human", recipientId: "a", payload: { text: "The Human asks you to propose the rest of the team. Use channel_team_propose." } }, { id: "a" }, () => "the human");
+  assert.match(text, /propose the rest of the team/);
+  assert.match(text, /channel_team_propose/);
+});
+
+test("the agent's own words never count as a question on screen; only a menu does", async () => {
+  const { readyForInput } = await import("../src/channel-terminal-wake.js");
+  const prose = ["  - Do you want Ada added? Please approve or allow once.", "", "────────", "❯ ", "────────"];
+  assert.equal(readyForInput(prose), true, "a question in the agent's reply");
+  assert.equal(readyForInput([" Do you want to proceed?", " ❯ 1. Yes", "   2. No"]), false, "a numbered menu");
+  assert.equal(readyForInput(["❯ ", " Enter to confirm · Esc to cancel"]), false, "menu keys");
+});
+
+test("terminal reports the browser sends on its own aren't typing; keys are", async () => {
+  const { typedByHuman } = await import("../src/channel-terminal-wake.js");
+  for (const report of ["\x1b[O", "\x1b[I", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[12;40R", "\x1b[?22;3R", "\x1b[?2026;2$y", "\x1b]11;rgb:0000/0000/0000\x07", "\x1b[<0;10;5M\x1b[<0;10;5m", "\x1b[O\x1b[I"])
+    assert.equal(typedByHuman(report), false, JSON.stringify(report));
+  for (const key of ["a", "\r", "\x1b[A", "\x7f", "\x03", "hi\x1b[O"])
+    assert.equal(typedByHuman(key), true, JSON.stringify(key));
+});
+
+test("an idle terminal member is woken when the Human stops with a retro, and the read asks for the retro", async (t) => {
+  const { c, id, writes, tick } = await fixture(t);
+  c.periods.stop(id, { periodId: c.periods.currentId(id), retro: true });
+  tick();
+  assert.equal(writes.length, 2, "the stop rings an idle member");
+  const url = writes[0].match(/curl -sS (\S+)/)[1];
+  const text = await (await fetch(url)).text();
+  assert.match(text, /stopping the project/);
+  assert.match(text, /wentWell.*wentPoorly.*councilIssues.*suggestion/s);
+});

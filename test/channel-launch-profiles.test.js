@@ -96,7 +96,11 @@ test("the command-line prompt only says how to join; the full instructions come 
   assert.match(full, /Ongoing/);
   assert.match(full, /Front End/);
   assert.match(full, /Build the panel\./);
-  assert.match(full, /alerts/i);
+  assert.doesNotMatch(full, /direct alerts/i, "started members have no alert setup to follow");
+  assert.match(full, /every 60 seconds/, "a member nothing wakes keeps checking");
+  const hosted = seatInstructions({ seat: seat(), channelTitle: "Ongoing", suggestTeam: false, mode: "terminal" });
+  assert.match(hosted, /Council types a short note into your prompt/, "a Council terminal member is told what the wake-up is");
+  assert.doesNotMatch(hosted, /every 60 seconds/, "and needn't stay busy polling");
   assert.doesNotMatch(full, /propose/i);
   assert.match(seatInstructions({ seat: seat(), channelTitle: "T", suggestTeam: true }), /channel_team_propose/);
   assert.ok(Object.keys(launchProfiles).includes("claude"));

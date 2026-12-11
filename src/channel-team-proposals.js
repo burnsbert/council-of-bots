@@ -106,8 +106,16 @@ export class ChannelTeamProposals {
       const ch = c.writable(channelId), requestId = string(body.requestId, "requestId", 100), note = optional(body.note, "Note", 4000);
       const prior = c.get("SELECT eventId FROM channel_team_suggestions WHERE channelId=? AND requestId=?", channelId, requestId);
       if (prior) return { ok: true, eventId: prior.eventId };
-      const lead = ch.leadSeatId ? c.seats.get(channelId, ch.leadSeatId).agentId : null;
-      if (!lead) refuse(409, "no_lead", "There is no lead on the channel to ask");
+      const seat = ch.leadSeatId ? c.seats.get(channelId, ch.leadSeatId) : null, lead = seat?.agentId ?? null;
+      if (!lead) {
+        // A lead Council started that hasn't joined yet: its join reply carries the
+        // ask, since the instructions on its run are read when it claims the seat.
+        const run = seat && c.get("SELECT id,mode FROM channel_seat_runs WHERE seatId=? AND state='starting' AND agentId IS NULL ORDER BY rowid DESC LIMIT 1", seat.id);
+        if (!run) refuse(409, "no_lead", "There is no lead on the channel to ask");
+        c.run("UPDATE channel_seat_runs SET suggestTeam=1,instructions=? WHERE id=?", c.launch.instructions(channelId, seat, true, run.mode), run.id);
+        c.run("INSERT INTO channel_team_suggestions VALUES(?,?,NULL)", channelId, requestId);
+        return { ok: true, deferred: true };
+      }
       const event = c.event(channelId, "team.suggestion-requested", {
         note, text: `The Human asks you to propose the rest of the team${note ? `: ${note}` : ""}. Use channel_team_propose (or POST team/proposals) with one entry per member.`,
       }, "human", lead);

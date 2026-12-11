@@ -409,6 +409,11 @@ export const channelToolDefinitions = [
         .default("")
         .describe("Files you changed or that the next work period needs"),
       blockers: z.string().default(""),
+      // Stop / With Retro: the stop's text asks for these as well.
+      wentWell: z.string().optional().describe("Retrospective, when the stop asks for one: what worked, citing #event numbers"),
+      wentPoorly: z.string().optional().describe("Retrospective: what slowed or broke the work"),
+      councilIssues: z.string().optional().describe("Retrospective: anything in Council itself that got in the way"),
+      suggestion: z.string().optional().describe("Retrospective: one change that would most improve the next session"),
     },
     action: "/periods/wrap-up",
     method: "POST",

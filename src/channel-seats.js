@@ -6,6 +6,8 @@ import { cleanRoles, parseStoredRoles } from "./channel-roles.js";
 import { fail, string } from "./store.js";
 
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+// Seats Council starts itself, as opposed to members that joined on their own (invited) or Council-run sessions (managed).
+const COUNCIL_STARTED = "('planned','terminal','manual','claude_bg')";
 const optional = (value, label, max) => value === "" || value == null ? "" : string(value, label, max);
 
 const memberLeftTrigger = `CREATE TRIGGER IF NOT EXISTS member_binding_ended AFTER UPDATE OF leftAt ON agents
@@ -79,11 +81,14 @@ export class ChannelSeats {
       throw error;
     }
   }
+  // A member's name and roles flow back to its seat. Its platform, model and
+  // thinking level do only for a seat that joined on its own: a seat Council
+  // starts keeps the launch settings the Human chose, not the agent's own report.
   syncProfile(agent) {
     this.channels.run(`UPDATE channel_seats SET name=?,roles=?,
-      engine=CASE WHEN fixedEngine THEN engine ELSE ? END,
-      model=CASE WHEN fixedModel THEN model ELSE ? END,
-      effort=CASE WHEN fixedEffort THEN effort ELSE ? END,version=version+1
+      engine=CASE WHEN fixedEngine OR hostKind IN ${COUNCIL_STARTED} THEN engine ELSE ? END,
+      model=CASE WHEN fixedModel OR hostKind IN ${COUNCIL_STARTED} THEN model ELSE ? END,
+      effort=CASE WHEN fixedEffort OR hostKind IN ${COUNCIL_STARTED} THEN effort ELSE ? END,version=version+1
       WHERE id=(SELECT seatId FROM channel_period_bindings WHERE agentId=? AND revokedAt IS NULL)`,
       agent.name, agent.roles, agent.engine, agent.model, agent.effort, agent.id);
   }
@@ -247,7 +252,7 @@ export class ChannelSeats {
         } else {
           if (!fresh && input.action !== "edit") fail(400, "Unknown seat action");
           const name = input.name === undefined && old ? old.name : string(input.name, "Seat name", 40);
-          if (!old || name !== old.name) c.validName(channelId, name, old?.agentId || []);
+          if (!old || name !== old.name) c.validName(channelId, name, old?.agentId || [], { orchestratorSeat: input.orchestratorLead === true });
           const roles = cleanRoles(input.roles ?? old?.roles ?? []);
           const engine = string(input.engine ?? old?.engine, "Platform", 100);
           const model = optional(input.model ?? old?.model, "Model", 200);

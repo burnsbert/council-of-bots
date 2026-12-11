@@ -62,6 +62,8 @@ export class ChannelLaunch {
   }
   joinFile(startId) { return join(this.pending, startId + ".json"); }
   // A run from an earlier work period is live only while the host still has its process.
+  // A paste-a-command start nobody has used yet holds nothing: a new Start replaces it.
+  static replaceable(run) { return !!run && run.mode === "manual" && run.state === "starting" && !run.agentId; }
   liveRun(seatId) {
     const c = this.channels, seat = c.get("SELECT channelId FROM channel_seats WHERE id=?", seatId);
     return c.get(`SELECT * FROM channel_seat_runs WHERE seatId=? AND state IN ${LIVE_RUN}
@@ -85,12 +87,18 @@ export class ChannelLaunch {
   // Reserve the seat's run and write its join file. The run's id is the launch ID.
   async reserve(channelId, seatId, { requestId, startId = randomUUID(), launchMode = "fresh", requestedNativeId = null, cliVersion = null, mode = "manual", tool = null, reason = null, attemptId = null, suggestTeam = false, instructions = null } = {}) {
     const c = this.channels, claim = randomBytes(32).toString("hex");
+    let replaced = null;
     c.atomic(() => {
       const ch = c.writable(channelId);
       if (ch.stoppingAt != null || ch.stoppedAt != null) refuse(409, "use_continue", "The project is stopping or stopped: use Continue");
       const seat = c.seats.get(channelId, seatId), periodId = c.periods.currentId(channelId);
       if (seat.retiredAt != null) refuse(409, "retired_seat", "This seat was removed");
-      if (seat.agentId || this.liveRun(seatId)) refuse(409, "already_running", `${seat.name} is already starting or running`);
+      const live = seat.agentId ? null : this.liveRun(seatId);
+      // Replacing it stops its prompt working, so a closed dialog or a wrong choice never strands the seat.
+      if (ChannelLaunch.replaceable(live)) {
+        c.run("UPDATE channel_seat_runs SET state='failed',reason='Replaced by a new start',claimHash=NULL WHERE id=?", live.id);
+        replaced = live.id;
+      } else if (seat.agentId || live) refuse(409, "already_running", `${seat.name} is already starting or running`);
       // The seat's earlier member, cut off by a Stop, leaves now, before a new process
       // exists: the new member takes its name, and the terminal host closes nothing live.
       for (const { agentId } of c.all(`SELECT DISTINCT b.agentId FROM channel_period_bindings b JOIN agents a ON a.id=b.agentId
@@ -112,6 +120,7 @@ export class ChannelLaunch {
       if (["planned", "terminal", "manual", "claude_bg"].includes(seat.hostKind))
         c.run("UPDATE channel_seats SET hostKind=? WHERE id=?", mode, seatId);
     });
+    if (replaced) await rm(this.joinFile(replaced), { force: true });
     try {
       return { startId, joinFile: await this.writeJoinFile(channelId, { id: startId, seatId }, claim) };
     } catch (error) {
@@ -262,7 +271,8 @@ export class ChannelLaunch {
     const c = this.channels, seat = c.seats.get(channelId, seatId);
     if (seat.retiredAt != null) refuse(409, "retired_seat", "This seat was removed");
     if (seat.hostKind === "invited" || seat.hostKind === "managed") refuse(409, "not_startable", `${seat.name} joins on its own; Council doesn't start it`);
-    if (seat.agentId || this.liveRun(seatId)) refuse(409, "already_running", `${seat.name} is already starting or running`);
+    const live = seat.agentId ? null : this.liveRun(seatId);
+    if (seat.agentId || (live && !ChannelLaunch.replaceable(live))) refuse(409, "already_running", `${seat.name} is already starting or running`);
     const tool = await this.tools(seat.engine, seat);
     if (!tool?.executable) refuse(409, "not_installed", `${engineNames[seat.engine] || seat.engine} is not installed on this computer`);
     const model = !seat.model ? null : !tool.models?.length ? { resolvedModel: seat.model }
@@ -308,7 +318,7 @@ export class ChannelLaunch {
   async startSeat(channelId, seatId, requestId, { attemptId = null, suggestTeam = false } = {}) {
     const c = this.channels, startId = randomUUID();
     const { seat, tool, plan, mode, reason, suggest } = await this.planSeat(channelId, seatId, { attemptId, suggestTeam, startId });
-    await this.reserve(channelId, seatId, { requestId, startId, attemptId, suggestTeam: suggest, instructions: this.instructions(channelId, seat, suggest), cliVersion: tool.version ?? null, mode, tool: seat.engine, reason,
+    await this.reserve(channelId, seatId, { requestId, startId, attemptId, suggestTeam: suggest, instructions: this.instructions(channelId, seat, suggest, mode), cliVersion: tool.version ?? null, mode, tool: seat.engine, reason,
       launchMode: mode === "manual" ? "fresh" : plan.launchMode, requestedNativeId: mode === "manual" ? null : plan.requestedNativeId });
     if (mode === "manual") return { seatId, startId, mode, reason };
     const host = c.terminalHost;
@@ -341,8 +351,8 @@ export class ChannelLaunch {
   prompt(seat, joinFile) {
     return joinPrompt({ seat, joinFile, command: channelRequestCommand() });
   }
-  instructions(channelId, seat, suggestTeam = false) {
-    return seatInstructions({ seat, channelTitle: this.channels.channel(channelId).title, suggestTeam });
+  instructions(channelId, seat, suggestTeam = false, mode = "manual") {
+    return seatInstructions({ seat, channelTitle: this.channels.channel(channelId).title, suggestTeam, mode });
   }
   // A Council-started member's full first prompt, from its latest run (#7155).
   memberInstructions(agentId) {
@@ -363,7 +373,7 @@ export class ChannelLaunch {
     if (!run || run.state !== "starting" || run.agentId || !run.requestId) refuse(409, "not_started", `${seat.name} has no start waiting to join`);
     const joinFile = this.joinFile(run.id);
     return { startId: run.id, tool: seat.engine, folder: seat.cwd, model: seat.model || "", effort: seat.effort || "",
-      command: seat.engine, prompt: this.prompt(seat, joinFile), instructions: run.instructions ?? this.instructions(channelId, seat, run.suggestTeam === 1), joinFile, reason: run.reason };
+      command: seat.engine, prompt: this.prompt(seat, joinFile), instructions: run.instructions ?? this.instructions(channelId, seat, run.suggestTeam === 1, run.mode), joinFile, reason: run.reason };
   }
   // The snapshot's seat.run (Panel interface): the latest Council start, or null.
   runView(seatId) {

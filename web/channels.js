@@ -9,6 +9,7 @@ import { archivedFilter, splitArchived } from "./archived-filter.js";
 import { channelTitle, hasOrchestrator, needsYou } from "./channel-attention.js";
 import { createTeamUI, teamRows, seatState, seatIdentity, nextStartLine, folderLine } from "./channel-team.js";
 import { createPeriodUI, periodPhase, periodActivity } from "./channel-period.js";
+import { createTerminalUI } from "./channel-terminal.js";
 
 export function channelIdentityDetails(agent = {}) {
   return [
@@ -411,6 +412,17 @@ export function createChannelUI({
     toast,
     showWorkView: (view) => showWorkView(view),
   });
+  // A Council-started member's own CLI screen, beside the channel.
+  const terminalUI = createTerminalUI({
+    api,
+    fetchRaw,
+    node,
+    getState: () => state,
+    getChannelId: () => current,
+    confirmAction,
+    toast,
+    layout: document.querySelector(".channel-layout"),
+  });
   $("channel-add-seat").onclick = () => void teamUI.open();
   $("channel-work-history").onclick = () => void teamUI.openHistory();
   // With no orchestrator the human co-leads: one strip counts what waits on them.
@@ -447,6 +459,7 @@ export function createChannelUI({
     document.title = channelTitle(state);
     renderNeedsYou();
     periodUI.render();
+    terminalUI.render();
     $("channel-project-path").textContent = channel.projectPath
       ? `Project: ${channel.projectPath}`
       : "";
@@ -624,6 +637,7 @@ export function createChannelUI({
             },
           );
         actions.append(dm, rename, role, remove);
+        if (seat?.terminal) actions.append(terminalUI.button(seat));
         if (!a.managed) {
           const restore = node("button", "Restore access"); restore.type = "button";
           restore.onclick = () => confirmAction(`Restore access for ${a.name}?`, "Replace this membership's credential and disconnect its old alert helper. Paste the recovery prompt into the same session to resume channel access and alerts without rejoining.", async () => {
@@ -666,6 +680,11 @@ export function createChannelUI({
         const actions = card.querySelector(".channel-agent-actions") || card.appendChild(node("div", undefined, "channel-agent-actions"));
         actions.append(...seatActions(seat, a.name));
       }
+      // A member that left can still have its last screen to show.
+      if ((a.leftAt || channelReadOnly(channel)) && seat?.terminal) {
+        const actions = card.querySelector(".channel-agent-actions") || card.appendChild(node("div", undefined, "channel-agent-actions"));
+        actions.append(terminalUI.button(seat));
+      }
       list.append(card);
     }
     // Members the Human added, whom no agent session has joined as yet.
@@ -683,6 +702,11 @@ export function createChannelUI({
         const actions = node("div", undefined, "channel-agent-actions");
         actions.append(...seatActions(seat, seat.name));
         card.append(actions);
+      }
+      // Started by Council but not joined yet: its terminal shows login or trust prompts.
+      if (seat.terminal) {
+        const actions = card.querySelector(".channel-agent-actions") || card.appendChild(node("div", undefined, "channel-agent-actions"));
+        actions.append(terminalUI.button(seat));
       }
       list.append(card);
     }

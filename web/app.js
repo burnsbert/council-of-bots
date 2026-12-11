@@ -356,7 +356,7 @@ async function api(path, body, retry = true, method) {
     return api(path, body, retry, httpMethod);
   }
   // The status lets a caller tell a version conflict (409) from other failures.
-  if (!r.ok) throw Object.assign(new Error(data?.error || r.statusText), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(data?.error || r.statusText), { status: r.status, code: data?.code });
   if (!validJson) throw new Error("Unexpected non-JSON response");
   if (data.souls && !data.personas) data.personas = data.souls;
   return data;
@@ -3852,7 +3852,8 @@ folderPicker.attach($("project-path"), $("project-path-browse"));
 const channelUI = createChannelUI({
   api,
   // Raw file bytes, which api() would parse as JSON.
-  fetchRaw: (path) => fetch("/api" + path, { headers: { Authorization: `Bearer ${token}` } }),
+  // Also the terminal stream, which needs its abort signal and headers.
+  fetchRaw: (path, init = {}) => fetch("/api" + path, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } }),
   folderPicker,
   node,
   toast,

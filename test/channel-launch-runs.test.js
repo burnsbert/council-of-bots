@@ -28,7 +28,7 @@ test("upgrading twice makes run agentId nullable and keeps rows, added columns, 
       id TEXT PRIMARY KEY,seatId TEXT NOT NULL REFERENCES channel_seats(id) ON DELETE CASCADE,
       periodId TEXT NOT NULL REFERENCES channel_periods(id) ON DELETE CASCADE,agentId TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
       state TEXT NOT NULL,cliVersion TEXT,nativeSessionId TEXT,actualCwd TEXT,ownerHandle TEXT,processStartedAt INTEGER,lastVerifiedAt INTEGER);
-    INSERT INTO channel_seat_runs SELECT * FROM old_runs; DROP TABLE old_runs;
+    INSERT INTO channel_seat_runs SELECT id,seatId,periodId,agentId,state,cliVersion,nativeSessionId,actualCwd,ownerHandle,processStartedAt,lastVerifiedAt FROM old_runs; DROP TABLE old_runs;
     ALTER TABLE channel_seat_runs ADD COLUMN processStatus TEXT;
     UPDATE channel_seat_runs SET processStatus='running';
     CREATE INDEX runs_by_status ON channel_seat_runs(processStatus);`);

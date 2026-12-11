@@ -29,6 +29,27 @@ function protect(value, decrypt = false) {
     child.stdin.on("error", () => {}); child.stdin.end(value);
   });
 }
+// Join files and session-access files share one protection (decision af7cacf0).
+export const protectSecret = (value) => protect(value);
+// The one-time seat claim (team-setup-contract.md section 5). The helper only
+// reads the join file: a sandboxed agent can't write to COUNCIL_HOME, so the
+// server writes the member's session-access file and deletes the join file.
+export async function claimSeat(input) {
+  if (typeof input.joinFile !== "string" || !isAbsolute(input.joinFile)) throw new Error("Supply the absolute joinFile path from your first prompt");
+  const data = JSON.parse(await readFile(resolve(input.joinFile), "utf8"));
+  const base = loopbackUrl(data.channelUrl);
+  if (!/^\/api\/channels\/[a-f0-9-]{36}$/.test(base.pathname) || !uuid.test(data.seatId) || !uuid.test(data.startId)) throw new Error("Invalid join file");
+  const claim = data.protection === "dpapi-current-user" ? await protect(data.claim, true) : process.platform !== "win32" && data.protection === "owner-only-file" ? data.claim : null;
+  if (typeof claim !== "string" || !/^[a-f0-9]{64}$/.test(claim)) throw new Error("Invalid protected join claim");
+  const body = { startId: data.startId, claim, actualCwd: input.actualCwd ?? process.cwd() };
+  for (const field of ["engine", "model", "effort", "sessionName", "sessionId"]) if (input[field] != null) body[field] = input[field];
+  const response = await fetch(`${data.channelUrl}/seats/${data.seatId}/claim`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(30000),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error || `Seat claim failed (${response.status})`), { status: response.status, code: result.code });
+  return result;
+}
 export class ChannelAccess {
   constructor(root) { this.root = join(root, "session-access"); this.saved = new Map(); this.pending = new Map(); this.removed = new Set(); }
   file(agentId) {
@@ -89,6 +110,7 @@ export function isSupportedChannelPath(path) {
   return !path.split("?", 1)[0].split("/").some((segment) => segment === "." || segment === "..");
 }
 export async function channelRequest(input) {
+  if (input.action === "claim") return claimSeat(input);
   const data = await readChannelAccess(input), token = data.token;
   if (input.action === "notifications") {
     const { startNotificationHelper } = await import("./notification-client.js");

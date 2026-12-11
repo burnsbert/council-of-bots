@@ -34,8 +34,11 @@ export function seatState(seat, agent) {
   return agent.managed ? "Offline · session stopped" : "Offline · left the channel";
 }
 
-const identity = (s) => `${s.engine || "Platform unknown"} · ${s.model || "default model"} · Thinking: ${s.effort || "default"}`;
-export const seatIdentity = identity;
+const identity = (s, blankIsUnknown = false) => `${s.engine || "Platform unknown"} · ${s.model || (blankIsUnknown ? "Model unknown" : "default model")} · Thinking: ${s.effort || (blankIsUnknown ? "unknown" : "default")}`;
+// An invited member's setup is whatever its own session reported, so a blank
+// there is unknown, not the tool's default. What Council would start next
+// time (nextStartLine) does use the defaults.
+export const seatIdentity = (s) => identity(s, s.hostKind === "invited");
 
 // What the member starts with next time, shown only when it differs from what
 // the running session reports.

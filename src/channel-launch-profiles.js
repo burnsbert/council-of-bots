@@ -90,8 +90,9 @@ export function firstPrompt({ seat, channelTitle, joinFile, command, suggestTeam
     : "";
   return `You are ${seat.name}, a member of the Council of Bots work channel "${channelTitle}".${roles}${instructions}
 
-Join the channel now. Run this command with this JSON on its standard input:
-${command} claim
-{"joinFile":${JSON.stringify(joinFile)}}
-It joins you to your seat and prints your channel instructions. Follow them: read the channel, set up direct alerts, and keep your work status current.${suggest}`;
+Join the channel now. Run this command from your working folder:
+${command}
+with this JSON on its standard input, filling in your own platform, model, reasoning effort and session ID:
+{"action":"claim","joinFile":${JSON.stringify(joinFile)},"engine":"...","model":"...","effort":"...","sessionName":"..."}
+It joins you to your seat and prints your channel instructions and session access. Follow them: read the channel, set up direct alerts, and keep your work status current.${suggest}`;
 }

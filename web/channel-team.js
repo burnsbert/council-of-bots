@@ -49,6 +49,11 @@ export function nextStartLine(seat, agent) {
 }
 
 export function folderLine(seat) {
+  if (seat?.hostKind === "invited" && seat.cwdOwner === "council") {
+    // The team snapshot carries the observation. The Continue plan carries the folder it will check.
+    const observed = seat.folderObservation?.cwd || seat.expectedCwd;
+    return observed ? `Recorded session folder: ${observed}` : "Session folder not recorded yet";
+  }
   if (!seat?.cwd) return "";
   return `Folder: ${seat.cwd}${seat.cwdOwner === "council" ? " · Council folder" : ""}`;
 }

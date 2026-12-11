@@ -102,6 +102,7 @@ test("a stopped project can be archived, shows no Pause, and End project replace
 test("the Activity feed says when the project stopped and continued, and how each member came back", () => {
   const ctx = { actor: () => "You", seatName: (id) => ({ s1: "Alice", s2: "Bob" })[id] || "A former member", time: () => "6:35 PM" };
   const line = (type, payload) => periodActivity({ type, payload }, ctx);
+  assert.equal(line("seat.folder-cleared", { seatId: "s1" }), "You cleared the recorded session folder for Alice.");
   assert.equal(line("period.stopping", { deadlineAt: 1 }), "You stopped the project for now. Wrap-up notes are due by 6:35 PM.");
   assert.equal(line("period.stopped", {}), "The project is stopped for now.");
   assert.equal(line("period.continued", { focus: "Return view", seatIds: ["s1", "s2"] }), "You continued the project with Alice and Bob. Focus: Return view");

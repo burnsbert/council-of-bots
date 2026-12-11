@@ -690,24 +690,21 @@ export function createChannelUI({
   // The seat's folder, and its next-start settings where they differ from the session.
   function seatLines(seat, agent) {
     const lines = [];
-    if (seat?.folderObservation) {
-      lines.push(node("small", `Recorded session folder: ${seat.folderObservation.cwd}`, "channel-seat-folder"));
-      if (!seat.retiredAt && !state.channel.endedAt && !state.channel.archived) {
-        const clear = node("button", "Clear recorded folder");
-        clear.type = "button";
-        clear.setAttribute("aria-label", `Clear recorded folder for ${seat.name}`);
-        clear.onclick = async () => {
-          clear.disabled = true;
-          try {
-            await api(`/channels/${current}/periods/clear-folder`, {seatId:seat.id, runId:seat.folderObservation.runId});
-            await refresh();
-          } catch (error) { toast(error.message); clear.disabled = false; }
-        };
-        lines.push(clear);
-      }
-    }
     const folder = folderLine(seat);
     if (folder) lines.push(node("small", folder, "channel-seat-folder"));
+    if (seat?.folderObservation && !seat.retiredAt && !state.channel.endedAt && !state.channel.archived) {
+      const clear = node("button", "Clear recorded folder");
+      clear.type = "button";
+      clear.setAttribute("aria-label", `Clear recorded folder for ${seat.name}`);
+      clear.onclick = async () => {
+        clear.disabled = true;
+        try {
+          await api(`/channels/${current}/periods/clear-folder`, {seatId:seat.id, runId:seat.folderObservation.runId});
+          await refresh();
+        } catch (error) { toast(error.message); clear.disabled = false; }
+      };
+      lines.push(clear);
+    }
     const next = nextStartLine(seat, agent);
     if (next) lines.push(node("small", next, "channel-seat-next"));
     return lines;
@@ -891,7 +888,7 @@ export function createChannelUI({
         const line = { created: "added {} to the team", updated: "updated {}'s setup", retired: "took {} off the team" }[e.type.slice(5)];
         if (line) appendSystemLabel(() => `${historicalLabel(e.authorId, null, e.createdAt)} ${line.replace("{}", p.seat.name)}.`);
       }
-      if (e.type.startsWith("period.")) {
+      if (e.type.startsWith("period.") || e.type === "seat.folder-cleared") {
         const describe = () => periodActivity(e, {
           actor: () => historicalLabel(e.authorId, null, e.createdAt),
           seatName: (id) => state?.seats?.find((s) => s.id === id)?.name || "A former member",

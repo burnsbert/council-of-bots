@@ -97,6 +97,7 @@ export function periodActivity(e, { actor, seatName, time }) {
   const p = e.payload || {};
   const names = (ids = []) => ids.map(seatName).join(ids.length === 2 ? " and " : ", ").replace(/, ([^,]*)$/, ", and $1");
   switch (e.type) {
+    case "seat.folder-cleared": return `${actor()} cleared the recorded session folder for ${seatName(p.seatId)}.`;
     case "period.stopping": return `${actor()} stopped the project for now. Wrap-up notes are due by ${time(p.deadlineAt)}.`;
     case "period.stopped": return "The project is stopped for now.";
     case "period.continued":

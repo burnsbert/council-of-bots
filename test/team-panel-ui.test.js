@@ -40,7 +40,11 @@ test("next-start settings show only where they differ from the running session",
 });
 
 test("the folder line gives the full path and who owns the folder", () => {
-  assert.equal(folderLine(seat()), "Folder: /home/x/.council-of-bots/working-sessions/c/s1 · Council folder");
+  assert.equal(folderLine(seat()), "Session folder not recorded yet");
+  assert.equal(folderLine(seat({ folderObservation: { cwd: "/actual/session" } })), "Recorded session folder: /actual/session");
+  assert.equal(folderLine(seat({ expectedCwd: "/actual/session" })), "Recorded session folder: /actual/session");
+  assert.equal(folderLine(seat({ expectedCwd: "" })), "Session folder not recorded yet");
+  assert.equal(folderLine(seat({ hostKind: "managed" })), "Folder: /home/x/.council-of-bots/working-sessions/c/s1 · Council folder");
   assert.equal(folderLine(seat({ cwd: "/work/repo", cwdOwner: "human", requestedCwd: "/work/repo" })), "Folder: /work/repo");
   assert.equal(folderLine(undefined), "");
 });

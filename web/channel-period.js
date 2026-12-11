@@ -39,6 +39,12 @@ const PLANS = {
 };
 export const planLabel = (plan) => PLANS[plan] || "";
 
+export function folderCheckLine(seat) {
+  if (!["check_open","manual_reconnect"].includes(seat.plan)) return "";
+  return seat.expectedCwd === "" || seat.willRecordFolder
+    ? "Council will record the folder without comparison on this return." : "";
+}
+
 export function outcomeLabel(seat = {}) {
   switch (seat.outcome) {
     case "checking": return seat.plan === "fresh_context" ? "Starting new session with project context…" : "Checking open session…";
@@ -239,6 +245,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     const li = node("li");
     li.append(node("span", seatName(seat.seatId), "period-seat-name"), node("span", outcomeLabel(seat), `period-status is-${seat.outcome}`));
     if (seat.reason && seat.outcome !== "confirmed") li.append(node("small", seat.reason));
+    if (seat.outcome !== "confirmed" && folderCheckLine(seat)) li.append(node("small", folderCheckLine(seat)));
     if (seat.outcome === "needs_attention" && seat.plan === "manual_reconnect" && seat.attemptId) {
       const line = reconnectLine({ title: state.channel.title, attemptId: seat.attemptId, helpUrl: helpUrl(getChannelId()) });
       const box = node("div", undefined, "period-reconnect");
@@ -325,6 +332,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
       const box = document.createElement("input"); box.type = "checkbox"; box.checked = true; box.value = s.seatId; box.dataset.plan = s.plan; box.onchange = syncButton;
       const text = node("span");
       text.append(node("strong", s.name), node("small", seatIdentity(s)), node("small", `${folderLine(s)} · ${hostLabel(s.hostKind)}`), node("span", planLabel(s.plan), `period-status is-${s.plan}`));
+      if (folderCheckLine(s)) text.append(node("small", folderCheckLine(s)));
       if (s.reason && s.plan !== "check_open") text.append(node("small", s.reason));
       row.append(box, text); list.append(row);
     }

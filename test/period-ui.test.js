@@ -1,3 +1,4 @@
+import { folderCheckLine } from "../web/channel-period.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -36,6 +37,10 @@ test("stopping shows the time left and who has saved notes", () => {
 });
 
 test("Continue says each member's plan before the press and its real outcome after", () => {
+  assert.match(folderCheckLine({plan:"manual_reconnect",expectedCwd:""}),/record the folder without comparison/);
+  assert.match(folderCheckLine({plan:"check_open",willRecordFolder:1}),/without comparison/);
+  assert.equal(folderCheckLine({plan:"manual_reconnect",expectedCwd:"/known"}),"");
+  assert.match(outcomeLabel({outcome:"confirmed",confirmedMode:"reused",folderRecorded:1}),/recorded without comparison/);
   assert.equal(planLabel("check_open"), "Check open session");
   assert.equal(planLabel("fresh_context"), "Start new session with project context");
   assert.equal(planLabel("manual_reconnect"), "Reconnect in its own session");

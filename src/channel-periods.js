@@ -691,7 +691,7 @@ export class ChannelPeriods {
   continueOperation(periodId) {
     const c = this.channels;
     const seats = c.all(
-      `SELECT r.id AS attemptId,r.seatId,r.plan,r.outcome,r.reason,r.confirmedMode,r.expiresAt,(r.expectedCwd='' AND r.outcome='confirmed') AS folderRecorded
+      `SELECT r.id AS attemptId,r.seatId,r.plan,r.outcome,r.reason,r.confirmedMode,r.expiresAt,(r.expectedCwd='') AS willRecordFolder,(r.expectedCwd='' AND r.outcome='confirmed') AS folderRecorded
       FROM channel_reconnects r WHERE periodId=? AND superseded=0 ORDER BY rowid`,
       periodId,
     );

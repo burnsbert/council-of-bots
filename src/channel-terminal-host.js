@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { release } from "node:os";
 import { createRequire } from "node:module";
 import { fail } from "./store.js";
 import {
@@ -17,7 +18,7 @@ import {
 } from "./channel-terminal-process.js";
 
 const require = createRequire(import.meta.url);
-const select = `SELECT s.channelId,r.seatId,r.id AS launchId,r.pid,r.processStartedAt,r.processIdentity,
+const select = `SELECT s.channelId,r.seatId,r.id AS launchId,r.pid,r.processStartedAt,r.processIdentity,r.processTty,
   r.actualCwd AS cwd,r.processStatus AS status,r.nativeSessionId,r.exitCode,r.exitedAt
   FROM channel_seat_runs r JOIN channel_seats s ON s.id=r.seatId`;
 const unfinished = "('starting','running','closing','unknown')";
@@ -36,6 +37,7 @@ export class ChannelTerminalHost extends EventEmitter {
     for (const [name, type] of Object.entries({
       pid: "INTEGER",
       processIdentity: "TEXT",
+      processTty: "TEXT",
       processStatus: "TEXT",
       exitCode: "INTEGER",
       exitedAt: "INTEGER",
@@ -109,6 +111,38 @@ export class ChannelTerminalHost extends EventEmitter {
       outputSeq: run?.screen?.seq ?? 0,
     };
   }
+  available(
+    platform = process.platform,
+    version = release(),
+    arch = process.arch,
+  ) {
+    if (
+      !["darwin", "linux", "win32"].includes(platform) ||
+      !["x64", "arm64"].includes(arch)
+    )
+      return {
+        available: false,
+        reason: `Council has no terminal prebuild for ${platform}-${arch}. Use a manual invitation.`,
+      };
+    // The build floor is testable on macOS; ConPTY behavior still needs a Windows run.
+    if (platform === "win32" && !(Number(version.split(".")[2]) >= 17763))
+      return {
+        available: false,
+        reason:
+          "Council terminals require Windows 10 version 1809 (build 17763) or later. Use a manual invitation.",
+      };
+    try {
+      const nativeBinary = process.platform === "win32" ? "conpty.node" : "pty.node";
+      require.resolve(`@lydell/node-pty-${process.platform}-${process.arch}/${nativeBinary}`);
+      require("@lydell/node-pty");
+      return { available: true };
+    } catch {
+      return {
+        available: false,
+        reason: `The terminal binary for ${platform}-${arch} is unavailable. Reinstall Council with optional dependencies or use a manual invitation.`,
+      };
+    }
+  }
   start({ channelId, seatId, launchId, executable, argv, cwd, env }) {
     const c = this.channels;
     const seat = c.seats.get(channelId, seatId);
@@ -158,6 +192,9 @@ export class ChannelTerminalHost extends EventEmitter {
     )
       fail(400, "Expected a resolved terminal profile");
     const directory = realpathSync(cwd);
+    const capability = this.available();
+    if (!capability.available)
+      reject(409, "terminal_unavailable", capability.reason);
     const pty = require("@lydell/node-pty");
     this.forget(seatId);
     const run = {
@@ -203,10 +240,12 @@ export class ChannelTerminalHost extends EventEmitter {
     this.screens.set(seatId, run);
     const observed = observeProcess(child.pid);
     run.start = observed?.start ?? null;
+    run.tty = observed?.tty ?? null;
     c.run(
-      "UPDATE channel_seat_runs SET pid=?,processIdentity=?,processStatus='running' WHERE id=?",
+      "UPDATE channel_seat_runs SET pid=?,processIdentity=?,processTty=?,processStatus='running' WHERE id=?",
       child.pid,
       run.start,
+      run.tty,
       launchId,
     );
     child.onData((data) => this.output(run, data));

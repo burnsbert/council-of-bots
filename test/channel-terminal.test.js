@@ -369,3 +369,51 @@ for (const action of ["end", "archive", "remove", "shutdown", "delete"]) {
     },
   );
 }
+
+test("restart reconciles recorded process identity without starting a terminal", async (t) => {
+  const f = await fixture(t);
+  const result = await f.app.terminalHost.close(
+    f.channelId,
+    f.seatId,
+    f.launchId,
+  );
+  assert.equal(result.status, "exited");
+  // A recorded owner at server startup has no live handle in the new process.
+  await f.app.close();
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(f.root, "channels.sqlite"));
+  db.prepare(
+    "UPDATE channel_seat_runs SET processStatus='running',processTty=NULL WHERE id=?",
+  ).run(f.launchId);
+  db.close();
+  const restored = await startServer({ root: f.root, port: 0 });
+  try {
+    assert.equal(
+      restored.terminalHost.get(f.channelId, f.seatId).status,
+      "unknown",
+    );
+    assert.equal(
+      restored.terminalHost.browserSummary(f.channelId, f.seatId).available,
+      false,
+    );
+    if (process.platform !== "win32")
+      assert.equal(
+        restored.terminalHost.reconcile(f.channelId, f.seatId).status,
+        "exited",
+      );
+    assert.match(
+      restored.terminalHost.available("win32", "10.0.17134", "x64").reason,
+      /1809.*17763/,
+    );
+    assert.equal(
+      restored.terminalHost.available("win32", "10.0.17763", "x64").available,
+      true,
+    );
+    assert.equal(
+      restored.terminalHost.available("darwin", "27", "ia32").available,
+      false,
+    );
+  } finally {
+    await restored.close();
+  }
+});

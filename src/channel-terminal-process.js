@@ -80,6 +80,12 @@ function descendants(rows, root, known) {
   return rows.filter((row) => owned.has(row.pid));
 }
 
+function hasTerminal(rows, tty) {
+  return (
+    !!tty && tty !== "?" && tty !== "??" && rows.some((row) => row.tty === tty)
+  );
+}
+
 export function treeAbsent(record) {
   if (!record?.pid) return false;
   try {
@@ -92,6 +98,9 @@ export function treeAbsent(record) {
       return false;
     // With no live ConPTY owner, CIM cannot prove that an orphan was in its console.
     if (windows) return false;
+    // A shell can give a foreground job its own process group. A still-used
+    // controlling terminal is ambiguous even after the group leader has gone.
+    if (hasTerminal(rows, record.processTty)) return false;
     return !rows.some(
       (p) =>
         p.group === record.pid &&
@@ -118,7 +127,7 @@ export async function stopTree(owner) {
       // forkpty creates a new session and group whose leader is the owned PID.
       if (leader && leader.group !== owner.pid) return false;
       for (const signal of ["SIGTERM", "SIGKILL"]) {
-        if (!members.length) return true;
+        if (!members.length) return !hasTerminal(rows, owner.tty);
         if (members.some((row) => row.group === owner.pid)) {
           try {
             process.kill(-owner.pid, signal);
@@ -147,7 +156,7 @@ export async function stopTree(owner) {
           )
             return false;
           members = descendants(rows, owner, known);
-          if (!members.length) return true;
+          if (!members.length) return !hasTerminal(rows, owner.tty);
           for (const row of members) known.set(row.pid, row.start);
         }
       }

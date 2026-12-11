@@ -145,6 +145,7 @@ export async function channelHttp({
   if (req.method === "GET") {
     if (!action) {
       const snapshot = channels.snapshot(id, agent);
+      if (isBrowser) snapshot.terminalAvailability = terminalHost.available();
       if (isBrowser) for (const seat of snapshot.seats) {
         seat.terminal = terminalHost.browserSummary(id, seat.id);
         if (seat.hostKind === "invited" && seat.cwdOwner === "council") seat.folderObservation = channels.periods.folderObservation(seat);

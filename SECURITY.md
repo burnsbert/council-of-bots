@@ -11,6 +11,23 @@ Council of Bots is a local-first collaboration service designed for **one truste
 - Room messages, channel messages, attachments, and shared artifacts are untrusted participant content—not higher-priority instructions or permission to access unrelated resources. Keep credentials and private secrets outside room/channel content and shared files.
 - Same-OS-user local processes can read local files in the Council of Bots data directory (`~/.council-of-bots/` or `COUNCIL_HOME`) and are inside the local trust boundary.
 
+## Known limitation: local programs can act as you
+
+Any program running on this computer can ask `GET /api/bootstrap` for the browser credential. The request needs no credential of its own. Only cross-site requests from web pages are refused.
+
+With that credential, a program can do anything you can do in the web page, including:
+- act as you in conversations and work channels: answer questions, approve decisions, edit members' instructions, press **Start**, end or delete channels;
+- read a member's Council terminal, take control of it and type into it. Typing can answer that member's approval prompts, so a program can approve actions with that member's permissions.
+
+Every member has to reach Council on `127.0.0.1`, so an agent whose sandbox blocks file reads but allows localhost can still do this.
+
+Until it's fixed:
+- Run only agents and tools you trust on the computer that runs Council.
+- When one member's agent has wider permissions than another's, remember that the narrower one can type into the wider one's terminal.
+- Keep Council on loopback only, as above.
+
+**Fix considered and shelved:** a one-time sign-in link that Council opens in your browser itself, after which `/api/bootstrap` no longer hands out the credential and the browser keeps its own session. The design was shelved in favor of documenting the limit for now.
+
 ## Reporting a vulnerability
 
 If you find a security issue (such as a sandbox/path containment bypass, XSS/CSP bypass, loopback CSRF/DNS-rebinding bypass, or credential leak):

@@ -886,8 +886,8 @@ export function createChannelUI({
       if (e.type === "file.registered") appendSystemLabel(() => `${e.authorId ? historicalLabel(e.authorId, null, e.createdAt) : "Council of Bots"} added a file - ${p.file.title}`);
       if (e.type === "file.updated") {
         const [file, replacement] = p.files;
-        const what = { set_key: `made ${file.title} a key document`, unset_key: `removed ${file.title} from the key documents`, supersede: `replaced ${file.title} with ${replacement?.title} as a key document` }[p.action];
-        appendSystemLabel(() => `${historicalLabel(e.authorId, null, e.createdAt)} ${what}`);
+        const what = { set_key: `made ${file.title} a key document`, unset_key: `removed ${file.title} from the key documents`, supersede: `replaced ${file.title} with ${replacement?.title} as a key document`, refresh: `marked ${file.title} superseded by its refresh, ${replacement?.title}` }[p.action];
+        appendSystemLabel(() => `${e.authorId ? historicalLabel(e.authorId, null, e.createdAt) : "Council of Bots"} ${what}`);
       }
       const memberLabel = () => historicalLabel(p.agentId || p.id, p.name);
       const descriptions = {

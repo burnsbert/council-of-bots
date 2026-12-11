@@ -95,8 +95,11 @@ test("completion is refused until the report leads with what changed, links the 
   assert.equal(settled.outcome, "complete");
   const output = c.files.find(id, settled.outputFileId);
   assert.equal(output.relPath, op.outputPath);
+  assert.equal(output.title, `GPU workflows, ${day(c.now())}`, "named after the report it refreshes, with its date");
   const prior = c.files.find(id, earlier.id);
   assert.deepEqual([prior.status, prior.supersededBy, prior.missing], ["superseded", output.id, false], "the earlier report stays readable");
+  const update = c.get("SELECT authorId,payload FROM channel_events WHERE channelId=? AND type='file.updated'", id);
+  assert.deepEqual([update.authorId, JSON.parse(update.payload).action], [null, "refresh"], "Council, not an agent, supersedes it");
   const event = c.all("SELECT payload FROM channel_events WHERE channelId=? AND type='research.refreshed'", id).map((e) => JSON.parse(e.payload));
   const changes = (await call("/periods/return?afterEventId=0")).data.changes.filter((ch) => ch.kind === "research");
   assert.deepEqual(changes.map((ch) => [ch.title, ch.action]), [["GPU workflows", "refreshed"]], "the return view lists it");

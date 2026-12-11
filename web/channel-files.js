@@ -207,7 +207,8 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
     const actions = node("div", undefined, "channel-file-actions");
     if (!f.missing) { button(actions, "Preview", () => preview(f)); button(actions, "Open raw", () => openRaw(f)); }
     button(actions, "Copy path", () => copyPath(f));
-    if (!locked && !f.missing && ["research", "report"].includes(f.category) && getState().researchRefreshes) {
+    // Only the current report is refreshed; a superseded one points at its replacement.
+    if (!locked && !f.missing && f.status !== "superseded" && ["research", "report"].includes(f.category) && getState().researchRefreshes) {
       const running = getState().researchRefreshes.find((r) => r.priorFileId === f.id && r.outcome === "running");
       const refresh = button(actions, "Refresh research", () => openRefresh(f));
       refresh.disabled = !!running;

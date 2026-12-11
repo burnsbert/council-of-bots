@@ -174,10 +174,12 @@ export class ChannelResearch {
         // The earlier report stays readable as superseded; the new one takes over key.
         const prior = row(op.priorFileId) ?? (() => { const f = c.files.find(channelId, op.priorFileId); return c.files.store(channelId, f.path, { title: null, category: f.category, description: "", taskId: null, by: null, byName: "Council of Bots", publish: false }).file; })();
         const output = row(outputFileId);
-        Object.assign(output, { key: !!(output.key || prior.key), status: "current", supersededBy: null });
+        // Named after the report it refreshes, unless someone gave it a title of its own.
+        const named = output.title === basename(output.path) ? `${prior.title}, ${localDate(op.createdAt)}`.slice(0, 200) : output.title;
+        Object.assign(output, { title: named, key: !!(output.key || prior.key), status: "current", supersededBy: null });
         Object.assign(prior, { key: false, status: "superseded", supersededBy: output.id });
         save(prior); save(output);
-        events.push(c.event(channelId, "file.updated", { action: "supersede", actorId: "council", files: [prior, output].map(({ id, title, category, relPath, key, status, supersededBy }) => ({ id, title, category, relPath, key, status, supersededBy })) }, null, null, false));
+        events.push(c.event(channelId, "file.updated", { action: "refresh", actorId: "council", files: [prior, output].map(({ id, title, category, relPath, key, status, supersededBy }) => ({ id, title, category, relPath, key, status, supersededBy })) }, null, null, false));
       } else {
         outcome = "incomplete"; reason = `The refresh task was cancelled: ${note}`.slice(0, 2000);
         // A partial report someone registered is labelled, never promoted.

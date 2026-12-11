@@ -1,5 +1,6 @@
 import headless from "@xterm/headless";
 import serialize from "@xterm/addon-serialize";
+import unicode11 from "@xterm/addon-unicode11";
 import { fail } from "./store.js";
 
 const SCROLLBACK = 200;
@@ -42,6 +43,8 @@ export class TerminalScreen {
       allowProposedApi: true,
       logLevel: "off",
     });
+    this.term.loadAddon(new unicode11.Unicode11Addon());
+    this.term.unicode.activeVersion = "11";
     this.addon = new serialize.SerializeAddon();
     this.term.loadAddon(this.addon);
     this.truncated = false;

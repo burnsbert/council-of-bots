@@ -128,3 +128,57 @@ test("the folder cleanup itself keeps work, whoever calls it", async (t) => {
   assert(!existsSync(ben.cwd));
   assert.deepEqual(c.seats.cleanup(id, []), { pending: false, kept: [] });
 });
+
+test("Delete keeps a managed orchestrator's workspace that holds unsaved work, without its binding, and deletes a clean one", async (t) => {
+  const managed = {
+    catalog: { resolve: async () => ({ engine: { label: "Fixture", executable: {} }, model: { id: "model", efforts: [] } }) },
+    sessionFactory: () => ({ start: async () => {}, turn: async () => "[quiet]", stop: async () => {} }),
+  };
+  const launch = async () => {
+    const root = mkdtempSync(join(tmpdir(), "council-guard-"));
+    const app = await startServer({ root, port: 0, participantOptions: managed });
+    t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+    const c = app.channels, id = c.create({ title: "Guard" }).channel.id;
+    const call = async (path, body) => {
+      const response = await fetch(`${app.url}/api/channels/${id}${path}`, { method: "POST",
+        headers: { Authorization: "Bearer " + app.control, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      return { status: response.status, data: await response.json() };
+    };
+    assert.equal((await call("/launch", { engine: "codex", model: "model" })).status, 200);
+    const orchestrator = c.get("SELECT id FROM agents WHERE channelId=? AND leftAt IS NULL", id).id;
+    const workspace = join(root, "channel-sessions", orchestrator);
+    assert(existsSync(join(workspace, "binding.json")), "a managed orchestrator works in its own workspace");
+    return { c, call, workspace };
+  };
+
+  // Work the orchestrator left uncommitted in its workspace.
+  const busy = await launch();
+  git(busy.workspace, "init", "-q");
+  writeFileSync(join(busy.workspace, "plan.md"), "unsaved");
+  const kept = await busy.call("/delete", {});
+  assert.equal(kept.status, 200, JSON.stringify(kept.data));
+  assert.deepEqual(kept.data.keptFolders, [{ path: busy.workspace, reason: "it has uncommitted changes" }]);
+  assert(existsSync(join(busy.workspace, "plan.md")), "the work is still there");
+  assert(!existsSync(join(busy.workspace, "binding.json")), "the revoked membership's binding is gone");
+
+  // A workspace with nothing git can protect goes, as before.
+  const idle = await launch();
+  writeFileSync(join(idle.workspace, "scratch.txt"), "x");
+  const deleted = await idle.call("/delete", {});
+  assert.deepEqual(deleted.data.keptFolders, []);
+  assert(!existsSync(idle.workspace));
+});
+
+test("Delete removes the binding from a kept workspace even when the session didn't", async (t) => {
+  const { c, id, call, root } = await fixture(t);
+  const member = c.join(id, { invite: c.channel(id).invite, name: "Moe", engine: "codex", model: "m" }).self;
+  const workspace = join(root, "channel-sessions", member.id);
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(workspace, "binding.json"), JSON.stringify({ token: "stale" }));
+  git(workspace, "init", "-q");
+  writeFileSync(join(workspace, "notes.md"), "unsaved");
+  const deleted = await call("/delete", {});
+  assert.deepEqual(deleted.data.keptFolders, [{ path: workspace, reason: "it has uncommitted changes" }]);
+  assert(!existsSync(join(workspace, "binding.json")));
+  assert(existsSync(join(workspace, "notes.md")));
+});

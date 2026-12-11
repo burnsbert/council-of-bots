@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fail } from "./store.js";
@@ -7,6 +7,7 @@ import { teamLeadDuty } from "./channel-team-lead.js";
 import { wakesOrchestrator } from "./channel-event-types.js";
 import { accessInstructions, channelFolder, sessionAccess } from "./session-access.js";
 import { fileAccess } from "./settings.js";
+import { workInFolder } from "./folder-work.js";
 
 // One optional coordinator per channel. Only explicit incoming work wakes it;
 // there is no bid loop, timer-driven inference, or automatic agent spawning.
@@ -484,7 +485,13 @@ export class ChannelSessions {
       try {
         const directory = resolve(this.root, "channel-sessions"), target = resolve(directory, id);
         if (dirname(target) !== directory) throw new Error("Invalid session workspace");
-        rmSync(target, { recursive: true, force: true });
+        // A managed orchestrator works here. Keep its unsaved work like a member
+        // folder's, but never the revoked membership's binding (COB-36).
+        const reason = existsSync(target) ? workInFolder(target) : null;
+        if (reason) {
+          rmSync(join(target, "binding.json"), { force: true });
+          keptFolders.push({ path: target, reason });
+        } else rmSync(target, { recursive: true, force: true });
       }
       catch { cleanupPending = true; }
     }

@@ -114,6 +114,7 @@ export async function startServer({
     ["/vendor/xterm.mjs", "@xterm/xterm/lib/xterm.mjs", types[".js"]],
     ["/vendor/xterm.css", "@xterm/xterm/css/xterm.css", types[".css"]],
     ["/vendor/addon-fit.mjs", "@xterm/addon-fit/lib/addon-fit.mjs", types[".js"]],
+    ["/vendor/addon-unicode11.mjs", "@xterm/addon-unicode11/lib/addon-unicode11.mjs", types[".js"]],
   ]) assets.set(route, { content: readFileSync(new URL(import.meta.resolve(specifier))), type });
   ensureHome(root);
   // An OS-backed SQLite lock has no stale PID or stale-directory takeover race.

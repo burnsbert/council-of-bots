@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import headless from "@xterm/headless";
+import { Terminal } from "@xterm/xterm/lib/xterm.mjs";
+import { Unicode11Addon } from "@xterm/addon-unicode11/lib/addon-unicode11.mjs";
 import { startServer } from "../src/server.js";
 import {
   TerminalScreen,
@@ -40,17 +41,20 @@ const lines = (term) => {
 
 test("terminal checkpoint restores both buffers, Unicode cells, margins, cursor, modes and bounded scrollback", async () => {
   const screen = new TerminalScreen(() => {}, 24, 8);
-  const copy = new headless.Terminal({
+  const copy = new Terminal({
     cols: 24,
     rows: 8,
     scrollback: 200,
     allowProposedApi: true,
   });
   try {
+    copy.loadAddon(new Unicode11Addon());
+    copy.unicode.activeVersion = "11";
     await screen.write(
-      "normal\r\n".repeat(240) +
-        "main\x1b[?1049h\x1b[H東京 e\u0301\x1b[2;6r\x1b[?6h\x1b[2;4H\x1b[?25l\x1b[?2004h",
+      "normal\r\n".repeat(240) + "main\x1b[?1049h\x1b[H東京 e\u0301😀🫠x",
     );
+    assert.equal(screen.term.buffer.active.cursorX, 10);
+    await screen.write("\x1b[2;6r\x1b[?6h\x1b[2;4H\x1b[?25l\x1b[?2004h");
     assert.equal(screen.checkpoint(), true);
     const [frame] = screen.frames();
     assert.equal(frame.truncated, true);
@@ -64,6 +68,10 @@ test("terminal checkpoint restores both buffers, Unicode cells, margins, cursor,
       copy.buffer.active.getLine(0).getCell(5).getChars(),
       "e\u0301",
     );
+    assert.equal(copy.buffer.active.getLine(0).getCell(6).getWidth(), 2);
+    // Unicode 11 predates 🫠, so the terminal allocates only one cell.
+    assert.equal(copy.buffer.active.getLine(0).getCell(8).getWidth(), 1);
+    assert.equal(copy.buffer.active.getLine(0).getCell(9).getChars(), "x");
     assert.equal(copy.modes.bracketedPasteMode, true);
     assert.equal(copy.modes.originMode, true);
     assert.equal(copy._core.coreService.isCursorHidden, true);

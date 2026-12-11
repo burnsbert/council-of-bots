@@ -209,7 +209,7 @@ function loadXtermStyles() {
   return loaded;
 }
 
-export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, confirmAction, toast, layout, loadXterm = () => Promise.all([import("/vendor/xterm.mjs"), import("/vendor/addon-fit.mjs"), loadXtermStyles()]) }) {
+export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, confirmAction, toast, layout, loadXterm = () => Promise.all([import("/vendor/xterm.mjs"), import("/vendor/addon-fit.mjs"), import("/vendor/addon-unicode11.mjs"), loadXtermStyles()]) }) {
   const $ = (id) => document.getElementById(id);
   const holder = document.createElement("div");
   holder.innerHTML = `
@@ -257,15 +257,20 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
   async function session(seatId) {
     if (sessions.has(seatId)) return sessions.get(seatId);
     if (!xterm) {
-      const [{ Terminal }, { FitAddon }] = await loadXterm();
-      xterm = { Terminal, FitAddon };
+      const [{ Terminal }, { FitAddon }, { Unicode11Addon }] = await loadXterm();
+      xterm = { Terminal, FitAddon, Unicode11Addon };
       mirrorStyles();
     }
     if (sessions.has(seatId)) return sessions.get(seatId);
     const el = node("div", undefined, "terminal-screen");
     el.hidden = true;
     screens.append(el);
-    const term = new xterm.Terminal({ fontFamily: FONT, fontSize: 13, scrollback: LIMITS.scrollback, cols: 80, rows: 24, theme: THEME, cursorBlink: false, allowProposedApi: false });
+    const term = new xterm.Terminal({ fontFamily: FONT, fontSize: 13, scrollback: LIMITS.scrollback, cols: 80, rows: 24, theme: THEME, cursorBlink: false, allowProposedApi: true });
+    // Character widths must match the server's screen model (COB-27): Unicode 11
+    // counts emoji as two cells, as the CLI's own terminal does. The unicode API
+    // is a proposed one, hence allowProposedApi.
+    term.loadAddon(new xterm.Unicode11Addon());
+    term.unicode.activeVersion = "11";
     const fit = new xterm.FitAddon();
     term.loadAddon(fit);
     term.open(el);

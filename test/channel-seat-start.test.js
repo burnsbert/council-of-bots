@@ -154,3 +154,13 @@ test("input goes only to a run reserved in the current period; a confirmed exit 
   assert.equal(c.seats.get(id, ada.id).agentId, null);
   assert.equal((await call("/seats/start", { requestId: "i2", seatIds: [ada.id] })).data.results[0].mode, "manual", "the seat can start again");
 });
+
+test("Start lead on the suggestion path asks the lead seat, and only it, to propose the team", async (t) => {
+  const { c, call, ada, ben } = await fixture(t);
+  const lead = (await call("/seats", { name: "Lena", engine: "claude" })).data;
+  await call(`/seats/${lead.id}`, { action: "set_lead", leadKind: "directed", version: c.seats.get(c.get("SELECT channelId FROM channel_seats WHERE id=?", lead.id).channelId, lead.id).version });
+  await call("/seats/start", { requestId: "sg", seatIds: [lead.id, ada.id], suggestTeam: true });
+  assert.match((await call(`/seats/${lead.id}/start-command`)).data.prompt, /channel_team_propose/);
+  assert.doesNotMatch((await call(`/seats/${ada.id}/start-command`)).data.prompt, /channel_team_propose/);
+  void ben;
+});

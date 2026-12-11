@@ -54,7 +54,7 @@ export class ChannelLaunch {
     const columns = new Set(channels.all("PRAGMA table_info(channel_seat_runs)").map((column) => column.name));
     for (const [name, type] of [["requestId", "TEXT"], ["launchMode", "TEXT"], ["requestedNativeId", "TEXT"], ["reason", "TEXT"],
       ["claimHash", "TEXT"], ["claimExpiresAt", "INTEGER"], ["readyAt", "INTEGER"], ["mode", "TEXT"], ["tool", "TEXT"],
-      ["nextClaimHash", "TEXT"], ["deliveredAt", "INTEGER"], ["confirmedMode", "TEXT"], ["attemptId", "TEXT"]])
+      ["nextClaimHash", "TEXT"], ["deliveredAt", "INTEGER"], ["confirmedMode", "TEXT"], ["attemptId", "TEXT"], ["suggestTeam", "INTEGER"]])
       if (!columns.has(name)) channels.db.exec(`ALTER TABLE channel_seat_runs ADD COLUMN ${name} ${type}`);
     channels.db.exec(`CREATE TABLE IF NOT EXISTS channel_start_requests(channelId TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
       requestId TEXT NOT NULL,seatIds TEXT NOT NULL,results TEXT NOT NULL,PRIMARY KEY(channelId,requestId))`);
@@ -82,7 +82,7 @@ export class ChannelLaunch {
     return file;
   }
   // Reserve the seat's run and write its join file. The run's id is the launch ID.
-  async reserve(channelId, seatId, { requestId, startId = randomUUID(), launchMode = "fresh", requestedNativeId = null, cliVersion = null, mode = "manual", tool = null, reason = null, attemptId = null } = {}) {
+  async reserve(channelId, seatId, { requestId, startId = randomUUID(), launchMode = "fresh", requestedNativeId = null, cliVersion = null, mode = "manual", tool = null, reason = null, attemptId = null, suggestTeam = false } = {}) {
     const c = this.channels, claim = randomBytes(32).toString("hex");
     c.atomic(() => {
       const ch = c.writable(channelId);
@@ -104,9 +104,9 @@ export class ChannelLaunch {
           WHERE id=? AND seatId=? AND periodId=? AND superseded=0`, "Started by Council; waiting for it to join", c.now() + CLAIM_WINDOW, attemptId, seatId, periodId);
         if (!changed.changes) refuse(409, "attempt_not_current", "This Continue attempt is no longer current");
       }
-      c.run(`INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state,cliVersion,requestId,launchMode,requestedNativeId,claimHash,claimExpiresAt,mode,tool,reason,attemptId)
-        VALUES(?,?,?,NULL,'starting',?,?,?,?,?,?,?,?,?,?)`, startId, seatId, periodId, cliVersion, string(requestId, "requestId", 100),
-        launchMode, requestedNativeId, hashClaim(claim).toString("hex"), c.now() + CLAIM_WINDOW, mode, tool ?? seat.engine, reason, attemptId);
+      c.run(`INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state,cliVersion,requestId,launchMode,requestedNativeId,claimHash,claimExpiresAt,mode,tool,reason,attemptId,suggestTeam)
+        VALUES(?,?,?,NULL,'starting',?,?,?,?,?,?,?,?,?,?,?)`, startId, seatId, periodId, cliVersion, string(requestId, "requestId", 100),
+        launchMode, requestedNativeId, hashClaim(claim).toString("hex"), c.now() + CLAIM_WINDOW, mode, tool ?? seat.engine, reason, attemptId, suggestTeam ? 1 : 0);
       // Section 1: a started seat records how it's hosted; invited seats keep theirs.
       if (seat.hostKind === "planned" || seat.hostKind === "terminal" || seat.hostKind === "manual")
         c.run("UPDATE channel_seats SET hostKind=? WHERE id=?", mode, seatId);
@@ -225,7 +225,7 @@ export class ChannelLaunch {
     });
   }
   // POST seats/start (section 3). Each seat succeeds or fails alone; nothing is substituted.
-  async start(channelId, { requestId, seatIds }) {
+  async start(channelId, { requestId, seatIds, suggestTeam = false }) {
     const c = this.channels;
     requestId = string(requestId, "requestId", 100);
     if (!Array.isArray(seatIds) || !seatIds.length || seatIds.length > 50 || !seatIds.every((id) => typeof id === "string"))
@@ -238,14 +238,14 @@ export class ChannelLaunch {
     if (running) return running.promise;
     const ch = c.writable(channelId);
     if (ch.stoppingAt != null || ch.stoppedAt != null) refuse(409, "use_continue", "The project is stopping or stopped: use Continue");
-    const promise = this.startAll(channelId, requestId, seatIds, asked);
+    const promise = this.startAll(channelId, requestId, seatIds, asked, suggestTeam === true);
     this.inFlight.set(key, { seatIds: asked, promise });
     try { return await promise; } finally { this.inFlight.delete(key); }
   }
-  async startAll(channelId, requestId, seatIds, asked) {
+  async startAll(channelId, requestId, seatIds, asked, suggestTeam) {
     const c = this.channels;
     const results = [];
-    for (const seatId of new Set(seatIds)) results.push(await this.startSeat(channelId, seatId, requestId).catch((error) => {
+    for (const seatId of new Set(seatIds)) results.push(await this.startSeat(channelId, seatId, requestId, { suggestTeam }).catch((error) => {
       if (!error.status || error.status >= 500) throw error;
       return { seatId, code: error.details?.code || (error.status === 404 ? "not_found" : "not_started"), error: error.message };
     }));
@@ -253,7 +253,7 @@ export class ChannelLaunch {
       channelId, requestId, asked, JSON.stringify(results));
     return { requestId, results };
   }
-  async startSeat(channelId, seatId, requestId, { attemptId = null } = {}) {
+  async startSeat(channelId, seatId, requestId, { attemptId = null, suggestTeam = false } = {}) {
     const c = this.channels, seat = c.seats.get(channelId, seatId);
     if (seat.retiredAt != null) refuse(409, "retired_seat", "This seat was removed");
     if (seat.hostKind === "invited" || seat.hostKind === "managed") refuse(409, "not_startable", `${seat.name} joins on its own; Council doesn't start it`);
@@ -264,7 +264,9 @@ export class ChannelLaunch {
       : tool.models.find((m) => m.id === seat.model || m.model === seat.model) ?? null;
     if (seat.model && !model) refuse(409, "unknown_model", `Model ${seat.model} is not offered by ${seat.engine} here; pick another model`);
     const startId = randomUUID(), joinFile = this.joinFile(startId);
-    const prompt = this.prompt(channelId, seat, joinFile);
+    // Section 6: only the lead seat, started on the suggestion path, is asked for a team.
+    const suggest = suggestTeam && c.channel(channelId).leadSeatId === seatId;
+    const prompt = this.prompt(channelId, seat, joinFile, suggest);
     const helpText = this.verified[seat.engine]?.baseline ? await this.help(tool) : "";
     // On Continue, a seat whose last run exited with a confirmed native ID may resume it (section 4).
     const previous = attemptId && c.get("SELECT nativeSessionId FROM channel_seat_runs WHERE seatId=? AND state='closed' AND nativeSessionId IS NOT NULL ORDER BY rowid DESC LIMIT 1", seatId);
@@ -273,7 +275,7 @@ export class ChannelLaunch {
     const host = c.terminalHost, available = plan.mode === "terminal" ? host?.available?.() ?? { available: false, reason: "Council terminals aren't available" } : null;
     const mode = plan.mode === "terminal" && available.available ? "terminal" : "manual";
     const reason = mode === "manual" ? (plan.reason || `${available.reason}: start it yourself and paste the prompt`) : null;
-    await this.reserve(channelId, seatId, { requestId, startId, attemptId, cliVersion: tool.version ?? null, mode, tool: seat.engine, reason,
+    await this.reserve(channelId, seatId, { requestId, startId, attemptId, suggestTeam: suggest, cliVersion: tool.version ?? null, mode, tool: seat.engine, reason,
       launchMode: mode === "terminal" ? plan.launchMode : "fresh", requestedNativeId: mode === "terminal" ? plan.requestedNativeId : null });
     if (mode === "manual") return { seatId, startId, mode, reason };
     try {
@@ -285,9 +287,9 @@ export class ChannelLaunch {
     }
     return { seatId, startId, mode, testedOn: plan.testedOn, version: tool.version ?? null };
   }
-  prompt(channelId, seat, joinFile) {
+  prompt(channelId, seat, joinFile, suggestTeam = false) {
     const ch = this.channels.channel(channelId);
-    return firstPrompt({ seat, channelTitle: ch.title, joinFile, command: channelRequestCommand(), suggestTeam: false });
+    return firstPrompt({ seat, channelTitle: ch.title, joinFile, command: channelRequestCommand(), suggestTeam });
   }
   // Help text proves flags exist; it's read once per executable and version.
   help(tool) {
@@ -304,7 +306,7 @@ export class ChannelLaunch {
     if (!run || run.state !== "starting" || run.agentId || !run.requestId) refuse(409, "not_started", `${seat.name} has no start waiting to join`);
     const joinFile = this.joinFile(run.id);
     return { startId: run.id, tool: seat.engine, folder: seat.cwd, model: seat.model || "", effort: seat.effort || "",
-      command: seat.engine, prompt: this.prompt(channelId, seat, joinFile), joinFile, reason: run.reason };
+      command: seat.engine, prompt: this.prompt(channelId, seat, joinFile, run.suggestTeam === 1), joinFile, reason: run.reason };
   }
   // The snapshot's seat.run (Panel interface): the latest Council start, or null.
   runView(seatId) {

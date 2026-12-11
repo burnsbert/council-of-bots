@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { workInFolder } from "./folder-work.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cleanRoles, parseStoredRoles } from "./channel-roles.js";
 import { fail, string } from "./store.js";
@@ -203,16 +204,24 @@ export class ChannelSeats {
       });
     });
   }
+  // The only place a member's Council-created folder is deleted with its contents.
+  // A folder where git shows unsaved work is kept and named instead (COB-35).
   cleanup(channelId, rows) {
-    if (!rows.length) return false;
-    if (!this.ownedParents(channelId, false)) return true;
+    const kept = [];
+    if (!rows.length) return { pending: false, kept };
+    if (!this.ownedParents(channelId, false)) return { pending: true, kept };
     let pending = false;
     for (const row of rows) {
       const path = this.directory(channelId, row.id);
-      if (this.directoryIdentity(path) === row.directoryIdentity) rmSync(path, { recursive: true });
-      else pending = true;
+      if (this.directoryIdentity(path) !== row.directoryIdentity) { pending = true; continue; }
+      const reason = this.workInFolder(path);
+      if (reason) kept.push({ path, reason });
+      else rmSync(path, { recursive: true });
     }
-    return pending;
+    return { pending, kept };
+  }
+  workInFolder(path) {
+    return workInFolder(path);
   }
   create(channelId, input) { return this.save(channelId, input.id ?? randomUUID(), input, true); }
   update(channelId, id, input) { return this.save(channelId, id, input, false); }

@@ -165,7 +165,8 @@ export function createChannelUI({
     <dialog id="channel-invite-dialog" class="channel-dialog" aria-labelledby="channel-invite-heading"><button type="button" class="channel-dialog-x" data-close="channel-invite-dialog" aria-label="Close" title="Close">\u00d7</button><h2 id="channel-invite-heading">Invite existing agents</h2><ol class="invite-steps"><li>Open the agent session you want to add, in its own app or CLI. An existing session works.</li><li>Copy the prompt below and paste it into that session.</li></ol><p id="channel-invite-error" role="alert" hidden></p><label for="channel-invite-prompt">Ready-to-paste prompt</label><textarea id="channel-invite-prompt" rows="5" readonly></textarea><p class="channel-help">The instructions link in this prompt grants channel membership. It works on this computer; remote sessions need a separately configured trusted connection. Human sees all DMs.</p><details><summary>General fallback instructions</summary><pre id="channel-invite-instructions"></pre></details><div class="channel-dialog-actions"><button type="button" data-close="channel-invite-dialog">Close</button><button id="channel-copy-prompt" class="primary" type="button">Copy prompt</button></div></dialog>
     <dialog id="channel-rename-dialog" class="channel-dialog" aria-labelledby="channel-rename-heading"><form id="channel-rename-form"><h2 id="channel-rename-heading">Edit agent identity</h2><p class="channel-help">The agent receives a rename event and its current name with its next inbox check. Its identity and existing DMs stay intact.</p><label for="channel-new-name">First name</label><input id="channel-new-name" maxlength="40" required><label for="channel-identity-engine">Platform</label><input id="channel-identity-engine" maxlength="100" required><label for="channel-identity-model">Model</label><input id="channel-identity-model" maxlength="200" placeholder="Unknown"><label for="channel-identity-effort">Thinking level</label><input id="channel-identity-effort" maxlength="100" placeholder="Unknown"><label for="channel-identity-session">Platform session name or ID <small>(optional)</small></label><input id="channel-identity-session" maxlength="200"><label for="channel-identity-roles">Roles <small>(up to two, separated by commas)</small></label><input id="channel-identity-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><p id="channel-identity-roles-help" class="channel-help">Optional. A role is a lasting part on the team, such as Front End or API Work, not a task. Roles help related work land with the agent that already has the context. The orchestrator decides whether to use them; agents don't set their own unless asked.</p><p id="channel-rename-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-rename-dialog">Cancel</button><button type="submit" class="primary">Save identity</button></div></form></dialog>
     <dialog id="channel-launch-dialog" class="channel-dialog" aria-labelledby="channel-launch-heading"><form id="channel-launch-form"><h2 id="channel-launch-heading">Launch an orchestrator</h2><p class="channel-help">Creates one coordinator using an installed CLI and its account. It coordinates through the channel when you send direction or it receives a DM. No persona, temperament, rounds, or continuous inference. Its name and coordination guidance can be customized in workspace Settings.</p><label for="channel-launch-engine">Tool</label><select id="channel-launch-engine" required></select><label for="channel-launch-model">Model</label><select id="channel-launch-model" required></select><label for="channel-launch-effort">Thinking level</label><select id="channel-launch-effort"></select><p id="channel-launch-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-launch-dialog">Cancel</button><button type="submit" id="channel-launch-submit" class="primary">Launch orchestrator</button></div></form></dialog>
-    <dialog id="channel-confirm-dialog" class="channel-dialog" aria-labelledby="channel-confirm-heading"><h2 id="channel-confirm-heading"></h2><p id="channel-confirm-description"></p><div class="channel-dialog-actions"><button type="button" data-close="channel-confirm-dialog">Cancel</button><button id="channel-confirm-action" type="button" class="danger">Confirm</button></div></dialog>`;
+    <dialog id="channel-confirm-dialog" class="channel-dialog" aria-labelledby="channel-confirm-heading"><h2 id="channel-confirm-heading"></h2><p id="channel-confirm-description"></p><div class="channel-dialog-actions"><button type="button" data-close="channel-confirm-dialog">Cancel</button><button id="channel-confirm-action" type="button" class="danger">Confirm</button></div></dialog>
+    <dialog id="channel-kept-dialog" class="channel-dialog" aria-labelledby="channel-kept-heading"><h2 id="channel-kept-heading">Some member folders were kept</h2><p class="channel-help">They may hold unsaved work, so Council didn't delete them. Copy what you need, then delete them yourself.</p><ul id="channel-kept-list" class="channel-kept-list"></ul><div class="channel-dialog-actions"><button type="button" class="primary" data-close="channel-kept-dialog">OK</button></div></dialog>`;
   document.body.append(dialogs);
   let menuChannel = null, channelTitleId = null, quickRename = null;
   const actionMenu = $("channel-actions-menu");
@@ -233,20 +234,38 @@ export function createChannelUI({
         await onListChanged();
       });
   };
-  $("channel-menu-delete").onclick = () => {
+  $("channel-menu-delete").onclick = async () => {
     const channel = menuChannel; closeMenu();
+    // Folders Council made for members are deleted too, unless git shows unsaved work
+    // there (COB-35). Name where they are, from a member's folder: they share a parent.
+    let folders = "Folders Council made for members are deleted too, except any with unsaved work (uncommitted changes, another git worktree, or commits no remote has): those are kept where they are and listed when it's done. ";
+    try {
+      const made = ((await api(`/channels/${channel.id}`)).seats || []).find((seat) => seat.cwdOwner === "council" && seat.cwd);
+      folders = !made ? "" : folders.replace("kept where they are", `kept where they are, in ${made.cwd.replace(/[\\/][^\\/]*$/, "")},`);
+    } catch { /* the general wording stands */ }
     confirmAction("Delete work channel?",
-      `Permanently delete ${channel.title}, its messages, tasks, decisions, Q&A, channel files and memberships. Council-managed coordination will stop. Your project files and independent agent sessions remain. This cannot be undone.`,
+      `Permanently delete ${channel.title}, its messages, tasks, decisions, Q&A, channel files and memberships. Council-managed coordination will stop. Your project files and independent agent sessions remain. ${folders}This cannot be undone.`,
       async () => {
         const result = await api(`/channels/${channel.id}/delete`, {});
         drafts.delete(channel.id);
         if (current === channel.id) location.hash = "";
         await onListChanged();
-        const kept = (result.keptFolders || []).map((f) => `${f.path} (${f.reason})`).join("; ");
-        toast(kept ? `Channel deleted. Council kept folders that may hold unsaved work: ${kept}.`
+        const kept = result.keptFolders || [];
+        toast(kept.length ? `Channel deleted. Council kept ${kept.length === 1 ? "a member folder" : `${kept.length} member folders`} that may hold unsaved work.`
           : result.cleanupPending ? "Channel deleted. Some revoked local session files could not be removed." : "Channel deleted.");
+        // After the confirmation closes, so focus lands in this dialog.
+        if (kept.length) setTimeout(() => showKept(kept), 0);
       });
   };
+  function showKept(kept) {
+    $("channel-kept-list").replaceChildren(...kept.map(({ path, reason }) => {
+      const item = node("li");
+      item.append(node("code", path), node("span", ` — ${reason}.`));
+      return item;
+    }));
+    $("channel-kept-dialog").showModal();
+    $("channel-kept-dialog").querySelector("button").focus();
+  }
   for (const button of dialogs.querySelectorAll("[data-close]"))
     button.onclick = () => $(button.dataset.close).close();
   // Shared by the header button and the gear menu; the menu can end a channel that isn't open.

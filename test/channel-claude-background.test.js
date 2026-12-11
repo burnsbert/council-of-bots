@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -11,7 +11,7 @@ import { claimSeat } from "../src/channel-access.js";
 import { ChannelTerminalHost } from "../src/channel-terminal-host.js";
 import { ARG_LIMIT, backgroundPlan } from "../src/channel-launch-profiles.js";
 import {
-  ChannelClaudeBackground, claudeArgs, listStatus, parseAgents, startOutcome, workInFolder,
+  ChannelClaudeBackground, claudeArgs, listStatus, parseAgents, startOutcome,
 } from "../src/channel-claude-background.js";
 
 // Claude's background host (claude-background-contract.md). No real claude runs:
@@ -315,51 +315,11 @@ test("attach: a fast-exiting client is attach_failed and changes nothing; a work
   assert.equal(id.length, 36);
 });
 
-// --- The folder guard (decision b68181ee's condition) ---
+// --- The folder guard (decision b68181ee's condition; every member's folder since COB-35, see channel-folder-guard.test.js) ---
 
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args],
   { cwd, env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }).toString();
-const isolatedGit = (args) => execFileSync("git", args, { encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"] });
-
-test("work in a folder: uncommitted changes, another worktree, unpushed commits and an uncheckable repository keep it", (t) => {
-  const base = mkdtempSync(join(tmpdir(), "council-work-"));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
-  const plain = join(base, "plain");
-  mkdirSync(plain);
-  writeFileSync(join(plain, "notes.txt"), "x");
-  assert.equal(workInFolder(plain, isolatedGit), null, "no git: nothing to lose that Council can see");
-
-  const remote = join(base, "remote.git");
-  git(base, "init", "-q", "--bare", remote);
-  const folder = join(base, "seat"), repo = join(folder, "project");
-  mkdirSync(repo, { recursive: true });
-  git(repo, "init", "-q", "-b", "main");
-  writeFileSync(join(repo, "a.txt"), "a");
-  assert.equal(workInFolder(folder, isolatedGit), "it has uncommitted changes", "a nested repository is found");
-  git(repo, "add", "-A");
-  git(repo, "commit", "-q", "-m", "a");
-  assert.equal(workInFolder(folder, isolatedGit), "it holds commits that no remote has");
-  git(repo, "remote", "add", "origin", remote);
-  git(repo, "push", "-q", "origin", "main");
-  assert.equal(workInFolder(folder, isolatedGit), null, "clean, pushed and single: safe to delete");
-  git(repo, "worktree", "add", "-q", "-b", "side", join(base, "side"));
-  assert.match(workInFolder(folder, isolatedGit), /another worktree/);
-  git(repo, "worktree", "remove", join(base, "side"));
-  assert.equal(workInFolder(folder, isolatedGit), null);
-
-  // A seat folder inside a bigger repository: only changes under the folder count.
-  const sub = join(repo, "sub");
-  mkdirSync(sub);
-  writeFileSync(join(repo, "elsewhere.txt"), "x");
-  assert.equal(workInFolder(sub, isolatedGit), null);
-  writeFileSync(join(sub, "mine.txt"), "x");
-  assert.equal(workInFolder(sub, isolatedGit), "it has uncommitted changes");
-
-  const broken = () => { throw new Error("git missing"); };
-  assert.equal(workInFolder(folder, broken), "it holds a git repository Council couldn't check");
-  assert.equal(workInFolder(plain, broken), null);
-});
 
 test("Delete keeps a background member's folder that holds unsaved work, says where, and deletes a clean one", async (t) => {
   const { c, id, call, ada, run } = await fixture(t);

@@ -1,0 +1,130 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { devNull, tmpdir } from "node:os";
+import { join } from "node:path";
+import { startServer } from "../src/server.js";
+import { workInFolder } from "../src/folder-work.js";
+
+// COB-35: a folder Council made for any member is kept on Delete, and named, when
+// git shows work that deleting it would lose. Real git in temporary folders, with
+// this computer's git settings shut out; no agent CLI runs.
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args],
+  { cwd, env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }).toString();
+const isolatedGit = (args) => execFileSync("git", args, { encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"] });
+
+test("work in a folder: uncommitted changes, another worktree, unpushed commits and an uncheckable repository keep it", (t) => {
+  const base = mkdtempSync(join(tmpdir(), "council-work-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const plain = join(base, "plain");
+  mkdirSync(plain);
+  writeFileSync(join(plain, "notes.txt"), "x");
+  assert.equal(workInFolder(plain, isolatedGit), null, "no git: nothing to lose that Council can see");
+
+  const remote = join(base, "remote.git");
+  git(base, "init", "-q", "--bare", remote);
+  const folder = join(base, "seat"), repo = join(folder, "project");
+  mkdirSync(repo, { recursive: true });
+  git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "a.txt"), "a");
+  assert.equal(workInFolder(folder, isolatedGit), "it has uncommitted changes", "a nested repository is found");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "a");
+  assert.equal(workInFolder(folder, isolatedGit), "it holds commits that no remote has");
+  git(repo, "remote", "add", "origin", remote);
+  git(repo, "push", "-q", "origin", "main");
+  assert.equal(workInFolder(folder, isolatedGit), null, "clean, pushed and single: safe to delete");
+  git(repo, "worktree", "add", "-q", "-b", "side", join(base, "side"));
+  assert.match(workInFolder(folder, isolatedGit), /another worktree/);
+  git(repo, "worktree", "remove", join(base, "side"));
+  assert.equal(workInFolder(folder, isolatedGit), null);
+
+  // A seat folder inside a bigger repository: only changes under the folder count.
+  const sub = join(repo, "sub");
+  mkdirSync(sub);
+  writeFileSync(join(repo, "elsewhere.txt"), "x");
+  assert.equal(workInFolder(sub, isolatedGit), null);
+  writeFileSync(join(sub, "mine.txt"), "x");
+  assert.equal(workInFolder(sub, isolatedGit), "it has uncommitted changes");
+
+  const broken = () => { throw new Error("git missing"); };
+  assert.equal(workInFolder(folder, broken), "it holds a git repository Council couldn't check");
+  assert.equal(workInFolder(plain, broken), null);
+});
+
+const noRealTools = {
+  catalog: { list: async () => { throw new Error("real catalog reached"); }, resolve: async () => { throw new Error("real catalog reached"); }, public: (e) => e },
+  sessionFactory: () => { throw new Error("real session factory reached"); },
+};
+async function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "council-guard-"));
+  const app = await startServer({ root, port: 0, participantOptions: noRealTools });
+  t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
+  const c = app.channels, id = c.create({ title: "Guard" }).channel.id;
+  const call = async (path, body) => {
+    const response = await fetch(app.url + "/api/channels/" + id + path, {
+      method: body ? "POST" : "GET",
+      headers: { Authorization: "Bearer " + app.control, "Content-Type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, data: await response.json() };
+  };
+  const seat = async (name) => (await call("/seats", { name, engine: "codex" })).data;
+  return { c, id, call, seat, root };
+}
+
+test("Delete keeps every member folder Council made that holds unsaved work, names each, and deletes the rest", async (t) => {
+  const { c, id, call, seat, root } = await fixture(t);
+  const [ada, ben, cy, dee] = [await seat("Ada"), await seat("Ben"), await seat("Cy"), await seat("Dee")];
+  assert(ada.cwdOwner === "council" && existsSync(ada.cwd), "members get a Council folder by default");
+  // Ada: a repository with an uncommitted file. Never started: the guard doesn't depend on how a member ran.
+  const adaRepo = join(ada.cwd, "app");
+  mkdirSync(adaRepo);
+  git(adaRepo, "init", "-q");
+  writeFileSync(join(adaRepo, "draft.md"), "unsaved");
+  // Ben: plain files and no git. Nothing git can protect, so it goes.
+  writeFileSync(join(ben.cwd, "notes.txt"), "x");
+  // Cy: committed, but no remote has the commit.
+  git(cy.cwd, "init", "-q", "-b", "main");
+  writeFileSync(join(cy.cwd, "a.txt"), "a");
+  git(cy.cwd, "add", "-A");
+  git(cy.cwd, "commit", "-q", "-m", "a");
+  // Dee: clean and pushed, but the repository has another worktree.
+  const remote = join(root, "remote.git");
+  git(root, "init", "-q", "--bare", remote);
+  git(dee.cwd, "init", "-q", "-b", "main");
+  writeFileSync(join(dee.cwd, "b.txt"), "b");
+  git(dee.cwd, "add", "-A");
+  git(dee.cwd, "commit", "-q", "-m", "b");
+  git(dee.cwd, "remote", "add", "origin", remote);
+  git(dee.cwd, "push", "-q", "origin", "main");
+  git(dee.cwd, "worktree", "add", "-q", "-b", "side", join(root, "dee-side"));
+
+  const deleted = await call("/delete", {});
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.data));
+  const folder = (s) => c.seats.directory(id, s.id);
+  assert.deepEqual(deleted.data.keptFolders.sort((a, b) => a.path.localeCompare(b.path)), [
+    { path: folder(ada), reason: "it has uncommitted changes" },
+    { path: folder(cy), reason: "it holds commits that no remote has" },
+    { path: folder(dee), reason: "its repository has another worktree, where a background session may have left edits" },
+  ].sort((a, b) => a.path.localeCompare(b.path)));
+  assert(existsSync(join(adaRepo, "draft.md")) && existsSync(join(cy.cwd, "a.txt")) && existsSync(join(dee.cwd, "b.txt")), "the work is still there");
+  assert(!existsSync(ben.cwd), "a folder with nothing to lose is deleted");
+  assert.equal(c.get("SELECT 1 FROM channels WHERE id=?", id), undefined, "the channel itself is gone");
+});
+
+test("the folder cleanup itself keeps work, whoever calls it", async (t) => {
+  const { c, id, seat } = await fixture(t);
+  const [ada, ben] = [await seat("Ada"), await seat("Ben")];
+  git(ada.cwd, "init", "-q");
+  writeFileSync(join(ada.cwd, "x.txt"), "x");
+  const rows = c.seats.foldersToDelete(id);
+  assert.equal(rows.length, 2);
+  const result = c.seats.cleanup(id, rows);
+  assert.deepEqual(result, { pending: false, kept: [{ path: c.seats.directory(id, ada.id), reason: "it has uncommitted changes" }] });
+  assert(existsSync(join(ada.cwd, "x.txt")));
+  assert(!existsSync(ben.cwd));
+  assert.deepEqual(c.seats.cleanup(id, []), { pending: false, kept: [] });
+});

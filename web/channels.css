@@ -991,3 +991,5 @@
 }
 .channel-dialog .setup-choices label > span { color: var(--text); }
 .start-command-instructions { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.channel-kept-list { margin: 12px 0 0; padding-left: 18px; display: grid; gap: 8px; font-size: 13px; }
+.channel-kept-list code { overflow-wrap: anywhere; user-select: all; }

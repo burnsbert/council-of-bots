@@ -202,10 +202,13 @@ export class ChannelLaunch {
     const confirmedMode = run.launchMode === "resume" ? (matched ? "resume" : "fresh_context") : "fresh";
     c.run(`UPDATE channel_seat_runs SET agentId=?,state='joined',actualCwd=?,nativeSessionId=?,lastVerifiedAt=?,confirmedMode=? WHERE id=?`,
       agent.id, input.actualCwd, agent.sessionName || null, c.now(), confirmedMode, run.id);
-    if (run.attemptId)
-      c.run(`UPDATE channel_reconnects SET outcome='confirmed',confirmedMode=?,reason=? WHERE id=? AND superseded=0`,
-        confirmedMode === "resume" ? "resume" : "fresh_context",
-        confirmedMode === "resume" ? "Started by Council and resumed its earlier session" : "Started by Council with a fresh context and the catch-up", run.attemptId);
+    if (run.attemptId) {
+      const mode = confirmedMode === "resume" ? "resume" : "fresh_context";
+      const settled = c.run(`UPDATE channel_reconnects SET outcome='confirmed',confirmedMode=?,reason=? WHERE id=? AND superseded=0`, mode,
+        mode === "resume" ? "Started by Council and resumed its earlier session" : "Started by Council with a fresh context and the catch-up", run.attemptId).changes;
+      // The same event a confirmed reconnect sends, so the Continue view and listeners see it.
+      if (settled) c.event(channelId, "period.seat-outcome", { periodId: run.periodId, seatId: seat.id, attemptId: run.attemptId, outcome: "confirmed", confirmedMode: mode, folderRecorded: false }, null, agent.id);
+    }
     // Section 7: the host keeps a native ID only once a claim confirms the one Council chose.
     if (run.processStatus === "running" && matched)
       c.terminalHost?.confirm(channelId, seat.id, run.id, agent.sessionName);

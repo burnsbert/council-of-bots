@@ -368,6 +368,15 @@ export class ChannelPeriods {
       plan = "fresh_context";
       outcome = "checking";
       reason = "Starting the saved managed profile with project context.";
+    } else if (["terminal", "manual", "planned"].includes(seat.hostKind)) {
+      // Council-started seats (team-setup-contract.md section 8): with no member left,
+      // Council starts the seat again, unless its old terminal may still be running.
+      const live = c.get("SELECT 1 FROM channel_seat_runs WHERE seatId=? AND processStatus IN ('starting','running','closing','unknown')", seat.id);
+      plan = live ? "unavailable" : "fresh_context";
+      outcome = live ? "offline" : "checking";
+      reason = live ? "Its terminal may still be running. Close it or confirm its exit, then retry this seat."
+        : seat.hostKind === "manual" ? "Council makes a new join file and prompt to paste for this seat."
+          : "Council starts this seat again with the catch-up.";
     } else if (!agent || agent.leftAt != null) {
       plan = "unavailable";
       outcome = "offline";
@@ -502,7 +511,14 @@ export class ChannelPeriods {
       }
       const seat = c.seats.get(id, prior.seatId);
       if (seat.retiredAt != null) fail(409, "Seat is retired");
-      if (prior.plan === "fresh_context" && prior.launchClaimed && prior.outcome === "checking") {
+      // A Council-started seat's Continue start: refused while its process runs or its
+      // join link is live; otherwise the lapsed run fails and a new start replaces it.
+      const started = seat.hostKind !== "managed" && c.get("SELECT * FROM channel_seat_runs WHERE attemptId=? ORDER BY rowid DESC LIMIT 1", prior.id);
+      if (started && started.state === "starting") {
+        if (["starting", "running", "closing", "unknown"].includes(started.processStatus) || started.claimExpiresAt > c.now())
+          fail(409, "Start in progress: renew its join link or close its terminal first");
+        c.run("UPDATE channel_seat_runs SET state='failed',reason=?,claimHash=NULL,nextClaimHash=NULL WHERE id=?", "Replaced by a retry", started.id);
+      } else if (prior.plan === "fresh_context" && prior.launchClaimed && prior.outcome === "checking" && seat.hostKind === "managed") {
         const attached = c.get(
           "SELECT state FROM channel_seat_runs WHERE seatId=? AND periodId=? AND agentId=? ORDER BY rowid DESC LIMIT 1",
           prior.seatId,
@@ -522,7 +538,7 @@ export class ChannelPeriods {
     return c.atomic(() => {
       const row = c.get(
         `SELECT r.*,s.channelId FROM channel_reconnects r JOIN channel_seats s ON s.id=r.seatId
-        WHERE r.id=? AND r.plan='fresh_context' AND r.outcome='checking' AND r.launchClaimed=0 AND r.superseded=0`,
+        WHERE r.id=? AND r.plan='fresh_context' AND r.outcome='checking' AND r.launchClaimed=0 AND r.superseded=0 AND s.hostKind='managed'`,
         attemptId,
       );
       if (!row) return null;

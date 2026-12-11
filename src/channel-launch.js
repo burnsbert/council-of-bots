@@ -40,6 +40,17 @@ export class ChannelLaunch {
     this.helpCache = new Map();
     this.inFlight = new Map();
     this.renewing = new Map();
+    // Continue's fresh-context attempts for Council-started seats start here (section 8).
+    channels.on("event", (e) => {
+      if (e.type !== "period.seat-outcome" || e.payload.outcome !== "checking") return;
+      const attempt = this.claimAttempt(e.payload.attemptId);
+      if (attempt) void this.startSeat(e.channelId, attempt.seatId, "continue:" + attempt.id, { attemptId: attempt.id })
+        .then((result) => { if (result.code) throw new Error(result.error); })
+        .catch((error) => {
+          // The server may have closed meanwhile; the attempt then stays for the next start.
+          try { if (channels.get("SELECT 1 FROM channels WHERE id=?", e.channelId)) channels.periods.failedAttempt(e.channelId, attempt.id, error.message); } catch {}
+        });
+    });
     const columns = new Set(channels.all("PRAGMA table_info(channel_seat_runs)").map((column) => column.name));
     for (const [name, type] of [["requestId", "TEXT"], ["launchMode", "TEXT"], ["requestedNativeId", "TEXT"], ["reason", "TEXT"],
       ["claimHash", "TEXT"], ["claimExpiresAt", "INTEGER"], ["readyAt", "INTEGER"], ["mode", "TEXT"], ["tool", "TEXT"],
@@ -85,7 +96,9 @@ export class ChannelLaunch {
         WHERE b.seatId=? AND b.revokedAt IS NOT NULL AND a.leftAt IS NULL
         AND NOT EXISTS (SELECT 1 FROM channel_period_bindings live WHERE live.agentId=b.agentId AND live.revokedAt IS NULL)`, seatId))
         c.leave(channelId, agentId);
-      // A Continue attempt this start answers waits for the claim (section 8).
+      // A Continue attempt this start answers waits for the claim (section 8). Start
+      // pressed on a seat with an open attempt answers that attempt rather than stranding it.
+      attemptId ??= c.get("SELECT id FROM channel_reconnects WHERE seatId=? AND periodId=? AND superseded=0 AND outcome<>'confirmed'", seatId, periodId)?.id ?? null;
       if (attemptId) {
         const changed = c.run(`UPDATE channel_reconnects SET outcome='checking',plan='fresh_context',reason=?,expiresAt=MAX(expiresAt,?)
           WHERE id=? AND seatId=? AND periodId=? AND superseded=0`, "Started by Council; waiting for it to join", c.now() + CLAIM_WINDOW, attemptId, seatId, periodId);
@@ -165,7 +178,12 @@ export class ChannelLaunch {
     const c = this.channels;
     return c.atomic(() => {
       const checked = this.check(channelId, seatId, input);
-      if (!checked.redeliver) return { runId: checked.run.id, ...c.join(channelId, input, false, { seatClaim: { seatId, checked } }) };
+      if (!checked.redeliver) {
+        const joined = c.join(channelId, input, false, { seatClaim: { seatId, checked } });
+        // A member returning through Continue gets the catch-up with its join.
+        const catchUp = checked.run.attemptId ? c.periods.catchUp(channelId, c.agent(channelId, joined.self.id), checked.run.periodId) : undefined;
+        return { runId: checked.run.id, ...joined, ...(catchUp ? { catchUp } : {}) };
+      }
       const member = c.agent(channelId, checked.run.agentId);
       return { runId: checked.run.id, ...c.joinedView(channelId, member, c.reissueToken(channelId, member.id)) };
     });
@@ -196,6 +214,16 @@ export class ChannelLaunch {
     this.channels.run("UPDATE channel_seat_runs SET readyAt=? WHERE agentId=? AND state='joined' AND readyAt IS NULL AND requestId IS NOT NULL",
       this.channels.now(), agentId);
   }
+  claimAttempt(attemptId) {
+    const c = this.channels;
+    return c.atomic(() => {
+      const row = c.get(`SELECT r.* FROM channel_reconnects r JOIN channel_seats s ON s.id=r.seatId
+        WHERE r.id=? AND r.plan='fresh_context' AND r.outcome='checking' AND r.launchClaimed=0 AND r.superseded=0
+        AND s.hostKind IN ('terminal','manual','planned')`, attemptId);
+      if (row) c.run("UPDATE channel_reconnects SET launchClaimed=1 WHERE id=?", row.id);
+      return row ?? null;
+    });
+  }
   // POST seats/start (section 3). Each seat succeeds or fails alone; nothing is substituted.
   async start(channelId, { requestId, seatIds }) {
     const c = this.channels;
@@ -225,7 +253,7 @@ export class ChannelLaunch {
       channelId, requestId, asked, JSON.stringify(results));
     return { requestId, results };
   }
-  async startSeat(channelId, seatId, requestId) {
+  async startSeat(channelId, seatId, requestId, { attemptId = null } = {}) {
     const c = this.channels, seat = c.seats.get(channelId, seatId);
     if (seat.retiredAt != null) refuse(409, "retired_seat", "This seat was removed");
     if (seat.hostKind === "invited" || seat.hostKind === "managed") refuse(409, "not_startable", `${seat.name} joins on its own; Council doesn't start it`);
@@ -238,11 +266,14 @@ export class ChannelLaunch {
     const startId = randomUUID(), joinFile = this.joinFile(startId);
     const prompt = this.prompt(channelId, seat, joinFile);
     const helpText = this.verified[seat.engine]?.baseline ? await this.help(tool) : "";
-    const plan = launchPlan({ seat, prompt, cliVersion: tool.version, helpText, executable: tool.executable, model, newSessionId: randomUUID(), verified: this.verified });
+    // On Continue, a seat whose last run exited with a confirmed native ID may resume it (section 4).
+    const previous = attemptId && c.get("SELECT nativeSessionId FROM channel_seat_runs WHERE seatId=? AND state='closed' AND nativeSessionId IS NOT NULL ORDER BY rowid DESC LIMIT 1", seatId);
+    const plan = launchPlan({ seat, prompt, cliVersion: tool.version, helpText, executable: tool.executable, model, newSessionId: randomUUID(), verified: this.verified,
+      resume: previous ? { nativeSessionId: previous.nativeSessionId } : null });
     const host = c.terminalHost, available = plan.mode === "terminal" ? host?.available?.() ?? { available: false, reason: "Council terminals aren't available" } : null;
     const mode = plan.mode === "terminal" && available.available ? "terminal" : "manual";
     const reason = mode === "manual" ? (plan.reason || `${available.reason}: start it yourself and paste the prompt`) : null;
-    await this.reserve(channelId, seatId, { requestId, startId, cliVersion: tool.version ?? null, mode, tool: seat.engine, reason,
+    await this.reserve(channelId, seatId, { requestId, startId, attemptId, cliVersion: tool.version ?? null, mode, tool: seat.engine, reason,
       launchMode: mode === "terminal" ? plan.launchMode : "fresh", requestedNativeId: mode === "terminal" ? plan.requestedNativeId : null });
     if (mode === "manual") return { seatId, startId, mode, reason };
     try {

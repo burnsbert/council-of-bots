@@ -13,8 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import headless from "@xterm/headless";
-import unicode11 from "@xterm/addon-unicode11";
+import { Terminal } from "@xterm/xterm/lib/xterm.mjs";
+import { Unicode11Addon } from "@xterm/addon-unicode11/lib/addon-unicode11.mjs";
 import { startServer } from "../src/server.js";
 import {
   TerminalScreen,
@@ -41,14 +41,14 @@ const lines = (term) => {
 
 test("terminal checkpoint restores both buffers, Unicode cells, margins, cursor, modes and bounded scrollback", async () => {
   const screen = new TerminalScreen(() => {}, 24, 8);
-  const copy = new headless.Terminal({
+  const copy = new Terminal({
     cols: 24,
     rows: 8,
     scrollback: 200,
     allowProposedApi: true,
   });
   try {
-    copy.loadAddon(new unicode11.Unicode11Addon());
+    copy.loadAddon(new Unicode11Addon());
     copy.unicode.activeVersion = "11";
     await screen.write(
       "normal\r\n".repeat(240) + "main\x1b[?1049h\x1b[H東京 e\u0301😀🫠x",

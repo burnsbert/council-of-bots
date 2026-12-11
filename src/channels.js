@@ -474,7 +474,9 @@ export class Channels extends EventEmitter {
       keyFiles: this.files?.keyFiles?.(id) ?? [],
       agents,
       ...(agent ? {
-        self: { ...this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))), grant: this.periods.grant(id, agent.id), reconnect: this.periods.ownAttempt(id, agent.id) },
+        self: { ...this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))), grant: this.periods.grant(id, agent.id), reconnect: this.periods.ownAttempt(id, agent.id),
+          // A Council-started member rereads the Human's instructions here (#7155).
+          ...(this.launch?.memberInstructions(agent.id) ? { instructions: this.launch.memberInstructions(agent.id) } : {}) },
         identityRequest: identityRequest(this.agent(id, agent.id)),
       } : {}),
     };

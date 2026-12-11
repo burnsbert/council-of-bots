@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { launchPlan, firstPrompt, launchProfiles } from "../src/channel-launch-profiles.js";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { launchPlan, joinPrompt, seatInstructions, launchProfiles, ARG_LIMIT } from "../src/channel-launch-profiles.js";
 
 const seat = (over = {}) => ({
   id: "6f1d1b8e-0000-4000-8000-000000000001", name: "Ada", roles: ["Front End"], instructions: "Build the panel.",
@@ -80,14 +84,72 @@ test("exact resume only for a version verified for resume and a confirmed native
   assert.equal(plan({ resume: { nativeSessionId: "" } }).launchMode, "fresh");
 });
 
-test("the first prompt names the join file and holds no secret; it never starts like a flag", () => {
-  const text = firstPrompt({ seat: seat(), channelTitle: "Ongoing", joinFile: "/home/u/.council-of-bots/session-access/pending/x.json", command: "\"node\" \"cli.js\" channel-request", suggestTeam: false });
+test("the command-line prompt only says how to join; the full instructions come back in the claim reply", () => {
+  const text = joinPrompt({ seat: seat(), joinFile: "/home/u/.council-of-bots/session-access/pending/x.json", command: "\"node\" \"cli.js\" channel-request" });
   assert.match(text, /^You are Ada/);
-  assert.match(text, /pending\/x\.json/);
-  assert.match(text, /Front End/);
-  assert.match(text, /Build the panel\./);
   assert.match(text, /"action":"claim","joinFile":"\/home\/u\/\.council-of-bots\/session-access\/pending\/x\.json"/);
-  assert.doesNotMatch(text, /token|secret/i);
-  assert.match(firstPrompt({ seat: seat(), channelTitle: "T", joinFile: "/j", command: "c", suggestTeam: true }), /propose/i);
+  assert.match(text, /Human's instructions for you: follow them as the Human's/, "the authority comes from the prompt the Human's Start sent");
+  assert.match(text, /self\.instructions/, "and it says where to reread them");
+  assert.doesNotMatch(text, /Build the panel|Front End|token|secret/i, "no instructions, roles or secrets on the command line");
+  const full = seatInstructions({ seat: seat(), channelTitle: "Ongoing", suggestTeam: false });
+  assert.match(full, /Ada/);
+  assert.match(full, /Ongoing/);
+  assert.match(full, /Front End/);
+  assert.match(full, /Build the panel\./);
+  assert.match(full, /alerts/i);
+  assert.doesNotMatch(full, /propose/i);
+  assert.match(seatInstructions({ seat: seat(), channelTitle: "T", suggestTeam: true }), /channel_team_propose/);
   assert.ok(Object.keys(launchProfiles).includes("claude"));
+});
+
+// #7146: on some machines a Node script CLI is killed at startup when one argument
+// reaches about 1,000 characters. Every argument Council passes stays within ARG_LIMIT bytes.
+const longSeat = { name: "Ada Lovelace-Byron Königsberg Ångström", instructions: "Ünïcode instructions. ".repeat(400), roles: ["Front End", "Reviewer"] };
+const longCommand = `"${"/Users/someone with a long name/Applications/".repeat(2)}node/bin/node" "${"/Users/someone with a long name/src/".repeat(2)}bin/council-of-bots.js" channel-request`;
+const longJoin = `${"/Users/someone with a long name/".repeat(2)}.council-of-bots/session-access/pending/0b1f7a52-6f7e-4a59-9d7a-1a2b3c4d5e6f.json`;
+
+test("every argument of every profile, fresh or resumed, stays within the limit in a non-ASCII folder", () => {
+  assert.ok(ARG_LIMIT < 900 && ARG_LIMIT >= 700);
+  const prompt = joinPrompt({ seat: seat(longSeat), joinFile: longJoin, command: longCommand });
+  const folder = "/Users/sömeone/プロジェクト/共有フォルダー/projet café partagé/" + "ünïcødé-".repeat(20);
+  const all = { claude: { baseline: "2.1.345", resume: ["2.1."] }, codex: { baseline: "0.176.0", resume: ["0.176."] }, antigravity: { baseline: "1.5.28", resume: ["1.5."] } };
+  const shapes = {
+    claude: {},
+    codex: { cliVersion: "0.176.0", helpText: codexHelp, model: { resolvedModel: "gpt-5.5" }, seatModel: "gpt-5.5" },
+    antigravity: { cliVersion: "1.5.28", helpText: "  -i, --interactive\n  --model <m>\n  --conversation <id>", model: { resolvedModel: "gemini-3" }, seatModel: "gemini-3" },
+  };
+  let checked = 0;
+  for (const [engine, { seatModel = "opus", ...over }] of Object.entries(shapes))
+    for (const resume of [null, { nativeSessionId: "99999999-2222-4333-8444-555555555555" }]) {
+      const p = plan({ seat: { ...longSeat, engine, model: seatModel, cwd: folder }, prompt, verified: all, resume, ...over });
+      assert.equal(p.mode, "terminal", `${engine}: ${p.reason}`);
+      assert.equal(p.launchMode, resume ? "resume" : "fresh", engine);
+      for (const arg of p.argv) { assert.ok(Buffer.byteLength(arg) <= ARG_LIMIT, `${engine}: ${Buffer.byteLength(arg)} bytes`); checked++; }
+    }
+  assert.ok(checked > 20);
+});
+
+test("an argument over the limit makes the seat paste-a-command with a reason, never a cut prompt", () => {
+  const deep = "/tmp/" + "very-long-folder-name/".repeat(45);
+  const codex = plan({ seat: { engine: "codex", model: "gpt-5.5", cwd: deep }, cliVersion: "0.176.0", helpText: codexHelp, executable: exe("/opt/codex"), model: { resolvedModel: "gpt-5.5" } });
+  assert.equal(codex.mode, "manual");
+  assert.match(codex.reason, /too long/i);
+  const long = plan({ prompt: "x".repeat(ARG_LIMIT + 1) });
+  assert.equal(long.mode, "manual");
+  assert.match(long.reason, /prompt/i);
+});
+
+test("a Node script CLI on the bundled Node starts with the launch arguments of a seat with long instructions", () => {
+  const dir = mkdtempSync(join(tmpdir(), "council-argv-"));
+  try {
+    const script = join(dir, "fake-codex.cjs");
+    writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(2).map((a) => Buffer.byteLength(a))));\n");
+    const prompt = joinPrompt({ seat: seat(longSeat), joinFile: longJoin, command: longCommand });
+    const p = plan({ seat: { ...longSeat, engine: "codex", model: "gpt-5.5", cwd: dir }, prompt, cliVersion: "0.176.0", helpText: codexHelp, executable: { command: process.execPath, args: [script], path: script }, model: { resolvedModel: "gpt-5.5" } });
+    assert.equal(p.mode, "terminal", p.reason);
+    const run = spawnSync(p.executable, p.argv, { cwd: p.cwd, encoding: "utf8", timeout: 20000 });
+    assert.equal(run.signal, null, "the CLI wasn't killed");
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(JSON.parse(run.stdout).at(-1), Buffer.byteLength(prompt));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

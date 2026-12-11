@@ -11,6 +11,7 @@ const noRealTools = {
   sessionFactory: () => realToolReached("agent session factory"),
 };
 import { startServer } from "../src/server.js";
+import { claimSeat } from "../src/channel-access.js";
 
 // POST seats/start and the paste-a-command panel (team-setup-contract.md
 // sections 3 and "Panel interface"). Tools and the terminal host are fakes:
@@ -160,8 +161,9 @@ test("Start lead on the suggestion path asks the lead seat, and only it, to prop
   const lead = (await call("/seats", { name: "Lena", engine: "claude" })).data;
   await call(`/seats/${lead.id}`, { action: "set_lead", leadKind: "directed", version: c.seats.get(c.get("SELECT channelId FROM channel_seats WHERE id=?", lead.id).channelId, lead.id).version });
   await call("/seats/start", { requestId: "sg", seatIds: [lead.id, ada.id], suggestTeam: true });
-  assert.match((await call(`/seats/${lead.id}/start-command`)).data.prompt, /channel_team_propose/);
-  assert.doesNotMatch((await call(`/seats/${ada.id}/start-command`)).data.prompt, /channel_team_propose/);
+  assert.match((await call(`/seats/${lead.id}/start-command`)).data.instructions, /channel_team_propose/);
+  assert.doesNotMatch((await call(`/seats/${ada.id}/start-command`)).data.instructions, /channel_team_propose/);
+  assert.doesNotMatch((await call(`/seats/${lead.id}/start-command`)).data.prompt, /channel_team_propose/, "not on the command line");
   void ben;
 });
 
@@ -210,4 +212,20 @@ test("the Human's snapshot names the orchestrator's kind and the open team propo
   const member = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "claude", sessionName: "zed" });
   const theirs = (await call("", undefined, member.token)).data;
   assert.equal(theirs.teamProposal, undefined, "agents don't get the proposal in their snapshot");
+});
+
+test("the claim reply carries the Human's instructions, and the member rereads them in self.instructions", async (t) => {
+  const { c, id, call } = await fixture(t);
+  const seat = (await call("/seats", { name: "Iris", engine: "claude", instructions: "Review every pull request for accessibility.", roles: ["Reviewer"] })).data;
+  const start = (await call("/seats/start", { requestId: "i1", seatIds: [seat.id] })).data.results[0];
+  const view = (await call(`/seats/${seat.id}/start-command`)).data;
+  assert.doesNotMatch(view.prompt, /accessibility/, "not on the command line");
+  assert.match(view.instructions, /accessibility/, "the Human can read what the agent will be told");
+  const joined = await claimSeat({ joinFile: c.launch.joinFile(start.startId), engine: "claude", sessionName: "iris", actualCwd: seat.cwd });
+  assert.match(joined.self.instructions, /Review every pull request for accessibility\./);
+  assert.match(joined.self.instructions, /Reviewer/);
+  const token = c.reissueToken(id, joined.self.id);
+  assert.match((await call("", undefined, token)).data.self.instructions, /accessibility/, "still there on a later read");
+  const invited = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "claude", sessionName: "zed" });
+  assert.equal((await call("", undefined, invited.token)).data.self.instructions, undefined, "an invited member has none");
 });

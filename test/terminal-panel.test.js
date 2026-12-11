@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LIMITS, clampGeometry, splitUtf8, createLineReader, createSequencer, createInputQueue, terminalView, keySequence, ctrlChar, keyAction, createDrawQueue } from "../web/channel-terminal.js";
+import { LIMITS, clampGeometry, splitUtf8, createLineReader, createSequencer, createInputQueue, terminalView, keySequence, ctrlChar, keyAction, createDrawQueue, followsLaunch, mergeable } from "../web/channel-terminal.js";
 
 const bytes = (s) => new TextEncoder().encode(s).length;
 
@@ -121,6 +121,8 @@ test("panel states follow the spec: typing only while live, running or starting,
   assert.deepEqual([view({ connection: "lost" }).state, view({ connection: "lost" }).canType], ["Browser disconnected", false]);
   assert.equal(view({ connection: "connecting" }).state, "Connecting");
   assert.deepEqual([view({ status: "exited", exitCode: 3 }).state, view({ status: "exited", exitCode: 3 }).canType], ["Session exited", false]);
+  assert.match(view({ status: "exited", exitCode: 3 }).note, /Exit code 3\..*Start again on its card/);
+  assert.deepEqual([view({ status: "exited", exitCode: 0, closedByYou: true }).state, view({ status: "exited", closedByYou: true }).canType], ["Closed by you", false]);
   assert.match(view({ status: "exited", exitCode: 3 }).note, /^Exit code 3\..*never restarts it by itself/);
   assert.equal(view({ status: "unknown" }).state, "Needs attention");
   assert.equal(view({ status: "closing" }).canType, false);
@@ -174,4 +176,29 @@ test("after a reconnect, frames the old stream queued aren't drawn, and the draw
   assert.deepEqual(drawn, ["old 1"], "the checkpoint waits for the draw under way");
   waits.shift()(); await new Promise((r) => setTimeout(r));
   assert.deepEqual(drawn, ["old 1", "new screen"]);
+});
+
+test("a view whose session ended follows the seat's next launch, and only then", () => {
+  const ended = { launchId: "L1", connection: "ended" };
+  assert.equal(followsLaunch(ended, { launchId: "L2", status: "running" }), true);
+  assert.equal(followsLaunch({ launchId: "L1", connection: "closed" }, { launchId: "L2" }), true);
+  assert.equal(followsLaunch(ended, { launchId: "L1" }), false, "same launch");
+  assert.equal(followsLaunch(ended, null), false, "no terminal now");
+  for (const connection of ["live", "connecting", "lost"]) assert.equal(followsLaunch({ launchId: "L1", connection }, { launchId: "L2" }), false, connection);
+  assert.equal(followsLaunch({ launchId: null, connection: "ended" }, { launchId: "L2" }), false, "never attached");
+});
+
+test("keys typed meanwhile merge only as plain text: a control key is always its own write", async () => {
+  const sent = [];
+  let release;
+  const post = (kind, body) => { sent.push(body.data); return new Promise((r) => { release = r; }); };
+  const q = createInputQueue({ post, onLost: () => assert.fail("not lost") });
+  q.setLease({ leaseId: "L", nextOrder: 1 });
+  q.type("x"); // in flight
+  for (const key of ["e", "m", "o", "j", "i", "\r", "\u001b[A", "u", "l", "\u0003", "\u007f", "z"]) q.type(key);
+  for (let i = 0; i < 9; i++) { release?.(); await new Promise((r) => setTimeout(r)); }
+  assert.deepEqual(sent, ["x", "emoji", "\r", "\u001b[A", "ul", "\u0003", "\u007f", "z"]);
+  assert.equal(mergeable("ab", "c"), true);
+  assert.equal(mergeable("ab", "\r"), false);
+  assert.equal(mergeable("line\rnext", "z"), false, "a pasted chunk with Enter stays whole and alone");
 });

@@ -85,6 +85,11 @@ export function createSequencer() {
 // the server takes only the exact next order. Keys typed while a request is
 // out join the next one. Any failure gives up the lease and drops what's
 // queued, so nothing is sent twice or late.
+// Plain text may share a write; a chunk with a control key (Enter, Esc, an arrow,
+// Ctrl+…) is sent on its own, so a CLI never reads "text\r" as pasted text.
+const CONTROL = /[\u0000-\u001f\u007f]/;
+export const mergeable = (a, b) => !CONTROL.test(a) && !CONTROL.test(b);
+
 export function createInputQueue({ post, onLost }) {
   let lease = null, ops = [], busy = false;
   async function pump() {
@@ -120,9 +125,9 @@ export function createInputQueue({ post, onLost }) {
     type(data) {
       if (!lease || !data) return false;
       // A request in flight has already left the queue, so merging into the
-      // last queued one keeps the order.
+      // last queued one keeps the order. Only plain text is merged.
       const last = ops.at(-1);
-      if (last?.kind === "input") last.data += data;
+      if (last?.kind === "input" && mergeable(last.data, data)) last.data += data;
       else ops.push({ kind: "input", data });
       void pump();
       return true;
@@ -139,12 +144,13 @@ export function createInputQueue({ post, onLost }) {
 }
 
 // What the panel says about a member's terminal, after the spec's panel states.
-export function terminalView({ name, status, exitCode, phase, connection, writer, held }) {
+export function terminalView({ name, status, exitCode, phase, connection, writer, held, closedByYou }) {
   const halted = ["stopping", "stopped", "finished"].includes(phase);
   let state, note;
   if (connection === "lost") [state, note] = ["Browser disconnected", "Showing the last output, which may be out of date. Typing is off until the panel reconnects."];
   else if (status === "unknown") [state, note] = ["Needs attention", "Council lost track of this session after a restart or crash. It checks or confirms the exit before anything replaces it."];
-  else if (status === "exited") [state, note] = ["Session exited", `${exitCode == null ? "The session ended" : `Exit code ${exitCode}`}. The last output is below. Council never restarts it by itself.`];
+  else if (status === "exited" && closedByYou) [state, note] = ["Closed by you", "You closed this session. The last output is below. Start again on its card starts a new one."];
+  else if (status === "exited") [state, note] = ["Session exited", `${exitCode == null ? "The session ended" : `Exit code ${exitCode}`}. The last output is below. Council never restarts it by itself; Start again on its card starts a new one.`];
   else if (status === "closing") [state, note] = ["Closing", "Council is closing this session."];
   else if (halted) [state, note] = [phase === "finished" ? "Project ended" : "Stopped for now", "Typing is off, so no work starts outside a work period."];
   else if (connection !== "live") [state, note] = ["Connecting", ""];
@@ -153,6 +159,12 @@ export function terminalView({ name, status, exitCode, phase, connection, writer
   const canType = connection === "live" && ["starting", "running"].includes(status) && !halted;
   const typing = !canType ? "" : writer ? `Typing here goes to ${name}'s CLI. Ctrl+] leaves the terminal.` : held ? "Another browser view is typing here." : `Type in the terminal to control ${name}'s CLI. Ctrl+] leaves it.`;
   return { state, note, canType, typing, takeOver: canType && !writer && held };
+}
+
+// A seat started again (Start again, Continue) has a new launch. A view whose
+// session ended follows it; a live or reconnecting one is left to its stream.
+export function followsLaunch(session, terminal) {
+  return !!session?.launchId && !!terminal?.launchId && terminal.launchId !== session.launchId && ["ended", "closed"].includes(session.connection);
 }
 
 // What a keystroke does. Keys typed while this view's own claim is out wait
@@ -252,7 +264,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     const c = getState()?.channel || {};
     return c.endedAt != null ? "finished" : c.stoppedAt != null ? "stopped" : c.stoppingAt != null ? "stopping" : "working";
   };
-  const viewOf = (s) => terminalView({ name: seatOf(s.seatId)?.name || "this member", status: s.status, exitCode: s.exitCode, phase: phase(), connection: s.connection, writer: s.queue.writer, held: s.held });
+  const viewOf = (s) => terminalView({ name: seatOf(s.seatId)?.name || "this member", status: s.status, exitCode: s.exitCode, phase: phase(), connection: s.connection, writer: s.queue.writer, held: s.held, closedByYou: s.closedByYou });
 
   async function session(seatId) {
     if (sessions.has(seatId)) return sessions.get(seatId);
@@ -274,7 +286,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     const fit = new xterm.FitAddon();
     term.loadAddon(fit);
     term.open(el);
-    const s = { seatId, el, term, fit, status: seatOf(seatId)?.terminal?.status || "starting", exitCode: null, connection: "connecting", held: false, buffer: "", claiming: false, retries: 0, notice: "", truncated: false, seq: createSequencer() };
+    const s = { seatId, el, term, fit, status: seatOf(seatId)?.terminal?.status || "starting", exitCode: null, connection: "connecting", held: false, buffer: [], claiming: false, retries: 0, notice: "", truncated: false, seq: createSequencer() };
     s.draws = createDrawQueue((frame) => draw(s, frame), () => reconnect(s, 0));
     s.queue = createInputQueue({
       post: (kind, body) => api(`${base(seatId)}/${kind}`, { attachmentId: s.attachmentId, ...body }),
@@ -310,7 +322,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     s.abort?.abort();
     const ctrl = new AbortController();
     s.abort = ctrl;
-    s.attachmentId = null; s.held = false; s.queue.setLease(null); s.buffer = "";
+    s.attachmentId = null; s.held = false; s.queue.setLease(null); s.buffer = [];
     s.seq = createSequencer(); s.draws.restart();
     if (s.connection !== "lost") s.connection = "connecting";
     update();
@@ -354,7 +366,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     clearTimeout(s.retryTimer); clearTimeout(s.watchdog);
     s.connection = "lost";
     s.queue.setLease(null);
-    s.buffer = "";
+    s.buffer = [];
     update();
     const wait = delay ?? Math.min(10000, 1000 * 2 ** s.retries++);
     s.retryTimer = setTimeout(() => void connect(s), wait);
@@ -375,6 +387,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
         s.queue.setLease(null);
         // The state line already says when the session exited or was closed.
         s.notice = ["exited", "closed"].includes(frame.reason) ? "" : reasonText[frame.reason] || "Control ended.";
+        if (frame.reason === "closed") s.closedByYou = true;
       }
       update();
       return;
@@ -407,8 +420,8 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     if (ctrlArmed && data.length === 1) { data = ctrlChar(data); setCtrl(false); }
     const action = keyAction({ writer: s.queue.writer, claiming: s.claiming, canType: viewOf(s).canType, othersHold: s.held });
     if (action === "send") s.queue.type(data);
-    else if (action === "buffer") s.buffer += data;
-    else if (action === "claim") { s.buffer += data; void claim(s, false); }
+    else if (action === "buffer") s.buffer.push(data);
+    else if (action === "claim") { s.buffer.push(data); void claim(s, false); }
   }
 
   async function claim(s, takeover) {
@@ -420,11 +433,12 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
       s.queue.setLease(lease);
       s.held = false;
       fitWriter(s);
+      // Each key as xterm gave it, in order: the queue keeps control keys apart.
       const typed = s.buffer;
-      s.buffer = "";
-      if (typed) s.queue.type(typed);
+      s.buffer = [];
+      for (const chunk of typed) s.queue.type(chunk);
     } catch (error) {
-      s.buffer = "";
+      s.buffer = [];
       s.notice = error.code === "lease_held" ? "Another browser view is typing here. Use Take control to type instead." : lostText(error);
     } finally {
       s.claiming = false;
@@ -517,7 +531,10 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     $("terminal-splitter").hidden = on || narrow.matches;
   }
 
-  async function open(seatId) {
+  // focus: false opens it as a view change only (after Start). On a narrow
+  // screen that would cover the page, so an automatic open waits for a click.
+  async function open(seatId, { focus = true } = {}) {
+    if (!focus && narrow.matches) return;
     if (getChannelId() !== channelId) hide({ quiet: true });
     channelId = getChannelId();
     selected = seatId;
@@ -531,7 +548,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     if (selected !== seatId) return;
     update();
     s.term.refresh(0, s.term.rows - 1);
-    $("terminal-member").focus();
+    if (focus) $("terminal-member").focus();
   }
 
   function hide({ quiet } = {}) {
@@ -560,7 +577,8 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     const launchId = s?.launchId || seat.terminal.launchId;
     confirmAction(`Close ${seat?.name || "this member"}'s session?`, "This ends the member's CLI process. Its tasks stay assigned to it, and its past messages stay in the channel. Anything it hasn't saved is lost.", async () => {
       await api(`${base(selected)}/close`, { launchId });
-      toast(`Closing ${seat?.name || "the"} session.`);
+      if (s) { s.closedByYou = true; update(); }
+      toast(`Closing ${seat ? `${seat.name}'s` : "the"} session.`);
     }, { label: "Close session" });
   };
   for (const button of panel.querySelectorAll("#terminal-keys button")) {
@@ -603,8 +621,18 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     return b;
   }
 
+  function follow() {
+    for (const s of sessions.values()) {
+      const terminal = seatOf(s.seatId)?.terminal;
+      if (!followsLaunch(s, terminal)) continue;
+      Object.assign(s, { status: terminal.status, exitCode: null, closedByYou: false, notice: "", truncated: false, retries: 0 });
+      void connect(s);
+    }
+  }
+
   function render() {
     if (!panel.hidden && getChannelId() !== channelId) { hide({ quiet: true }); return; }
+    follow();
     for (const seat of terminalSeats()) if (!seen.has(seat.id)) seen.set(seat.id, seat.terminal.outputSeq ?? 0);
     update();
   }

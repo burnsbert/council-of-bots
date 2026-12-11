@@ -175,7 +175,7 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
       ? agent
         ? "The name and roles change at once and are shared with the channel. Instructions, platform, model, thinking level and folder apply the next time this member starts; the running session isn't changed."
         : "Changes apply the next time this member starts."
-      : "Saves this member's setup on the team. Council doesn't start members from here yet: to bring an agent in now, use Invite existing agents.";
+      : "Saves this member's setup on the team. Nothing starts yet: start members from Set up team, or from their card.";
     $("seat-identity-link").hidden = !agent;
     // The orchestrator's name is set in Settings, and its roles are fixed.
     const orchestrating = !!agent && agent.id === getState()?.channel.orchestratorId;

@@ -15,6 +15,14 @@ const hashClaim = (claim) => createHash("sha256").update(String(claim)).digest()
 const refuse = (status, code, message) => fail(status, message, { code });
 // A started CLI gets the user's environment minus Council's own bridge secrets.
 const childEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COUNCIL|CONVERSO)_BINDING$/i.test(key)));
+// Known aliases match by platform; anything else must be the same ID once
+// normalized, so two different unknown engines never match.
+export function sameEngine(reported, expected) {
+  const id = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!id(reported) || !id(expected)) return false;
+  const a = channelNamePlatform(reported), b = channelNamePlatform(expected);
+  return a !== "general" || b !== "general" ? a === b : id(reported) === id(expected);
+}
 const sameDirectory = (reported, expected) => {
   if (typeof reported !== "string" || !isAbsolute(reported) || !expected) return false;
   try { return statSync(reported).isDirectory() && realpathSync(reported) === realpathSync(expected); } catch { return false; }
@@ -31,16 +39,22 @@ export class ChannelLaunch {
     this.tools = async () => ({ executable: null }); // server.js wires the engine catalog
     this.helpCache = new Map();
     this.inFlight = new Map();
+    this.renewing = new Map();
     const columns = new Set(channels.all("PRAGMA table_info(channel_seat_runs)").map((column) => column.name));
     for (const [name, type] of [["requestId", "TEXT"], ["launchMode", "TEXT"], ["requestedNativeId", "TEXT"], ["reason", "TEXT"],
-      ["claimHash", "TEXT"], ["claimExpiresAt", "INTEGER"], ["readyAt", "INTEGER"], ["mode", "TEXT"], ["tool", "TEXT"]])
+      ["claimHash", "TEXT"], ["claimExpiresAt", "INTEGER"], ["readyAt", "INTEGER"], ["mode", "TEXT"], ["tool", "TEXT"],
+      ["nextClaimHash", "TEXT"], ["deliveredAt", "INTEGER"], ["confirmedMode", "TEXT"], ["attemptId", "TEXT"]])
       if (!columns.has(name)) channels.db.exec(`ALTER TABLE channel_seat_runs ADD COLUMN ${name} ${type}`);
     channels.db.exec(`CREATE TABLE IF NOT EXISTS channel_start_requests(channelId TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
       requestId TEXT NOT NULL,seatIds TEXT NOT NULL,results TEXT NOT NULL,PRIMARY KEY(channelId,requestId))`);
   }
   joinFile(startId) { return join(this.pending, startId + ".json"); }
+  // A run from an earlier work period is live only while the host still has its process.
   liveRun(seatId) {
-    return this.channels.get(`SELECT * FROM channel_seat_runs WHERE seatId=? AND state IN ${LIVE_RUN} ORDER BY rowid DESC LIMIT 1`, seatId);
+    const c = this.channels, seat = c.get("SELECT channelId FROM channel_seats WHERE id=?", seatId);
+    return c.get(`SELECT * FROM channel_seat_runs WHERE seatId=? AND state IN ${LIVE_RUN}
+      AND (periodId IS ? OR processStatus IN ('starting','running','closing','unknown')) ORDER BY rowid DESC LIMIT 1`,
+      seatId, seat ? c.periods.currentId(seat.channelId) : null);
   }
   async writeJoinFile(channelId, run, claim) {
     await mkdir(this.pending, { recursive: true, mode: 0o700 });
@@ -57,7 +71,7 @@ export class ChannelLaunch {
     return file;
   }
   // Reserve the seat's run and write its join file. The run's id is the launch ID.
-  async reserve(channelId, seatId, { requestId, startId = randomUUID(), launchMode = "fresh", requestedNativeId = null, cliVersion = null, mode = "manual", tool = null, reason = null } = {}) {
+  async reserve(channelId, seatId, { requestId, startId = randomUUID(), launchMode = "fresh", requestedNativeId = null, cliVersion = null, mode = "manual", tool = null, reason = null, attemptId = null } = {}) {
     const c = this.channels, claim = randomBytes(32).toString("hex");
     c.atomic(() => {
       const ch = c.writable(channelId);
@@ -65,9 +79,21 @@ export class ChannelLaunch {
       const seat = c.seats.get(channelId, seatId), periodId = c.periods.currentId(channelId);
       if (seat.retiredAt != null) refuse(409, "retired_seat", "This seat was removed");
       if (seat.agentId || this.liveRun(seatId)) refuse(409, "already_running", `${seat.name} is already starting or running`);
-      c.run(`INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state,cliVersion,requestId,launchMode,requestedNativeId,claimHash,claimExpiresAt,mode,tool,reason)
-        VALUES(?,?,?,NULL,'starting',?,?,?,?,?,?,?,?,?)`, startId, seatId, periodId, cliVersion, string(requestId, "requestId", 100),
-        launchMode, requestedNativeId, hashClaim(claim).toString("hex"), c.now() + CLAIM_WINDOW, mode, tool ?? seat.engine, reason);
+      // The seat's earlier member, cut off by a Stop, leaves now, before a new process
+      // exists: the new member takes its name, and the terminal host closes nothing live.
+      for (const { agentId } of c.all(`SELECT DISTINCT b.agentId FROM channel_period_bindings b JOIN agents a ON a.id=b.agentId
+        WHERE b.seatId=? AND b.revokedAt IS NOT NULL AND a.leftAt IS NULL
+        AND NOT EXISTS (SELECT 1 FROM channel_period_bindings live WHERE live.agentId=b.agentId AND live.revokedAt IS NULL)`, seatId))
+        c.leave(channelId, agentId);
+      // A Continue attempt this start answers waits for the claim (section 8).
+      if (attemptId) {
+        const changed = c.run(`UPDATE channel_reconnects SET outcome='checking',plan='fresh_context',reason=?,expiresAt=MAX(expiresAt,?)
+          WHERE id=? AND seatId=? AND periodId=? AND superseded=0`, "Started by Council; waiting for it to join", c.now() + CLAIM_WINDOW, attemptId, seatId, periodId);
+        if (!changed.changes) refuse(409, "attempt_not_current", "This Continue attempt is no longer current");
+      }
+      c.run(`INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state,cliVersion,requestId,launchMode,requestedNativeId,claimHash,claimExpiresAt,mode,tool,reason,attemptId)
+        VALUES(?,?,?,NULL,'starting',?,?,?,?,?,?,?,?,?,?)`, startId, seatId, periodId, cliVersion, string(requestId, "requestId", 100),
+        launchMode, requestedNativeId, hashClaim(claim).toString("hex"), c.now() + CLAIM_WINDOW, mode, tool ?? seat.engine, reason, attemptId);
       // Section 1: a started seat records how it's hosted; invited seats keep theirs.
       if (seat.hostKind === "planned" || seat.hostKind === "terminal" || seat.hostKind === "manual")
         c.run("UPDATE channel_seats SET hostKind=? WHERE id=?", mode, seatId);
@@ -80,43 +106,90 @@ export class ChannelLaunch {
     }
   }
   // A lapsed claim gets a fresh secret in the same file, for the same run and process.
-  async renew(channelId, seatId, startId) {
-    const c = this.channels, claim = randomBytes(32).toString("hex");
+  // Renewals of one run are serialized. The new hash waits beside the current one
+  // until its file is on disk, so the file always matches a live claim and a failed
+  // write leaves the previous claim usable.
+  renew(channelId, seatId, startId) {
+    const key = string(startId, "startId", 100);
+    const previous = this.renewing.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(() => this.renewOnce(channelId, seatId, key));
+    this.renewing.set(key, next);
+    const forget = () => { if (this.renewing.get(key) === next) this.renewing.delete(key); };
+    next.then(forget, forget);
+    return next;
+  }
+  async renewOnce(channelId, seatId, startId) {
+    const c = this.channels, claim = randomBytes(32).toString("hex"), pending = hashClaim(claim).toString("hex");
     c.atomic(() => {
       c.writable(channelId);
-      const run = c.get("SELECT * FROM channel_seat_runs WHERE id=? AND seatId=?", string(startId, "startId", 100), seatId);
+      const run = c.get("SELECT * FROM channel_seat_runs WHERE id=? AND seatId=?", startId, seatId);
       if (!run || run.state !== "starting" || run.agentId || run.periodId !== c.periods.currentId(channelId))
         refuse(409, "not_renewable", "This start can't be renewed: it already joined, ended or belongs to an earlier period");
-      c.run("UPDATE channel_seat_runs SET claimHash=?,claimExpiresAt=? WHERE id=?", hashClaim(claim).toString("hex"), c.now() + CLAIM_WINDOW, run.id);
+      c.run("UPDATE channel_seat_runs SET nextClaimHash=?,claimExpiresAt=? WHERE id=?", pending, c.now() + CLAIM_WINDOW, run.id);
     });
-    return { startId, joinFile: await this.writeJoinFile(channelId, { id: startId, seatId }, claim) };
+    let joinFile;
+    try {
+      joinFile = await this.writeJoinFile(channelId, { id: startId, seatId }, claim);
+    } catch (error) {
+      c.run("UPDATE channel_seat_runs SET nextClaimHash=NULL WHERE id=? AND nextClaimHash=?", startId, pending);
+      throw error;
+    }
+    c.run("UPDATE channel_seat_runs SET claimHash=nextClaimHash,nextClaimHash=NULL WHERE id=? AND nextClaimHash=?", startId, pending);
+    return { startId, joinFile };
   }
-  // Called inside channels.join's transaction, before the member exists.
+  // Called inside the claim's transaction, before any member exists. A claim whose
+  // member joined but whose access file wasn't saved may be presented again.
   check(channelId, seatId, input) {
     const c = this.channels, seat = c.seats.get(channelId, seatId);
     const run = c.get("SELECT * FROM channel_seat_runs WHERE id=? AND seatId=?", string(input.startId, "startId", 100), seatId);
     if (!run) refuse(409, "claim_invalid", "This join file belongs to another seat or start");
-    const offered = hashClaim(string(input.claim, "claim", 200)), stored = run.claimHash ? Buffer.from(run.claimHash, "hex") : null;
-    if (run.state !== "starting" || run.agentId || !stored) refuse(409, "claim_used", "This join link was already used or the start ended");
-    if (!timingSafeEqual(offered, stored)) refuse(403, "claim_invalid", "Invalid join claim");
+    const offered = hashClaim(string(input.claim, "claim", 200));
+    const live = [run.claimHash, run.nextClaimHash].filter(Boolean).map((h) => Buffer.from(h, "hex"));
+    if (!live.length) refuse(409, "claim_used", "This join link was already used or the start ended");
+    if (!live.some((stored) => timingSafeEqual(offered, stored))) refuse(403, "claim_invalid", "Invalid join claim");
     if (run.periodId !== c.periods.currentId(channelId)) refuse(409, "earlier_period", "This start belongs to an earlier work period");
     if (run.claimExpiresAt <= c.now())
-      fail(410, `This join link expired${run.cliVersion ? ` (${seat.engine} ${run.cliVersion})` : ""}. Ask the Human to press Renew on ${seat.name}, then run the same command again.`, { code: "claim_expired" });
-    if (seat.retiredAt != null || seat.agentId) refuse(409, "seat_taken", `${seat.name} is no longer free to join`);
-    if (channelNamePlatform(input.engine) !== channelNamePlatform(seat.engine))
+      refuse(410, "claim_expired", `This join link expired${run.cliVersion ? ` (${seat.engine} ${run.cliVersion})` : ""}. Ask the Human to press Renew on ${seat.name}, then run the same command again.`);
+    if (!sameEngine(input.engine, seat.engine))
       refuse(409, "wrong_engine", `${seat.name} is a ${seat.engine} seat; this session reported ${input.engine}`);
     if (!sameDirectory(input.actualCwd, seat.cwd)) refuse(409, "wrong_folder", `${seat.name} works in ${seat.cwd}; this session is in another folder`);
+    const redeliver = run.state === "joined" && run.agentId && run.deliveredAt == null && seat.agentId === run.agentId;
+    if (redeliver) return { seat, run, redeliver: true };
+    if (run.state !== "starting" || run.agentId) refuse(409, "claim_used", "This join link was already used or the start ended");
+    if (seat.retiredAt != null || seat.agentId) refuse(409, "seat_taken", `${seat.name} is no longer free to join`);
     return { seat, run };
+  }
+  // The claim route's transaction: join (or, for an undelivered claim, the same
+  // member with a new token). The claim stays live until delivered() runs.
+  claim(channelId, seatId, input) {
+    const c = this.channels;
+    return c.atomic(() => {
+      const checked = this.check(channelId, seatId, input);
+      if (!checked.redeliver) return { runId: checked.run.id, ...c.join(channelId, input, false, { seatClaim: { seatId, checked } }) };
+      const member = c.agent(channelId, checked.run.agentId);
+      return { runId: checked.run.id, ...c.joinedView(channelId, member, c.reissueToken(channelId, member.id)) };
+    });
+  }
+  delivered(runId) {
+    this.channels.run("UPDATE channel_seat_runs SET deliveredAt=?,claimHash=NULL,nextClaimHash=NULL,claimExpiresAt=NULL WHERE id=?", this.channels.now(), runId);
   }
   // Bind the new member to the seat at a fresh grant version and mark the run joined.
   bind(channelId, agent, { seat, run }, input) {
     const c = this.channels;
     const version = c.get("SELECT COALESCE(MAX(grantVersion),0)+1 AS version FROM channel_period_bindings WHERE seatId=?", seat.id).version;
     c.run("INSERT INTO channel_period_bindings VALUES(?,?,?,?,NULL)", run.periodId, seat.id, agent.id, version);
-    c.run(`UPDATE channel_seat_runs SET agentId=?,state='joined',actualCwd=?,nativeSessionId=?,lastVerifiedAt=?,claimHash=NULL,claimExpiresAt=NULL WHERE id=?`,
-      agent.id, input.actualCwd, agent.sessionName || null, c.now(), run.id);
+    // The reported native ID is compared with the one Council asked for: an exact
+    // resume is recorded only when they match; otherwise it is a fresh context.
+    const matched = !!run.requestedNativeId && agent.sessionName === run.requestedNativeId;
+    const confirmedMode = run.launchMode === "resume" ? (matched ? "resume" : "fresh_context") : "fresh";
+    c.run(`UPDATE channel_seat_runs SET agentId=?,state='joined',actualCwd=?,nativeSessionId=?,lastVerifiedAt=?,confirmedMode=? WHERE id=?`,
+      agent.id, input.actualCwd, agent.sessionName || null, c.now(), confirmedMode, run.id);
+    if (run.attemptId)
+      c.run(`UPDATE channel_reconnects SET outcome='confirmed',confirmedMode=?,reason=? WHERE id=? AND superseded=0`,
+        confirmedMode === "resume" ? "resume" : "fresh_context",
+        confirmedMode === "resume" ? "Started by Council and resumed its earlier session" : "Started by Council with a fresh context and the catch-up", run.attemptId);
     // Section 7: the host keeps a native ID only once a claim confirms the one Council chose.
-    if (run.processStatus === "running" && run.requestedNativeId && agent.sessionName === run.requestedNativeId)
+    if (run.processStatus === "running" && matched)
       c.terminalHost?.confirm(channelId, seat.id, run.id, agent.sessionName);
   }
   ready(agentId) {

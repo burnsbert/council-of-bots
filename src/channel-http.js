@@ -136,10 +136,17 @@ export async function channelHttp({
   const claimSeat = req.method === "POST" && action.match(/^seats\/([a-f0-9-]{36})\/claim$/i);
   if (claimSeat) {
     // The claim secret stands in for a bearer token; the token itself never leaves the server.
-    const { token, ...joined } = channels.join(id, body, false, { seatClaim: { seatId: claimSeat[1] } });
+    // Joining commits first; if the access file can't be saved the same claim delivers again.
+    const { token, runId, ...joined } = channels.launch.claim(id, claimSeat[1], body);
     const member = channels.agent(id, joined.self.id);
-    const access = await channels.access.remember(member, token, `${origin}/api/channels/${id}`);
-    await channels.launch.consumed(body.startId);
+    let access;
+    try {
+      access = await channels.access.remember(member, token, `${origin}/api/channels/${id}`);
+    } catch {
+      fail(503, `Council joined you as ${member.name} but couldn't save your session access. Run the same command again.`, { code: "access_not_delivered" });
+    }
+    channels.launch.delivered(runId);
+    await channels.launch.consumed(runId).catch(() => {});
     json(res, 201, { ...joined, sessionAccess: access, accessInstructions: accessInstructions(access), readUrl: `${origin}/r/${channels.readKey(member)}` });
     return true;
   }
@@ -300,7 +307,7 @@ export async function channelHttp({
       return true;
     }
     if (/^seats\/[a-f0-9-]{36}\/renew-claim$/i.test(action)) {
-      human();
+      if (!isBrowser) fail(403, "Browser credential required", { code: "browser_required" });
       json(res, 200, await channels.launch.renew(id, action.split("/")[1], body.startId));
       return true;
     }

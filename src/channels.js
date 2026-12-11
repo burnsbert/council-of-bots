@@ -609,15 +609,18 @@ export class Channels extends EventEmitter {
       const c = this.writable(id);
       if (c.stoppingAt != null || c.stoppedAt != null) fail(409, "The project is stopping or stopped");
       // A seat claim replaces the invite with a one-time secret (channel-launch.js).
-      const claimed = seatClaim ? this.launch.check(id, seatClaim.seatId, input) : null;
+      const claimed = seatClaim ? seatClaim.checked ?? this.launch.check(id, seatClaim.seatId, input) : null;
+      // A claim on the orchestrator lead seat appoints the orchestrator (contract section 2).
+      const appoint = !!claimed && claimed.seat.leadKind === "orchestrator" && c.leadSeatId === claimed.seat.id;
+      const asOrchestrator = orchestrator || appoint;
       if (!managed && !claimed && input.invite !== c.invite)
         fail(401, "Invalid channel invitation");
-      const plan = orchestrator ? this.demotion(id) : null;
+      const plan = asOrchestrator ? this.demotion(id) : null;
       const identity = this.identity(input);
       const seat = orchestrator || claimed ? null : this.availableSlot(id, input.name ? undefined : identity.engine);
       const slot = seat ? seat.slot : null;
-      const name = orchestrator ? orchestratorName(this.root) : this.validName(id, claimed ? claimed.seat.name : input.name || seat.name);
-      if (orchestrator && !this.orchestratorNameFree(id, [plan?.previous.id].filter(Boolean), name))
+      const name = asOrchestrator ? orchestratorName(this.root) : this.validName(id, claimed ? claimed.seat.name : input.name || seat.name);
+      if (asOrchestrator && !this.orchestratorNameFree(id, [plan?.previous.id].filter(Boolean), name))
         fail(409, `${name} is already an agent's name in this channel`);
       const suppliedSession = identity.sessionName;
       if (suppliedSession && !managed) {
@@ -654,6 +657,7 @@ export class Channels extends EventEmitter {
       if (claimed) {
         this.launch.bind(id, agent, claimed, input);
         this.event(id, "seat.updated", { seat: this.seats.get(id, claimed.seat.id) });
+        if (appoint) this.assignOrchestrator(id, agentId);
       } else if (attempt && managed) {
         this.periods.attachManaged(id, attempt, agent, join(this.root, "channel-sessions", agent.id));
       } else {
@@ -662,14 +666,24 @@ export class Channels extends EventEmitter {
       }
       this.event(id, "agent.joined", this.publicAgent(agent));
       if (orchestrator && !attempt) this.assignOrchestrator(id, agentId);
-      return {
-        token,
-        ...this.snapshot(id, agent),
-        textEncoding: channelTextEncoding,
-        workGuidance: channelWorkGuidance,
-        questionGuidance: channelQuestionGuidance,
-      };
+      return this.joinedView(id, agent, token);
     });
+  }
+  joinedView(id, agent, token) {
+    return {
+      token,
+      ...this.snapshot(id, this.agent(id, agent.id)),
+      textEncoding: channelTextEncoding,
+      workGuidance: channelWorkGuidance,
+      questionGuidance: channelQuestionGuidance,
+    };
+  }
+  // A claimed member whose access file couldn't be saved gets a new token; the
+  // old one never left the server (channel-launch.js claim).
+  reissueToken(id, agentId) {
+    const token = secret();
+    this.run("UPDATE agents SET secretHash=? WHERE id=? AND channelId=? AND leftAt IS NULL", hash(token), agentId, id);
+    return token;
   }
   resolveRecipient(id, recipient) {
     if (recipient == null || recipient === "" || recipient === "everyone")

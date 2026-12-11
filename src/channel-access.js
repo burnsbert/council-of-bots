@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { loopbackUrl } from "./notification-adapters.js";
 
 const cli = fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url));
+export const channelRequestCommand = () => `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} channel-request`;
 const uuid = /^[a-f0-9-]{36}$/i;
 // Windows PowerShell 5.1 started from PowerShell 7 inherits 7's module path
 // and can fail or stall loading its own modules, so leave that path out.
@@ -28,13 +29,34 @@ function protect(value, decrypt = false) {
     child.stdin.on("error", () => {}); child.stdin.end(value);
   });
 }
+// Join files and session-access files share one protection (decision af7cacf0).
+export const protectSecret = (value) => protect(value);
+// The one-time seat claim (team-setup-contract.md section 5). The helper only
+// reads the join file: a sandboxed agent can't write to COUNCIL_HOME, so the
+// server writes the member's session-access file and deletes the join file.
+export async function claimSeat(input) {
+  if (typeof input.joinFile !== "string" || !isAbsolute(input.joinFile)) throw new Error("Supply the absolute joinFile path from your first prompt");
+  const data = JSON.parse(await readFile(resolve(input.joinFile), "utf8"));
+  const base = loopbackUrl(data.channelUrl);
+  if (!/^\/api\/channels\/[a-f0-9-]{36}$/.test(base.pathname) || !uuid.test(data.seatId) || !uuid.test(data.startId)) throw new Error("Invalid join file");
+  const claim = data.protection === "dpapi-current-user" ? await protect(data.claim, true) : process.platform !== "win32" && data.protection === "owner-only-file" ? data.claim : null;
+  if (typeof claim !== "string" || !/^[a-f0-9]{64}$/.test(claim)) throw new Error("Invalid protected join claim");
+  const body = { startId: data.startId, claim, actualCwd: input.actualCwd ?? process.cwd() };
+  for (const field of ["engine", "model", "effort", "sessionName", "sessionId"]) if (input[field] != null) body[field] = input[field];
+  const response = await fetch(`${data.channelUrl}/seats/${data.seatId}/claim`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(30000),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error || `Seat claim failed (${response.status})`), { status: response.status, code: result.code });
+  return result;
+}
 export class ChannelAccess {
   constructor(root) { this.root = join(root, "session-access"); this.saved = new Map(); this.pending = new Map(); this.removed = new Set(); }
   file(agentId) {
     if (!uuid.test(agentId)) throw new Error("Invalid membership ID");
     return join(this.root, agentId + ".json");
   }
-  info(agentId) { return { accessFile: this.file(agentId), command: `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} channel-request` }; }
+  info(agentId) { return { accessFile: this.file(agentId), command: channelRequestCommand() }; }
   async remember(agent, token, channelUrl) {
     if (this.removed.has(agent.id)) throw new Error("This membership has been deleted");
     const signature = createHash("sha256").update(JSON.stringify([token, channelUrl, agent.engine, agent.sessionName])).digest("hex");
@@ -82,17 +104,20 @@ export async function readChannelAccess(input) {
   return { ...data, token };
 }
 const CHANNEL_PATH_RE =
-  /^(?:\/(?:history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|milestones(?:\/M-[0-9]{1,6})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?))?(?:\?[^#\s]*)?$/;
+  /^(?:\/(?:history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|milestones(?:\/M-[0-9]{1,6})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?|periods\/(?:wrap-up|reconnect)|help\/reconnect|team\/proposals))?(?:\?[^#\s]*)?$/;
 export function isSupportedChannelPath(path) {
   if (typeof path !== "string" || !CHANNEL_PATH_RE.test(path)) return false;
   return !path.split("?", 1)[0].split("/").some((segment) => segment === "." || segment === "..");
 }
 export async function channelRequest(input) {
+  if (input.action === "claim") return claimSeat(input);
   const data = await readChannelAccess(input), token = data.token;
   if (input.action === "notifications") {
     const { startNotificationHelper } = await import("./notification-client.js");
     return startNotificationHelper({ channelUrl: data.channelUrl, token, engine: data.engine, sessionId: data.sessionId, cursor: input.cursor ?? 0 });
   }
+  // The body goes out exactly as the agent wrote it: its periodId and
+  // grantVersion name the work period it decided in, never a newer one.
   const path = input.path ?? "/history?after=0", method = input.method ?? "GET";
   if (!isSupportedChannelPath(path) || !["GET", "POST"].includes(method)) throw new Error("Use a supported path within this work channel");
   const response = await fetch(data.channelUrl + path, {
@@ -100,7 +125,10 @@ export async function channelRequest(input) {
     ...(method === "POST" ? { body: JSON.stringify(input.body ?? {}) } : {}), redirect: "error", signal: AbortSignal.timeout(30000),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || `Channel request failed (${response.status})`);
+  if (!response.ok) {
+    const message = result.error || `Channel request failed (${response.status})`;
+    throw Object.assign(new Error(result.code ? `${message} [${result.code}]` : message), { status: response.status, code: result.code });
+  }
   return result;
 }
 export async function channelRequestCli() {

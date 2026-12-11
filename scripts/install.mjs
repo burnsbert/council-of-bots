@@ -104,8 +104,8 @@ const selectedPort = await chooseInstallPort(home, {
 
 if (!skipInstall) {
   const installCmd = existsSync(join(root, "package-lock.json"))
-    ? ["ci"]
-    : ["install"];
+    ? ["ci", "--include=optional"]
+    : ["install", "--include=optional"];
   console.log(`\n1/3 Installing dependencies (npm ${installCmd.join(" ")})...`);
   const code = runNpm(installCmd);
   if (code !== 0) process.exit(code);

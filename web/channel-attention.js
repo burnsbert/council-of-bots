@@ -19,7 +19,14 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function needsYou(state) {
   const channel = state?.channel;
-  if (!channel || channel.archived || channel.endedAt != null || hasOrchestrator(state)) return { show: false, total: 0, items: [] };
+  if (!channel || channel.archived || channel.endedAt != null) return { show: false, total: 0, items: [] };
+  // A refresh that continued a stopped project is done, but its member may keep
+  // spending quota: say so, with or without an orchestrator.
+  const refreshes = (state.refreshNotices || []).map((n) => ({
+    key: "refresh", count: 1, action: "stop", refreshId: n.refreshId,
+    label: `Refresh ${n.outcome === "complete" ? "done" : "incomplete"}; ${n.seatName} is still running`,
+  }));
+  if (hasOrchestrator(state)) return { show: refreshes.length > 0, total: refreshes.length, items: refreshes };
   const finished = (t) => t.status === "completed" || t.status === "cancelled";
   const questions = (state.questions || []).filter((q) => q.status === "unanswered").length;
   const decisions = (state.decisions || []).filter(awaitsReview).length;
@@ -33,6 +40,7 @@ export function needsYou(state) {
     tentative.length && { key: "milestones", count: tentative.length, view: "milestones", label: `${plural(tentative.length, "tentative milestone")}${contested ? `, ${contested} contested` : ""}` },
     tasks && { key: "tasks", count: tasks, view: "tasks", label: `${plural(tasks, "task")} assigned to you` },
     petitions && { key: "petitions", count: petitions, view: "decisions", label: `${plural(petitions, "petition")} to answer` },
+    ...refreshes,
   ].filter(Boolean);
   const total = items.reduce((n, item) => n + item.count, 0);
   return { show: true, total, items };

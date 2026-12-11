@@ -1,10 +1,11 @@
+import { projectReturn } from "./channel-return.js";
 import { fail, secret } from "./store.js";
 import { createHash } from "node:crypto";
 import { accessInstructions, readChannelAccess } from "./channel-access.js";
 import { readLinkHelp, readUnread } from "./channel-read-link.js";
 import { startNotificationHelper } from "./notification-client.js";
 import { notificationEngine } from "./channel-notifications.js";
-import { humanAddress, taskPrefix } from "./settings.js";
+import { fileAccess, humanAddress, taskPrefix } from "./settings.js";
 import { channelInstructions, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { channelFolder } from "./session-access.js";
@@ -19,12 +20,45 @@ const sharedFolder = (root, id) => {
 };
 import { notificationInvitationFor, invitationPlatform, invitationPlatforms, selfRoutingInvitation } from "./notification-instructions.js";
 
+// These mutations are synchronous. Auth, grant, sidecar identity, service writes and
+// events share one transaction after all asynchronous request setup has finished.
+function ordinaryPost(channels, id, agent, action, body) {
+  let result;
+  if (action === "decisions") result = channels.decisions.create(id, agent, body);
+  else if (action === "questions") result = channels.questions.create(id, agent, body);
+  else if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) result = channels.questions.update(id, action.split("/")[1], agent, body);
+  else if ((result = filesPost(channels, id, agent, action, body)) !== undefined) {}
+  else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
+  else if (action === "tasks") result = channels.tasks.create(id, agent, body);
+  else if (action === "milestones") result = channels.milestones.create(id, agent, body);
+  else if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) result = channels.milestones.update(id, action.split("/")[1], agent, body);
+  else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
+  else if (/^messages\/[1-9][0-9]*\/ack$/.test(action)) result = channels.tasks.acknowledge(id, agent, Number(action.split("/")[1]), body);
+  else if (action === "messages") result = channels.message(id, agent, body);
+  else if (action === "identity") {
+    if (!agent) fail(400, "Session identity belongs to an agent");
+    result = channels.updateIdentity(id, agent.id, body);
+  } else if (action === "roles") {
+    // An agent sets its own roles; the team lead and the human name an agent.
+    const target = body.agentId ?? agent?.id;
+    if (typeof target !== "string") fail(400, "Choose an agent with agentId");
+    result = channels.setRoles(id, agent, target, body.roles);
+  } else if (action === "status") {
+    if (!agent) fail(400, "Work status belongs to an agent");
+    result = channels.status(id, agent.id, body);
+  }
+  else fail(404, "Unknown channel operation");
+  return result;
+}
+
 export async function channelHttp({
   req,
   res,
   url,
   body,
   isHuman,
+  isBrowser,
+  terminalHost,
   token,
   channels,
   sessions,
@@ -78,16 +112,47 @@ export async function channelHttp({
   const match = path.match(/^\/api\/channels\/([a-f0-9-]{36})(?:\/(.*))?$/);
   if (!match) return false;
   const [, id, action = ""] = match;
+  const terminal = /^seats\/([a-f0-9-]{36})\/terminal(?:\/(claim|input|resize|detach|close|confirm_gone))?$/.exec(action);
+  if (terminal) {
+    if (!isBrowser) fail(403, "Browser credential required", { code: "browser_required" });
+    if (req.method === "GET" && !terminal[2]) await terminalHost.attach(id, terminal[1], res);
+    else if (req.method === "POST" && terminal[2]) json(res, 200, await terminalHost.action(id, terminal[1], terminal[2], body));
+    else fail(405, "Unsupported terminal operation");
+    return true;
+  }
   channels.channel(id);
+  if (req.method === "GET" && action === "help/reconnect") {
+    const help = await import("./channel-read-link.js");
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Referrer-Policy": "no-referrer" });
+    res.end(help.reconnectHelp ? help.reconnectHelp({ channelId:id, origin }) : "Use your existing Council session access. Read self.reconnect in the authenticated snapshot and reply with periods/reconnect.");
+    return true;
+  }
   if (action === "join" && req.method === "POST") {
     const joined = channels.join(id, body);
     const access = await channels.access.remember(channels.agent(id, joined.self.id), joined.token, `${origin}/api/channels/${id}`);
     json(res, 201, { ...joined, sessionAccess: access, accessInstructions: accessInstructions(access), readUrl: `${origin}/r/${channels.readKey(channels.agent(id, joined.self.id))}` });
     return true;
   }
+  const claimSeat = req.method === "POST" && action.match(/^seats\/([a-f0-9-]{36})\/claim$/i);
+  if (claimSeat) {
+    // The claim secret stands in for a bearer token; the token itself never leaves the server.
+    // Joining commits first; if the access file can't be saved the same claim delivers again.
+    const { token, runId, ...joined } = channels.launch.claim(id, claimSeat[1], body);
+    const member = channels.agent(id, joined.self.id);
+    let access;
+    try {
+      access = await channels.access.remember(member, token, `${origin}/api/channels/${id}`);
+    } catch {
+      fail(503, `Council joined you as ${member.name} but couldn't save your session access. Run the same command again.`, { code: "access_not_delivered" });
+    }
+    channels.launch.delivered(runId);
+    await channels.launch.consumed(runId).catch(() => {});
+    json(res, 201, { ...joined, sessionAccess: access, accessInstructions: accessInstructions(access), readUrl: `${origin}/r/${channels.readKey(member)}` });
+    return true;
+  }
   // Ended external members retain read access and can report their final
   // notice. Removed members and stopped managed credentials remain revoked.
-  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || filesReadable(action))) ||
+  const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones", "periods"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || filesReadable(action))) ||
     (req.method === "POST" && action === "notifications/report");
   const agent = isHuman ? null : channels.auth(id, token, { allowEnded });
   const sessionAccess = agent && !agent.managed ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
@@ -96,12 +161,47 @@ export async function channelHttp({
   };
   if (req.method === "GET") {
     if (!action) {
-      json(res, 200, { ...channels.snapshot(id, agent), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
+      const snapshot = channels.snapshot(id, agent);
+      if (isBrowser) snapshot.terminalAvailability = terminalHost.available();
+      if (isHuman) {
+        for (const seat of snapshot.seats) seat.run = channels.launch.runView(seat.id);
+        // The setup view's open proposal and the orchestrator's kind (team-setup-contract.md section 6, 2).
+        snapshot.teamProposal = channels.proposals.list(id).filter((p) => p.state === "open").at(-1) ?? null;
+        snapshot.orchestratorKind = channels.lead.kind(id);
+        snapshot.researchRefreshes = channels.research.list(id);
+        snapshot.refreshNotices = channels.research.notices(id);
+        if (snapshot.orchestratorKind === "hidden") snapshot.fileAccess = fileAccess(channels.root);
+      }
+      if (isBrowser) for (const seat of snapshot.seats) {
+        seat.terminal = terminalHost.browserSummary(id, seat.id);
+        if (seat.hostKind === "invited" && seat.cwdOwner === "council") seat.folderObservation = channels.periods.folderObservation(seat);
+      }
+      json(res, 200, { ...snapshot, ...(url.searchParams.get("catchUp") === "1" && agent && channels.periods.grant(id,agent.id) ?
+        { catchUp:channels.periods.catchUp(id,agent,channels.periods.currentId(id)) } : {}), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
       return true;
     }
+    if (action === "team/proposals") { json(res, 200, { proposals: channels.proposals.list(id) }); return true; }
+    if (action === "research/refresh") { json(res, 200, { refreshes: channels.research.list(id) }); return true; }
+    if (action === "seats/start-preview") {
+      human();
+      json(res, 200, await channels.launch.preview(id, String(url.searchParams.get("seatIds") || "").split(",").filter(Boolean).slice(0, 50)));
+      return true;
+    }
+    if (/^seats\/[a-f0-9-]{36}\/start-command$/i.test(action)) { human(); json(res, 200, channels.launch.startCommand(id, action.split("/")[1])); return true; }
     if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
     if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }
     if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) { json(res, 200, channels.questions.get(id, action.split("/")[1])); return true; }
+    if (action === "periods/return") {
+      human();
+      json(res, 200, projectReturn(channels, id, url.searchParams.get("afterEventId"), url.searchParams.get("throughEventId")));
+      return true;
+    }
+    if (action === "periods") { json(res, 200, { periods: channels.periods.list(id) }); return true; }
+    if (action === "seats/preview") {
+      human();
+      json(res, 200, channels.seats.preview(id, url.searchParams.get("seatId") ?? undefined, url.searchParams.get("requestedCwd") ?? ""));
+      return true;
+    }
     if (action === "continue-preview") {
       human();
       if (!continuation) fail(501, "Channel continuation is not available");
@@ -140,13 +240,16 @@ export async function channelHttp({
         fail(400, "wait must be 0–25 seconds");
       const read = () => alerts
         ? channels.notifications.read(channels.agent(id, agent.id), connection, origin)
-        : channels.history(id, agent, after);
+        : channels.history(id, agent, after,100,Number(url.searchParams.get("throughEventId") ?? Number.MAX_SAFE_INTEGER));
       // The alert helper's polls aren't reads: only the agent's own are.
       const deliver = (history) => {
         if (alerts) return history;
         if (agent) {
           channels.markSeen(id, agent.id, history.events);
-          channels.recordRead(id, agent.id, history);
+          channels.launch.ready(agent.id);
+          // A bounded catch-up page may end earlier than the live inbox.
+          if (!url.searchParams.has("throughEventId") || history.cursor >= channels.get("SELECT MAX(id) AS n FROM channel_events WHERE channelId=?",id).n)
+            channels.recordRead(id, agent.id, history);
         }
         channels.receipts.decorate(history.events);
         return history;
@@ -213,13 +316,100 @@ export async function channelHttp({
     }
   }
   if (req.method === "POST") {
-    if (agent && body.identity !== undefined && !agent.endedAt) {
-      if (!body.identity || typeof body.identity !== "object" || Array.isArray(body.identity))
-        fail(400, "identity must be an object");
-      channels.updateIdentity(id, agent.id, body.identity);
+    if (action === "team/proposals") {
+      if (!agent) fail(403, "The lead's member proposes the team");
+      json(res, 200, await channels.proposals.propose(id, agent, body));
+      return true;
+    }
+    if (/^team\/proposals\/[a-f0-9-]{36}$/i.test(action)) {
+      human();
+      json(res, 200, channels.proposals.close(id, action.split("/")[2], body));
+      return true;
+    }
+    if (action === "research/refresh") {
+      human();
+      json(res, 200, channels.research.refresh(id, body));
+      return true;
+    }
+    if (/^research\/refresh\/[a-f0-9-]{36}$/i.test(action)) {
+      human();
+      if (body.action !== "dismiss") fail(400, "action must be dismiss");
+      json(res, 200, channels.research.dismiss(id, action.split("/")[2]));
+      return true;
+    }
+    if (action === "team/suggest") {
+      human();
+      json(res, 200, channels.proposals.suggest(id, body));
+      return true;
+    }
+    if (action === "seats/start") {
+      human();
+      json(res, 200, await channels.launch.start(id, body));
+      return true;
+    }
+    if (/^seats\/[a-f0-9-]{36}\/renew-claim$/i.test(action)) {
+      if (!isBrowser) fail(403, "Browser credential required", { code: "browser_required" });
+      json(res, 200, await channels.launch.renew(id, action.split("/")[1], body.startId));
+      return true;
+    }
+    if (/^seats\/[a-f0-9-]{36}$/i.test(action) && ["set_lead", "clear_lead"].includes(body.action)) {
+      human();
+      const seatId = action.split("/")[1];
+      const result = body.action === "set_lead" ? channels.lead.set(id, seatId, body) : channels.lead.clear(id, seatId, body);
+      // A replaced Council-started orchestrator's terminal closes after the change commits.
+      const replaced = result.closeSeat && terminalHost.get(id, result.closeSeat);
+      if (replaced) await terminalHost.close(id, result.closeSeat, replaced.launchId).catch(() => {});
+      json(res, 200, { seat: result.seat, snapshot: channels.snapshot(id) });
+      return true;
+    }
+    if (action === "seats" || /^seats\/[a-f0-9-]{36}$/i.test(action)) {
+      human();
+      const create = action === "seats";
+      json(res, create ? 201 : 200, create ? channels.seats.create(id, body) : channels.seats.update(id, action.split("/")[1], body));
+      return true;
+    }
+    if (action.startsWith("periods/")) {
+      let result;
+      if (action === "periods/wrap-up" || action === "periods/reconnect") {
+        if (!agent) fail(403, "Use the original session membership");
+        result = action.endsWith("wrap-up") ? channels.periods.wrapUp(id, agent, body) : channels.periods.reconnect(id, agent, body);
+      } else {
+        human();
+        if (action === "periods/clear-folder") result = channels.periods.clearFolder(id, body);
+        else if (action === "periods/stop") result = channels.periods.stop(id, body);
+        else if (action === "periods/stop-now") result = channels.periods.closeStop(id, body);
+        else if (action === "periods/continue") result = channels.periods.continue(id, body);
+        else if (action === "periods/retry-seat") result = channels.periods.retry(id, body);
+        else fail(404, "Unknown period operation");
+      }
+      json(res, 200, result);
+      return true;
+    }
+    if (/^(?:decisions|questions|files|tasks|milestones|messages)(?:\/|$)/.test(action) || ["identity","roles","status"].includes(action)) {
+      const result = channels.atomic(() => {
+        if (agent) {
+          channels.periods.requireGrant(id, agent.id, body, action);
+          if (body.identity !== undefined) {
+            if (!body.identity || typeof body.identity !== "object" || Array.isArray(body.identity)) fail(400, "identity must be an object");
+            if (channels.channel(id).stoppingAt != null) fail(409, "Omit identity updates during wrap-up");
+            channels.updateIdentity(id, agent.id, body.identity);
+          }
+        } else if (channels.channel(id).stoppingAt != null && (action === "tasks" || (action.startsWith("tasks/") && ["assign","accept","handoff","accept_handoff"].includes(body.action)))) {
+          fail(409, "Assignments are paused during wrap-up");
+        }
+        return ordinaryPost(channels, id, agent, action, body);
+      });
+      json(res, 200, agent ? { ...result, ...(sessionAccess ? {sessionAccess} : {}), identityRequest: identityRequest(channels.agent(id,agent.id)) } : result);
+      return true;
     }
     let result;
-    if (action === "restore-access") {
+    if (action === "brief") {
+      human(); channels.writable(id);
+      if (typeof body.purpose !== "string" || body.purpose.length > 12000) fail(400, "Brief must be text of at most 12000 characters");
+      channels.run("UPDATE channels SET purpose=? WHERE id=?", body.purpose, id);
+      channels.event(id,"channel.brief",{title:"Project brief"}, "human");
+      result = channels.snapshot(id);
+    } else if (action === "restore-access") {
       human(); channels.writable(id);
       const member = channels.agent(id, body.agentId);
       if (member.managed || member.leftAt != null) fail(409, "Choose an active external membership");
@@ -244,21 +434,11 @@ export async function channelHttp({
       if (unread.first != null) channels.run("UPDATE agents SET readThrough=MIN(readThrough,?) WHERE id=?", unread.first - 1, member.id);
       channels.event(id, "notification.reconnected", { agentId: member.id }, member.id, member.id);
     }
-    else if (action === "decisions") result = channels.decisions.create(id, agent, body);
-    else if (action === "questions") result = channels.questions.create(id, agent, body);
-    else if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) result = channels.questions.update(id, action.split("/")[1], agent, body);
     else if (action === "continue") {
       human();
       if (!continuation) fail(501, "Channel continuation is not available");
       result = await continuation.continue(id, body);
     }
-    else if ((result = filesPost(channels, id, agent, action, body)) !== undefined) {}
-    else if (/^decisions\/[a-f0-9-]{36}$/.test(action)) result = channels.decisions.update(id, action.split("/")[1], agent, body);
-    else if (action === "tasks") result = channels.tasks.create(id, agent, body);
-    else if (action === "milestones") result = channels.milestones.create(id, agent, body);
-    else if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) result = channels.milestones.update(id, action.split("/")[1], agent, body);
-    else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
-    else if (/^messages\/[1-9][0-9]*\/ack$/.test(action)) result = channels.tasks.acknowledge(id, agent, Number(action.split("/")[1]), body);
     else if (action === "notifications/start") {
       if (!agent || notificationEngine(agent.engine) !== "antigravity") fail(403, "This listener belongs to an Antigravity membership");
       channels.writable(id);
@@ -283,26 +463,21 @@ export async function channelHttp({
       result = action.endsWith("register")
         ? channels.notifications.register(channels.agent(id, agent.id), body)
         : channels.notifications.report(channels.agent(id, agent.id), body);
-    } else if (action === "messages") result = channels.message(id, agent, body);
-    else if (action === "identity") {
-      if (!agent) fail(400, "Session identity belongs to an agent");
-      result = channels.updateIdentity(id, agent.id, body);
-    } else if (action === "roles") {
-      // An agent sets its own roles; the team lead and the human name an agent.
-      const target = body.agentId ?? agent?.id;
-      if (typeof target !== "string") fail(400, "Choose an agent with agentId");
-      result = channels.setRoles(id, agent, target, body.roles);
-    } else if (action === "status") {
-      if (!agent) fail(400, "Work status belongs to an agent");
-      result = channels.status(id, agent.id, body);
     } else if (action === "leave") {
       if (!agent) fail(400, "Use agent removal for a human action");
+      const leavingSeat = channels.seats.seatId(agent.id);
       result = channels.leave(id, agent.id);
+      const leavingTerminal = terminalHost.get(id, leavingSeat);
+      if (leavingTerminal) await terminalHost.close(id, leavingSeat, leavingTerminal.launchId);
     } else if (action === "orchestrator") {
       human();
       result = channels.orchestrator(id, body.agentId);
     } else if (action === "launch") {
       human();
+      // Never two orchestrators: a seat that is the orchestrator lead is replaced only on confirmation.
+      const { closeSeat } = channels.lead.hiddenLaunch(id, body.replace);
+      const replaced = closeSeat && terminalHost.get(id, closeSeat);
+      if (replaced) await terminalHost.close(id, closeSeat, replaced.launchId).catch(() => {});
       result = await sessions.launch(id, body);
     } else if (action === "end") {
       human();
@@ -320,12 +495,21 @@ export async function channelHttp({
       human();
       // Check first: a refused request must not stop anything.
       channels.archivable(id, body.archived);
+      if (body.archived) {
+        await terminalHost.closeChannel(id);
+        if (terminalHost.owners(id).length) fail(409, "Confirm terminal exit before archiving");
+      }
       if (body.archived === true)
         await Promise.all(
           [...sessions.live.values()]
             .filter((p) => p.channelId === id)
             .map((p) => sessions.stop(p.id)),
         );
+      if (body.archived && channels.channel(id).stoppedAt != null) {
+        const unresolved = channels.all("SELECT id FROM channel_seats WHERE channelId=? AND hostKind='managed' AND retiredAt IS NULL",id)
+          .some((seat) => channels.get("SELECT state FROM channel_seat_runs WHERE seatId=? ORDER BY rowid DESC LIMIT 1",seat.id)?.state !== "closed");
+        if (unresolved) fail(409, "Reconcile managed session exit before archiving the stopped project");
+      }
       result = channels.archive(id, body.archived);
     } else if (action === "rotate-invite") {
       human();
@@ -354,9 +538,12 @@ export async function channelHttp({
       else if (member[2] === "revive")
         result = await sessions.revive(id, member[1]);
       else {
+        const removingSeat = channels.seats.seatId(member[1]);
         await sessions.stop(member[1]);
         result =
-          member[2] === "remove" ? channels.leave(id, member[1]) : { ok: true };
+          member[2] === "remove" ? channels.removeMember(id, member[1]) : { ok: true };
+        const removingTerminal = terminalHost.get(id, removingSeat);
+        if (removingTerminal) await terminalHost.close(id, removingSeat, removingTerminal.launchId);
       }
     }
     json(res, 200, agent ? { ...result, ...(sessionAccess ? { sessionAccess } : {}), identityRequest: identityRequest(channels.agent(id, agent.id)) } : result);

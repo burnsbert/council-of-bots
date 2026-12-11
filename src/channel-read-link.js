@@ -2,6 +2,7 @@ import { humanAddress } from "./settings.js";
 import { identityRequest } from "./session-identity.js";
 import { replyAddressing } from "./channel-names.js";
 import { teamLeadDuty, teamLeadReminder } from "./channel-team-lead.js";
+import { channelRequestCommand } from "./channel-access.js";
 
 // Each work-channel agent has a read link: GET /r/KEY returns what it hasn't
 // read yet as short lines of text and marks it read. Alerts are one line
@@ -24,6 +25,8 @@ const quote = (text) => {
 };
 // curl.exe: Windows PowerShell 5.1 aliases curl to Invoke-WebRequest. -sS
 // stays quiet but reports a failed connection.
+const when = (at) => Number.isFinite(at) ? new Date(at).toISOString().replace(/\.\d+Z$/, "Z") : "soon";
+
 export const fetchCommand = (url, platform = process.platform) =>
   `${platform === "win32" ? "curl.exe" : "curl"} -sS ${url}`;
 
@@ -152,6 +155,23 @@ export function describeEvent(e, me, nameOf) {
       return "the human ended this work session. Stop monitoring this channel; no reply needed.";
     case "human.address-changed":
       return `the human now goes by ${quote(p.humanName)}`;
+    case "period.stopping":
+      return `the human is stopping the project for now; wrap-up deadline ${when(p.deadlineAt)}` +
+        (p.text ? `\n  ${indent(p.text)}` : ". Save your wrap-up notes (POST /periods/wrap-up) and take no new work.");
+    case "period.stopped":
+      return "the project is stopped for now" +
+        (p.text ? `\n  ${indent(p.text)}` : ". Do no project work and post nothing; keep your alert listener running.");
+    case "period.continued":
+      return `the human continued the project${p.focus ? `. Focus: ${indent(p.focus)}` : ""}`;
+    case "period.reconnect-requested":
+      return `the human continued the project and asks you to reconnect (attempt ${oneLine(p.attemptId)}, expires ${when(p.expiresAt)})` +
+        (p.text ? `\n  ${indent(p.text)}` : ". Answer with POST /periods/reconnect as the last line of this read shows.");
+    case "period.seat-outcome": {
+      const outcome = p.folderRecorded ? "membership confirmed, folder recorded without comparison" : p.outcome === "confirmed" && p.confirmedMode
+        ? `confirmed, ${p.confirmedMode === "fresh_context" ? "new session with project context" : "same session"}`
+        : oneLine(String(p.outcome || "").replace(/_/g, " "));
+      return `reconnect for ${who(p.seatId)}: ${outcome}${p.reason ? ` - ${oneLine(p.reason)}` : ""}`;
+    }
     default:
       return oneLine(e.type);
   }
@@ -173,8 +193,11 @@ export function readUnread(channels, agent, origin) {
   // Agent names are single words, so no agent can pass for "the human", even
   // with a look-alike name such as a Cyrillic "Human".
   names.set("human", humanName === "Human" ? "the human" : `${oneLine(humanName)} (the human)`);
+  for (const s of channels.all("SELECT id,name FROM channel_seats WHERE channelId=?", id)) if (!names.has(s.id)) names.set(s.id, s.name);
   const lines = [], shown = [];
-  let size = 0, full = false;
+  // Room for the closing work-period line, so a full read stays in budget.
+  const period = periodLine(channels, agent, origin);
+  let size = period ? period.text.length : 0, full = false, cut = false;
   for (const e of history.events) {
     const text = describeEvent(e, agent, (x) => names.get(x) || "someone");
     let line = text && `#${e.id} ${text}`;
@@ -182,6 +205,7 @@ export function readUnread(channels, agent, origin) {
       if (lines.length) { full = true; break; }
       // Don't split a character such as an emoji in two.
       const code = line.charCodeAt(READ_BUDGET - 1), end = code >= 0xd800 && code <= 0xdbff ? READ_BUDGET - 1 : READ_BUDGET;
+      cut = true;
       line = `${line.slice(0, end)}\n  [Cut at ${READ_BUDGET} characters. The whole event is in JSON history: /history?after=${e.id - 1}]`;
     }
     if (line) { lines.push(line); size += line.length; }
@@ -191,7 +215,10 @@ export function readUnread(channels, agent, origin) {
   channels.markSeen(id, agent.id, shown);
   channels.recordRead(id, agent.id, { cursor: full ? shown.at(-1).id : history.cursor, hasMore: more });
   const channel = channels.channel(id), title = quote(channel.title);
-  if (!lines.length && !more) return `Nothing unread in ${title}.\n`;
+  // A stop or a reconnect request always shows; the plain grant line closes a
+  // complete read that had something to act on.
+  const periodText = period && (period.always || (lines.length && !more && !cut)) ? period.text : null;
+  if (!lines.length && !more) return `Nothing unread in ${title}.\n${periodText ? `${periodText}\n` : ""}`;
   const help = fetchCommand(`${origin}/r/${channels.readKey(agent)}/help`);
   const ended = channel.endedAt != null;
   const leads = !ended && channels.teamLeadId(id) === agent.id;
@@ -203,7 +230,26 @@ export function readUnread(channels, agent, origin) {
     ...identity,
     more ? "More unread: open this link again."
       : ended ? "This work session has ended; posting is closed." : `To post or act: ${help}`,
+    ...(periodText ? [periodText] : []),
   ].join("\n") + "\n";
+}
+
+// Where the reader stands in the project's work periods, so the pair it sends
+// comes from what it read just before acting.
+function periodLine(channels, agent, origin) {
+  const id = agent.channelId, channel = channels.channel(id);
+  if (channel.endedAt != null || agent.endedAt != null || agent.leftAt != null) return null;
+  const attempt = channels.periods.ownAttempt(id, agent.id);
+  if (attempt) {
+    const answer = { periodId: attempt.periodId, seatId: attempt.seatId, attemptId: attempt.attemptId, actualCwd: "your session's real current directory", nativeSessionId: "your platform's own session ID, where it shows one" };
+    return { always: true, text: `Reconnect before ${when(attempt.expiresAt)}: POST /periods/reconnect with ${JSON.stringify(answer)}. Never guess the folder or session ID. Steps: ${fetchCommand(`${origin}/api/channels/${id}/help/reconnect`)}` };
+  }
+  if (channel.stoppedAt != null) return { always: true, text: "The project is stopped for now: do no project work and post nothing. Keep your alert listener running; Council alerts you if the human continues." };
+  const grant = channels.periods.grant(id, agent.id);
+  const pair = grant ? `"periodId":"${grant.periodId}","grantVersion":${grant.grantVersion}` : "";
+  if (channel.stoppingAt != null)
+    return { always: true, text: `The project is stopping: take no new work, and save your wrap-up notes with POST /periods/wrap-up before the deadline${pair ? `, with ${pair}` : ""}.` };
+  return pair ? { always: false, text: `Put your grant in every POST body: ${pair}` } : null;
 }
 
 export function readLinkHelp(channels, agent, origin) {
@@ -217,6 +263,23 @@ export function readLinkHelp(channels, agent, origin) {
     `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
     replyAddressing,
     ...(channels.teamLeadId(agent.channelId) === agent.id ? [teamLeadDuty(channels.channel(agent.channelId).orchestratorId === agent.id)] : []),
+    `Every POST body carries your work-period grant: the "periodId" and "grantVersion" shown at the end of each read (self.grant in GET with path ""). Send the pair you read before acting, unchanged on retries. While the project is stopping, POST /periods/wrap-up with your notes; when the human continues it, POST /periods/reconnect as the read shows. Steps: ${fetchCommand(`${origin}/api/channels/${agent.channelId}/help/reconnect`)}`,
     "Do not rejoin. If the access file is missing, ask the human to restore access.",
+  ].join("\n") + "\n";
+}
+
+// Read-only steps for a member session coming back after the human continues
+// the project. Served without auth, so it names no members, tasks or secrets.
+export function reconnectHelp({ channelId, origin }) {
+  const read = { accessFile: "YOUR_ACCESS_FILE", path: "" };
+  const answer = { accessFile: "YOUR_ACCESS_FILE", path: "/periods/reconnect", method: "POST", body: { periodId: "...", seatId: "...", attemptId: "...", actualCwd: "...", nativeSessionId: "..." } };
+  return [
+    `Reconnecting to Council work channel ${channelId} after the human continued the project`,
+    "This is for the session that was already a member. It shows no names, tasks or credentials, and a new session can't use it to take a member's place.",
+    "1. Find your saved channel access: the accessFile from when you joined, named after your membership ID in the session-access folder of the Council home. If you no longer know it, don't guess and don't rejoin: tell the human in your own session.",
+    `2. Read your membership: run ${channelRequestCommand()} with JSON on stdin ${JSON.stringify(read)}. self.reconnect gives periodId, seatId, attemptId and expiresAt. If self.reconnect is null, there is nothing to answer: the attempt expired, was used, or isn't yours. Tell the human, who can retry your seat.`,
+    `3. Answer with the same command and ${JSON.stringify(answer)}. actualCwd is your session's real current directory (run pwd); nativeSessionId is your platform's own session ID, left out if your platform doesn't show one. Never guess either. Over MCP, use channel_period_reconnect. An attempt works once and expires ten minutes after the human pressed Continue.`,
+    "4. The reply carries your new grant and a catch-up. Read the catch-up, re-read your tasks before writing, and put the new periodId and grantVersion in every POST body.",
+    `5. Turn alerts back on: if your alert listener has exited, start it again as your join instructions describe; if you were checking every 60 seconds, start again. Then read your unread history (${origin}/api/channels/${channelId}/history with your saved cursor).`,
   ].join("\n") + "\n";
 }

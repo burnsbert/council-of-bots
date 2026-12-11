@@ -135,8 +135,9 @@ export class ChannelTasks {
   // before runs first in the same transaction and returns events of its own.
   commit(task, action, actorId, note, fresh = false, was = task.id, before = null) {
     const c = this.channels;
+    c.seats.taskReferences(task);
     const events = [];
-    c.db.exec("BEGIN IMMEDIATE");
+    c.db.exec("SAVEPOINT channel_tasks_change");
     try {
       if (before) events.push(...before());
       // A renamed task keeps its place in the checks that name it.
@@ -152,8 +153,8 @@ export class ChannelTasks {
       else if (c.run("UPDATE channel_tasks SET id=?,version=?,data=? WHERE channelId=? AND id=? AND version=?", task.id, task.version, JSON.stringify(task), task.channelId, was, task.version - 1).changes !== 1)
         fail(409, "Task changed; refresh it before trying again");
       events.push(c.event(task.channelId, "task." + action, { task, note, actorId }, actorId, null, false));
-      c.db.exec("COMMIT");
-    } catch (error) { c.db.exec("ROLLBACK"); throw error; }
+      c.db.exec("RELEASE channel_tasks_change");
+    } catch (error) { c.db.exec("ROLLBACK TO channel_tasks_change; RELEASE channel_tasks_change"); throw error; }
     for (const event of events) c.emit("event", event);
     return task;
   }
@@ -281,6 +282,8 @@ export class ChannelTasks {
           const path = known ? known.path : string(input.file, "file", 4000);
           const name = human ? "Human" : this.channels.agent(channelId, actorId).name;
           const found = files.locate(channelId, path);
+          // A refresh report must have the shape research-refresh-contract.md asks for.
+          this.channels.research?.checkReport(channelId, task, found);
           task.evidence = input.evidence == null || input.evidence === "" ? `Document: ${found.relPath}` : string(input.evidence, "Completion evidence", 8000);
           task.delivery = delivery("not_applicable");
           // A document already in Files keeps its title and description, however it's named here.
@@ -324,6 +327,9 @@ export class ChannelTasks {
       default: fail(400, "Unknown task action");
     }
     task.version++; task.updatedAt = this.channels.now();
+    // A refresh settles with its task, in the same transaction.
+    const settle = this.channels.research?.taskChange(channelId, task, action, note), first = before;
+    if (settle) before = () => [...(first ? first() : []), ...settle()];
     return this.commit(task, action, actorId, note, false, was, before);
   }
   acknowledge(channelId, agent, eventId, input = {}) {
@@ -335,12 +341,12 @@ export class ChannelTasks {
     if (prior) return prior;
     const ack = { eventId, actorId, note: optionalText(input.note, "Acknowledgment note", 2000), createdAt: this.channels.now() };
     let event;
-    this.channels.db.exec("BEGIN IMMEDIATE");
+    this.channels.db.exec("SAVEPOINT channel_tasks_change");
     try {
       this.channels.run("INSERT INTO channel_acknowledgments VALUES(?,?,?,?)", eventId, actorId, ack.note, ack.createdAt);
       event = this.channels.event(channelId, "message.acknowledged", ack, actorId, message.recipientId ? message.authorId : null, false);
-      this.channels.db.exec("COMMIT");
-    } catch (error) { this.channels.db.exec("ROLLBACK"); throw error; }
+      this.channels.db.exec("RELEASE channel_tasks_change");
+    } catch (error) { this.channels.db.exec("ROLLBACK TO channel_tasks_change; RELEASE channel_tasks_change"); throw error; }
     this.channels.emit("event", event);
     return ack;
   }

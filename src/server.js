@@ -10,6 +10,8 @@ import { TeamPlanner } from "./team-planner.js";
 import { Channels } from "./channels.js";
 import { ChannelSessions } from "./channel-sessions.js";
 import { ChannelContinue } from "./channel-continue.js";
+import { ChannelTerminalHost } from "./channel-terminal-host.js";
+import { ChannelClaudeBackground, ChannelSeatHosts } from "./channel-claude-background.js";
 import { channelHttp } from "./channel-http.js";
 import { listFolders } from "./folders.js";
 import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress, validateFileAccess, fileAccess } from "./settings.js";
@@ -90,6 +92,10 @@ export async function startServer({
       "/read-receipts.js",
       "/archived-filter.js",
       "/folder-picker.js",
+      "/channel-team.js",
+      "/channel-period.js",
+      "/channel-terminal.js",
+      "/channel-setup.js",
       "/markdown-lists.js",
       "/room-lifecycle.js",
       "/channels.css",
@@ -106,6 +112,12 @@ export async function startServer({
       ];
     }),
   );
+  for (const [route, specifier, type] of [
+    ["/vendor/xterm.mjs", "@xterm/xterm/lib/xterm.mjs", types[".js"]],
+    ["/vendor/xterm.css", "@xterm/xterm/css/xterm.css", types[".css"]],
+    ["/vendor/addon-fit.mjs", "@xterm/addon-fit/lib/addon-fit.mjs", types[".js"]],
+    ["/vendor/addon-unicode11.mjs", "@xterm/addon-unicode11/lib/addon-unicode11.mjs", types[".js"]],
+  ]) assets.set(route, { content: readFileSync(new URL(import.meta.resolve(specifier))), type });
   ensureHome(root);
   // An OS-backed SQLite lock has no stale PID or stale-directory takeover race.
   // Keep it on a separate database so ordinary state transactions can commit.
@@ -165,6 +177,28 @@ export async function startServer({
     authority.close();
     throw error;
   }
+  // Council terminals, plus Claude's background host (switched off until its live
+  // test passes). Routes and lifecycle paths see one host that picks the owner per seat.
+  const ptyHost = new ChannelTerminalHost(channels);
+  const backgroundHost = new ChannelClaudeBackground(channels);
+  backgroundHost.claude = async () => (await channels.launch.tools("claude"))?.executable ?? null;
+  const terminalHost = new ChannelSeatHosts(ptyHost, backgroundHost);
+  channels.terminalHost = terminalHost;
+  // Council-started seats (channel-launch.js): the engine catalog supplies the tool,
+  // the launch layer owns which runs take input and what an exit means.
+  channels.launch.tools = async (engine) => {
+    const entry = (await participants.catalog.list()).find((e) => e.id === engine);
+    return entry?.installed ? { executable: entry.executable, version: entry.version ?? null, models: entry.models ?? [] } : { executable: null };
+  };
+  terminalHost.inputAllowed = (channelId, seatId, launchId) => channels.launch.inputAllowed(channelId, seatId, launchId);
+  // A team proposal names only tools, models and thinking levels this computer offers.
+  channels.proposals.resolve = async (engine, model, effort) => {
+    if (model) return void (await participants.catalog.resolve(engine, model, effort));
+    const found = (await participants.catalog.list()).find((e) => e.id === engine);
+    if (!found?.installed || found.error) throw new Error(found?.error || `${engine} isn't installed`);
+    if (effort) throw new Error("Choose a model before a thinking level");
+  };
+  terminalHost.on("exit", (event) => { try { channels.launch.exited(event); } catch (error) { console.error("Could not record a terminal exit", error); } });
   const channelSessions = new ChannelSessions(channels, {
     root,
     catalog: participants.catalog,
@@ -192,7 +226,10 @@ export async function startServer({
       teamPlanner.active ||
       mutations > ownMutation
     );
+    // A restart ends Council terminals only; Claude background sessions keep running.
+    const ownedTerminals = terminalHost.restartOwners().length;
     const busy = !!(
+      ownedTerminals ||
       participants.live.size ||
       channelSessions.live.size ||
       settling
@@ -201,6 +238,7 @@ export async function startServer({
       instance,
       activeRooms,
       activeChannels,
+      ownedTerminals,
       busy,
       restartAllowed:
         !stopping &&
@@ -392,6 +430,12 @@ export async function startServer({
               : "Restart unavailable while rooms, work channels, or setup tasks are active",
           );
         restartPending = true;
+        if (status.ownedTerminals) {
+          try {
+            await Promise.all(ptyHost.owners().map(r => ptyHost.close(r.channelId, r.seatId, r.launchId)));
+            if (ptyHost.owners().length) fail(409, "Could not confirm all terminal exits. Reconcile them before restart.");
+          } catch (error) { restartPending = false; throw error; }
+        }
         json(res, 202, { ok: true, instance });
         setTimeout(async () => {
           try {
@@ -496,6 +540,8 @@ export async function startServer({
           url,
           body,
           isHuman: isControl || isBrowser,
+          isBrowser,
+          terminalHost,
           token,
           channels,
           sessions: channelSessions,
@@ -936,6 +982,7 @@ export async function startServer({
         json(res, e.status || 500, {
           error: e.status ? e.message : "Internal server error",
           details: e.details,
+          ...(e.details?.code ? { code: e.details.code } : {}),
         });
       else res.destroy();
       if (!e.status) console.error(e);
@@ -948,10 +995,12 @@ export async function startServer({
       server.once("error", reject);
       server.listen(port, "127.0.0.1", () => {
         origin = `http://127.0.0.1:${server.address().port}`;
+        channels.origin = () => origin;
         resolve();
       });
     });
   } catch (e) {
+    await terminalHost.shutdown();
     await channelContinue.close();
     await channelSessions.close();
     channels.close();
@@ -990,6 +1039,7 @@ export async function startServer({
     clearInterval(sweep);
     try {
       for (const abortWait of [...waiters]) abortWait();
+      await terminalHost.shutdown();
       await channelContinue.close();
       await channelSessions.close();
       channels.close();
@@ -1024,6 +1074,7 @@ export async function startServer({
     participants,
     channels,
     channelSessions,
+    terminalHost,
     url: origin,
     control,
     browserToken,

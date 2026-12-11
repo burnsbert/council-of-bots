@@ -133,7 +133,7 @@ export class ChannelNotifications {
     ).n;
     if (!Number.isSafeInteger(after) || after < 0 || after > latest)
       fail(400, "Invalid initial history cursor");
-    if (!agent.sessionName)
+    if (!agent.sessionName && !this.channels.periods.lastStop(agent.channelId))
       this.channels.updateIdentity(agent.channelId, agent.id, {
         sessionName: sessionId,
       });
@@ -202,7 +202,12 @@ export class ChannelNotifications {
   }
   relevanceContext(channel, member, teamLeadId) {
     let workerTaskIds = null;
+    const grant = this.channels.periods.grant(channel.id, member.id);
+    const successor = grant && this.channels.get(`SELECT p.firstEventId FROM channel_continues op
+      JOIN channel_periods p ON p.id=op.periodId WHERE op.periodId=?`, grant.periodId);
     return {
+      ordinaryEnabled: !!grant && channel.stoppingAt == null && channel.stoppedAt == null,
+      earliestEventId: successor?.firstEventId ?? 0,
       channel,
       teamLeadId,
       isLead: teamLeadId === member.id,
@@ -257,7 +262,14 @@ export class ChannelNotifications {
     return row ? JSON.parse(row.payload)?.decision : null;
   }
   isRelevantEvent(event, member, context) {
+    if (event.type === "period.reconnect-requested") return event.recipientId === member.id && this.channels.periods.ownAttempt(member.channelId, member.id)?.attemptId === event.payload.attemptId;
+    if (event.type === "period.stopping" || event.type === "period.stopped") {
+      const stop = this.channels.periods.lastStop(member.channelId);
+      return stop?.periodId === event.payload.periodId && (event.type === "period.stopping" ? context.channel.stoppingAt != null : context.channel.stoppedAt != null)
+        && !!this.channels.get("SELECT 1 FROM channel_stop_notes WHERE periodId=? AND agentId=?", stop.periodId, member.id);
+    }
     if (!isCandidateAlertType(event.type)) return false;
+    if (!context.ordinaryEnabled || event.id < context.earliestEventId) return false;
     if (event.authorId != null && event.authorId === member.id) return false;
     if (event.recipientId != null && event.recipientId !== member.id) return false;
     // The team lead / active orchestrator wakes on all relevant channel activity.
@@ -381,6 +393,7 @@ export class ChannelNotifications {
     return this.isRelevantEvent(event, member, context);
   }
   formatAlert(event) {
+    if (event.type.startsWith("period.")) return { id: event.id, type: event.type, periodId:event.payload.periodId };
     if (event.type !== "agent.renamed") return { id: event.id };
     const { agentId, oldName, name } = event.payload;
     return { id: event.id, type: event.type, agentId, oldName, name };
@@ -398,7 +411,13 @@ export class ChannelNotifications {
     const latest = this.channels.get("SELECT COALESCE(MAX(id),0) AS n FROM channel_events WHERE channelId=?", agent.channelId).n;
     if (agent.endedAt != null) return { ended: true, cursor: latest, hasMore: false, alerts: [] };
     if (row.state === "verifying") return { cursor: row.cursor, alerts: [], hasMore: false, verifying: true };
-    if (row.ringAt != null) return { cursor: latest, alerts: [], hasMore: false, ringing: true };
+    if (row.ringAt != null) {
+      // A time-limited control notice must break through an older outstanding ring.
+      const next = this.channels.get(`SELECT id FROM channel_events WHERE channelId=? AND id>? AND
+        (type IN ('period.stopping','period.stopped') OR (type='period.reconnect-requested' AND recipientId=?)) LIMIT 1`,
+        agent.channelId, row.ringAt, agent.id);
+      if (!next) return { cursor: latest, alerts: [], hasMore: false, ringing: true };
+    }
     const member = this.channels.agent(agent.channelId, agent.id);
     const channel = this.channels.channel(agent.channelId);
     const teamLeadId = this.channels.teamLeadId(agent.channelId);

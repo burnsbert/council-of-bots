@@ -7,7 +7,9 @@ export const COORDINATION_PREFIXES = ["task.", "decision.", "question.", "milest
 // Channel notices that concern every member.
 const NOTICES = ["agent.renamed", "human.address-changed"];
 // What an agent's alert helper looks at; relevance rules then narrow it down.
-const ALERT_TYPES = ["message", ...NOTICES, "channel.orchestrator"];
+// The Human asking the lead seat for a team proposal, addressed to that member alone.
+const TARGETED = ["team.suggestion-requested"];
+const ALERT_TYPES = ["period.stopping", "period.stopped", "period.reconnect-requested", "message", ...NOTICES, ...TARGETED, "channel.orchestrator"];
 
 export const isCoordinationType = (type) => COORDINATION_PREFIXES.some((prefix) => type.startsWith(prefix));
 
@@ -24,5 +26,6 @@ export function wakesOrchestrator(event, orchestratorId) {
   if (event.authorId === orchestratorId) return false;
   if (event.recipientId && event.recipientId !== orchestratorId) return false;
   if (event.type === "message") return event.recipientId === orchestratorId || (!event.recipientId && event.authorId === "human");
+  if (TARGETED.includes(event.type)) return event.recipientId === orchestratorId;
   return NOTICES.includes(event.type) || isCoordinationType(event.type);
 }

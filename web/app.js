@@ -355,7 +355,8 @@ async function api(path, body, retry = true, method) {
     legacyPersonaApi = true;
     return api(path, body, retry, httpMethod);
   }
-  if (!r.ok) throw new Error(data?.error || r.statusText);
+  // The status lets a caller tell a version conflict (409) from other failures.
+  if (!r.ok) throw Object.assign(new Error(data?.error || r.statusText), { status: r.status, code: data?.code });
   if (!validJson) throw new Error("Unexpected non-JSON response");
   if (data.souls && !data.personas) data.personas = data.souls;
   return data;
@@ -3851,7 +3852,8 @@ folderPicker.attach($("project-path"), $("project-path-browse"));
 const channelUI = createChannelUI({
   api,
   // Raw file bytes, which api() would parse as JSON.
-  fetchRaw: (path) => fetch("/api" + path, { headers: { Authorization: `Bearer ${token}` } }),
+  // Also the terminal stream, which needs its abort signal and headers.
+  fetchRaw: (path, init = {}) => fetch("/api" + path, { ...init, headers: { ...init.headers, Authorization: `Bearer ${token}` } }),
   folderPicker,
   node,
   toast,
@@ -3895,13 +3897,13 @@ async function refreshServerStatus() {
     if (restartingServer) return;
     const confirmFirst = !status.restartAllowed && !!status.forceAllowed;
     restartNeedsConfirm = confirmFirst
-      ? { rooms: status.activeRooms, channels: status.activeChannels }
+      ? { rooms: status.activeRooms, channels: status.activeChannels, terminals: status.ownedTerminals }
       : null;
     button.disabled = !status.restartAllowed && !confirmFirst;
     note.textContent = status.restartAllowed
       ? "Server is ready. Restart when you need to load an update."
       : confirmFirst
-        ? `${activeWorkSummary(status.activeRooms, status.activeChannels)} Restarting stops their agents, so you'll be asked to confirm.`
+        ? `${activeWorkSummary(status.activeRooms, status.activeChannels, status.ownedTerminals)} Restarting stops their agents, so you'll be asked to confirm.`
         : "Restart unavailable while setup or another operation is in progress.";
     button.title = note.textContent;
     setSidebarRestart(
@@ -3915,8 +3917,9 @@ async function refreshServerStatus() {
     setSidebarRestart(note.textContent);
   }
 }
-function activeWorkSummary(rooms, channels) {
+function activeWorkSummary(rooms, channels, terminals) {
   const parts = [
+    terminals && `${terminals} Council terminal${terminals === 1 ? "" : "s"}`,
     rooms && `${rooms} active conversation${rooms === 1 ? "" : "s"}`,
     channels && `${channels} active work channel${channels === 1 ? "" : "s"}`,
   ].filter(Boolean);
@@ -3931,8 +3934,8 @@ function requestRestart() {
     toast("Restarting server. This page will reconnect automatically…");
     return void restartServer(false);
   }
-  const { rooms, channels } = restartNeedsConfirm;
-  $("restart-confirm-summary").textContent = activeWorkSummary(rooms, channels);
+  const { rooms, channels, terminals } = restartNeedsConfirm;
+  $("restart-confirm-summary").textContent = activeWorkSummary(rooms, channels, terminals);
   $("restart-confirm-rooms").hidden = !rooms;
   $("restart-confirm-channels").hidden = !channels;
   $("restart-confirm-dialog").showModal();

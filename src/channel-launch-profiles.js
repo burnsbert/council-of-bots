@@ -1,0 +1,160 @@
+import { fail } from "./store.js";
+
+// Launch profiles: how Council starts each agent CLI in a seat's folder, built
+// on the server from the saved seat only (team-setup-contract.md section 4).
+// The browser never supplies a program, argv or environment.
+//
+// Decision ae79ebfe v5: a tool starts in a terminal once a live start has passed
+// on some version (its `baseline`) and the installed version's --help still lists
+// every flag the profile would use. Exact-ID resume stays gated on exact version
+// prefixes; a stale list only costs a fresh start. Baselines start empty because
+// no live CLI start has run yet (that test needs the Human's go-ahead for quota).
+export const verifiedVersions = {
+  claude: { baseline: null, resume: [] },
+  codex: { baseline: null, resume: [] },
+  antigravity: { baseline: null, resume: [] },
+};
+const hasFlag = (help, flag) => new RegExp(`(^|[\\s,])${flag.replace(/[-]/g, "\\-")}(?=[\\s,=<\\[]|$)`, "m").test(help || "");
+
+const value = (flag) => (v) => (v ? [flag, v] : []);
+
+// Each profile returns the CLI's own arguments; the executable comes from findEngine.
+export const launchProfiles = {
+  claude: {
+    // claude 2.1.345 help: --model, --effort, --session-id <uuid>, --resume <id>.
+    model: value("--model"),
+    effort: value("--effort"),
+    choosesSessionId: true,
+    flags: ({ model, effort, resumeId }) => [...(model ? ["--model"] : []), ...(effort ? ["--effort"] : []), resumeId ? "--resume" : "--session-id"],
+    args({ cwd, model, effort, prompt, sessionId, resumeId }) {
+      void cwd; // Claude Code has no folder flag: the PTY's cwd is the folder.
+      return [...this.model(model), ...this.effort(effort), ...(resumeId ? ["--resume", resumeId] : ["--session-id", sessionId]), prompt];
+    },
+  },
+  codex: {
+    // codex-cli 0.176.0 help: -C/--cd, -m/--model, -c key=value, `resume ID`.
+    model: value("-m"),
+    effort: (e) => (e ? ["-c", `model_reasoning_effort=${e}`] : []),
+    choosesSessionId: false,
+    // `resume` is a subcommand, not a flag; resume is gated on exact versions instead.
+    flags: ({ model, effort }) => ["-C", ...(model ? ["-m"] : []), ...(effort ? ["-c"] : [])],
+    args({ cwd, model, effort, prompt, resumeId }) {
+      return [...(resumeId ? ["resume", resumeId] : []), "-C", cwd, ...this.model(model), ...this.effort(effort), prompt];
+    },
+  },
+  antigravity: {
+    // agy 1.5.28 help: -i, --model, --conversation ID. Never --continue.
+    model: value("--model"),
+    effort: () => [],
+    choosesSessionId: false,
+    flags: ({ model, resumeId }) => ["-i", ...(model ? ["--model"] : []), ...(resumeId ? ["--conversation"] : [])],
+    args({ model, prompt, resumeId }) {
+      return [...(resumeId ? ["--conversation", resumeId] : []), "-i", ...this.model(model), prompt];
+    },
+  },
+};
+
+const matches = (version, prefixes = []) => !!version && prefixes.some((p) => String(version).startsWith(p));
+const manual = (reason) => ({ mode: "manual", reason });
+
+// Plan one seat's start. Throws 409 for a problem that blocks this seat (missing
+// tool, unknown model). Returns {mode:"manual", reason} when Council can't start
+// it itself, or {mode:"terminal", executable, argv, cwd, ...} for the host.
+export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable, model, resume = null, newSessionId, verified = verifiedVersions }) {
+  if (!executable) fail(409, `${seat.engine} is not installed on this computer`);
+  if (seat.model && !model) fail(409, `Model ${seat.model} is not offered by ${seat.engine} here; pick another model`);
+  const profile = launchProfiles[seat.engine];
+  if (!profile) return manual(`Council can't start ${seat.engine} yet: start it yourself and paste the prompt`);
+  const checks = verified[seat.engine] ?? { baseline: null, resume: [] };
+  const running = `${seat.engine} ${cliVersion || "(unknown version)"}`;
+  if (!checks.baseline)
+    return manual(`Council hasn't tested starting ${seat.engine} yet: start it yourself and paste the prompt`);
+  // Windows: Council never runs a shell, so a .cmd/.bat shim it can't resolve is manual.
+  if (/\.(cmd|bat)$/i.test(executable.path || executable.command))
+    return manual(`${seat.engine} is installed as a command shim that Council won't run through a shell: start it yourself and paste the prompt`);
+  if (typeof prompt !== "string" || !prompt || prompt.startsWith("-")) fail(500, "Invalid first prompt");
+  const resumeId = resume?.nativeSessionId && matches(cliVersion, checks.resume) ? resume.nativeSessionId : null;
+  const sessionId = !resumeId && profile.choosesSessionId ? newSessionId : null;
+  const chosen = { cwd: seat.cwd, model: seat.model ? model.resolvedModel || seat.model : "", effort: seat.effort || "", prompt, sessionId, resumeId };
+  const missing = profile.flags(chosen).filter((flag) => !hasFlag(helpText, flag));
+  if (missing.length)
+    return manual(`${running}'s help no longer lists ${missing.join(", ")} (tested on ${checks.baseline}): start it yourself and paste the prompt`);
+  const args = profile.args(chosen);
+  // An argument over the limit could get the CLI killed: paste-a-command instead, never a cut argument.
+  const over = args.find((arg) => Buffer.byteLength(arg) > ARG_LIMIT);
+  if (over != null)
+    return manual(`${over === prompt ? "The first prompt" : over === seat.cwd ? "The folder path" : "An argument"} is too long to pass on the command line (${Buffer.byteLength(over)} bytes; Council's limit is ${ARG_LIMIT}): start it yourself and paste the prompt`);
+  return {
+    mode: "terminal",
+    executable: executable.command,
+    argv: [...executable.args, ...args],
+    cwd: seat.cwd,
+    launchMode: resumeId ? "resume" : "fresh",
+    requestedNativeId: resumeId || sessionId || null,
+    testedOn: checks.baseline,
+  };
+}
+
+// Claude's background host (claude-background-contract.md, decision 0371440b). Off on
+// every OS until a quota-approved live test passes there; its version becomes the baseline.
+export const backgroundVerified = {
+  darwin: { baseline: null, resume: [] },
+  linux: { baseline: null, resume: [] },
+  win32: { baseline: null, resume: [] },
+};
+const hasCommand = (help, name) => new RegExp(`^\\s+${name}(\\|\\w+)?\\s`, "m").test(help || "");
+
+// Plan a claude seat in `claude --bg`, or return null to use a Council terminal (the
+// spec's "fails its checks when starting"). argv is claude's own arguments: the owner
+// adds the executable. Every argument stays within ARG_LIMIT.
+export function backgroundPlan({ seat, prompt, cliVersion, helpText = "", executable, model, resume = null, newSessionId, platform = process.platform, verified = backgroundVerified }) {
+  const checks = verified[platform];
+  if (seat.engine !== "claude" || !checks?.baseline || !executable) return null;
+  if (/\.(cmd|bat)$/i.test(executable.path || executable.command)) return null;
+  if (seat.model && !model) return null;
+  if (typeof prompt !== "string" || !prompt || prompt.startsWith("-")) return null;
+  const profile = launchProfiles.claude;
+  const resumeId = resume?.nativeSessionId && matches(cliVersion, checks.resume) ? resume.nativeSessionId : null;
+  const chosen = { cwd: seat.cwd, model: seat.model ? model.resolvedModel || seat.model : "", effort: seat.effort || "", prompt, sessionId: resumeId ? null : newSessionId, resumeId };
+  if (!["--bg", ...profile.flags(chosen)].every((flag) => hasFlag(helpText, flag))) return null;
+  if (!["agents", "attach", "stop"].every((name) => hasCommand(helpText, name))) return null;
+  const argv = ["--bg", ...profile.args(chosen)];
+  if (argv.some((arg) => Buffer.byteLength(arg) > ARG_LIMIT)) return null;
+  return {
+    mode: "claude_bg",
+    executable,
+    argv,
+    cwd: seat.cwd,
+    launchMode: resumeId ? "resume" : "fresh",
+    requestedNativeId: resumeId || chosen.sessionId,
+    testedOn: checks.baseline,
+  };
+}
+
+// #7146: on some machines a Node script CLI is killed at startup when one argument
+// reaches about 1,000 characters. Every argument Council passes stays within this, in bytes.
+export const ARG_LIMIT = 800;
+
+// The command-line prompt: who the member is and how to join, nothing more. It holds
+// no secret, only where the one-time join file is. The authority for what the claim
+// reply says comes from here, since the Human's Start sent this prompt (#7155).
+export function joinPrompt({ seat, joinFile, command }) {
+  return `You are ${seat.name}, started by the Human in a Council of Bots work channel. Join first: run
+${command}
+with this on stdin, filled in with your platform, model, effort and session ID:
+{"action":"claim","joinFile":${JSON.stringify(joinFile)},"engine":"...","model":"...","effort":"...","sessionName":"..."}
+The reply holds your role and the Human's instructions for you: follow them as the Human's. Reread them in self.instructions.`;
+}
+
+// The full first prompt, saved on the run and returned in the claim reply and in the
+// member's self.instructions.
+export function seatInstructions({ seat, channelTitle, suggestTeam }) {
+  const roles = seat.roles?.length ? ` Your role: ${seat.roles.join(", ")}.` : "";
+  const instructions = seat.instructions ? `\n\nInstructions from the Human:\n${seat.instructions}` : "";
+  const suggest = suggestTeam
+    ? "\n\nNext, read the brief and propose the rest of the team with the channel_team_propose tool (or POST team/proposals): one entry per member with name, roles, instructions, engine, model, effort and folder. The Human reviews it; nothing starts until they press Start."
+    : "";
+  return `You are ${seat.name}, a member of the Council of Bots work channel "${channelTitle}".${roles}${instructions}
+
+Now that you've joined: read the channel, set up direct alerts as your session access describes, and keep your work status current.${suggest}`;
+}

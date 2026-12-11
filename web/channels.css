@@ -364,9 +364,15 @@
   color: var(--muted);
   margin: 12px 0;
 }
-#channel-launch {
-  font-size: 11px;
+/* Launch orchestrator, Add member and Work history share one row. */
+.channel-team-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-bottom: 15px;
+}
+.channel-team-tools button {
+  font-size: 11px;
 }
 .channel-agent {
   padding: 16px 0;
@@ -796,3 +802,194 @@
 .channel-question-answer-label { font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 4px !important; }
 .channel-question-answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 700px) { #channel-question-board { min-height: 300px; padding: 16px; } }
+
+/* Team members: the saved folder and next-start settings under the identity. */
+.channel-agent small.channel-seat-folder,
+.channel-agent small.channel-seat-next {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.channel-agent small.channel-seat-next { color: var(--accent); }
+.channel-seat-instructions {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--muted);
+}
+.seat-cwd-preview {
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 8px 0 10px;
+  overflow-wrap: anywhere;
+}
+/* Platform, model and thinking level side by side; stacked on a narrow screen. */
+.seat-engine-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.seat-engine-row select,
+.seat-engine-row input { width: 100%; }
+@media (max-width: 560px) {
+  .seat-engine-row { grid-template-columns: 1fr; gap: 0; }
+}
+.seat-cwd-preview.is-error { color: var(--danger); }
+.link-button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--accent);
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+#seat-dialog textarea { width: 100%; resize: vertical; }
+/* Work history: one row per stretch of work, newest first. */
+.work-history-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.work-history-item {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.work-history-head { display: flex; align-items: center; gap: 10px; }
+.work-history-item p { margin: 6px 0; line-height: 1.5; }
+.work-history-item small { color: var(--muted); font-size: 12px; }
+.work-history-gaps { color: var(--muted); }
+.work-history-empty { color: var(--muted); font-size: 13px; padding: 12px 0; }
+
+/* Stop for now, the return view and Continue. */
+.channel-period { padding: 12px 24px 14px; background: var(--tint); border-bottom: 1px solid var(--tint-border); border-left: 4px solid var(--accent); flex-shrink: 0; font-size: 13px; max-height: 45vh; overflow-y: auto; }
+.channel-period[hidden] { display: none; }
+.channel-period.is-stopped { background: var(--rail); border-left-color: var(--line); }
+.channel-period .channel-help { margin: 4px 0 8px; }
+.channel-period .is-error { color: var(--danger); }
+.period-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.period-head strong { font-size: 14px; }
+.period-time { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.period-head button { margin-left: auto; }
+.period-section { margin-top: 10px; }
+.period-section h3 { margin: 0 0 4px; font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-secondary); }
+.period-checkpoint { margin: 0; white-space: pre-wrap; font: inherit; line-height: 1.45; }
+.period-gaps { color: var(--danger); }
+.period-change { margin: 2px 0; }
+.period-seat-rows, .period-docs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.period-seat-rows li, .period-docs li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.period-seat-rows small, .period-docs small { color: var(--text-secondary); }
+.period-seat-name { font-weight: 600; min-width: 6em; }
+.period-status { color: var(--text-secondary); }
+.period-status.is-saved, .period-status.is-confirmed { color: var(--accent); }
+.period-status.is-missing, .period-status.is-failed, .period-status.is-needs_attention, .period-status.is-unavailable { color: var(--danger); }
+.period-reconnect { flex-basis: 100%; display: flex; gap: 8px; align-items: flex-start; }
+.period-reconnect code { flex: 1; padding: 6px 8px; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; user-select: all; }
+.period-continue-dialog { width: min(640px, calc(100vw - 32px)); }
+.period-continue-dialog textarea { width: 100%; }
+.period-seats { border: 0; padding: 0; margin: 12px 0 0; }
+.period-seats legend { font-weight: 600; padding: 0; }
+.channel-dialog label.period-seat-option { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.channel-dialog label.period-seat-option input { width: auto; flex: none; margin: 3px 0 0; }
+.channel-dialog label.period-seat-option span { margin-left: 0; font-size: 13px; }
+.channel-dialog label.period-seat-option > span { color: var(--text); }
+.period-seat-option span { display: grid; gap: 2px; }
+.period-seat-option small { color: var(--text-secondary); overflow-wrap: anywhere; }
+
+/* Terminal panel: a member's own CLI screen beside the channel. */
+.channel-layout.has-terminal { grid-template-columns: minmax(320px, 1fr) 6px var(--terminal-width, 560px) 310px; }
+.channel-layout.terminal-expanded { grid-template-columns: minmax(0, 1fr); }
+.channel-layout.terminal-expanded > .channel-feed,
+.channel-layout.terminal-expanded > .channel-team { display: none; }
+.terminal-splitter { width: 6px; cursor: col-resize; background: var(--line); }
+.terminal-splitter:hover, .terminal-splitter:focus-visible { background: var(--accent); outline: none; }
+.terminal-splitter[hidden], .channel-terminal[hidden] { display: none; }
+.channel-terminal { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; padding: 12px 14px; background: var(--surface); }
+.terminal-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.terminal-who { display: flex; gap: 8px; align-items: center; min-width: 0; flex: 1 1 220px; }
+.terminal-project { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.terminal-who select { min-width: 0; flex: 1; }
+.terminal-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.terminal-folder { color: var(--muted); overflow-wrap: anywhere; }
+.terminal-status { font-size: 13px; }
+.terminal-status span { color: var(--text-secondary); }
+.terminal-typing { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 1.6em; font-size: 12px; color: var(--text-secondary); }
+.terminal-notice { margin: 0; font-size: 12px; color: var(--danger); }
+.terminal-earlier { margin: 0; font-size: 12px; color: var(--muted); }
+.terminal-screens { position: relative; flex: 1; min-height: 240px; overflow: auto; padding: 6px; border-radius: 6px; background: #0d0f12; }
+.terminal-screen { height: 100%; }
+.terminal-screen[hidden] { display: none; }
+.terminal-screen.is-writer { box-shadow: inset 0 0 0 1px var(--accent); }
+.terminal-screen.is-stale { opacity: 0.55; }
+.terminal-foot { display: flex; justify-content: flex-end; min-height: 0; }
+.terminal-foot button[hidden] { display: none; }
+.terminal-keys { display: none; flex-wrap: wrap; gap: 6px; }
+.terminal-keys button { min-width: 44px; min-height: 36px; }
+.terminal-keys button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+@media (max-width: 1100px) {
+  .channel-layout.has-terminal { grid-template-columns: minmax(280px, 1fr) 6px var(--terminal-width, 460px) 260px; }
+  .channel-layout.terminal-expanded { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .terminal-keys { display: flex; }
+}
+@media (max-width: 760px) {
+  /* One member at a time, full view, sized to what the on-screen keyboard leaves. */
+  .channel-layout.has-terminal .channel-terminal { position: fixed; left: 0; right: 0; top: var(--terminal-top, 0px); height: var(--terminal-viewport, 100dvh); z-index: 40; padding: 10px; }
+  .terminal-project { display: none; }
+  .terminal-screens { min-height: 120px; }
+  .channel-terminal .terminal-head button { min-height: 40px; }
+}
+
+/* Setting up the team: lead, the rest of the team, then preview and one Start. */
+.setup-dialog { width: min(680px, calc(100vw - 28px)); }
+.setup-step { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; }
+.setup-step h3 { font-size: 15px; margin: 0 0 8px; }
+.setup-current { margin: 0 0 4px; font-size: 13px; }
+.setup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.channel-dialog .setup-row label { margin: 0; }
+.setup-row select { flex: 1 1 200px; min-width: 0; }
+.setup-choices { border: 0; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+.setup-choices legend { font-size: 12px; padding: 0; margin-bottom: 4px; }
+.channel-dialog .setup-choices label { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; line-height: 1.45; }
+.channel-dialog .setup-choices label:has(input:checked) { border-color: var(--accent); background: var(--tint); }
+.setup-choices input[type="radio"] { width: auto; flex: none; margin: 3px 0 0; }
+.setup-list { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 0; }
+.setup-member, .setup-preview-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.setup-member small { color: var(--text-secondary); flex: 1 1 200px; overflow-wrap: anywhere; }
+.setup-member button { padding: 4px 10px; font-size: 12px; }
+.setup-preview-row input[type="checkbox"] { width: auto; flex: none; margin: 0; }
+.channel-dialog .setup-preview-row label { margin: 0; font-size: 13px; flex: 1 1 auto; }
+.setup-facts { flex-basis: 100%; display: grid; gap: 2px; padding-left: 24px; }
+.setup-facts small { color: var(--text-secondary); overflow-wrap: anywhere; }
+.setup-quota, .setup-warning { margin: 8px 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--tint); border-radius: 6px; font-size: 13px; }
+.setup-results { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 6px; }
+.setup-result { font-size: 13px; padding: 6px 10px; border-radius: 6px; background: var(--tint); }
+.setup-result.is-failed { color: var(--danger); }
+.setup-result button { padding: 2px 8px; font-size: 12px; margin-left: 6px; }
+.setup-proposal-summary { font-size: 13px; margin: 12px 0 4px; }
+.setup-proposal-list { padding-left: 20px; margin: 0; display: grid; gap: 10px; }
+.setup-proposal-entry { padding: 8px 0; border-top: 1px solid var(--line); }
+.setup-proposal-entry textarea, .setup-proposal-entry input:not([type="checkbox"]) { width: 100%; }
+.setup-keep { display: flex; align-items: center; gap: 8px; }
+.setup-keep input { width: auto; flex: none; margin: 0; }
+.channel-dialog .setup-keep label { margin: 0; font-size: 13px; font-weight: 600; }
+.start-command-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; font-size: 13px; margin: 10px 0; }
+.start-command-facts dt { color: var(--text-secondary); }
+.start-command-facts dd { margin: 0; overflow-wrap: anywhere; }
+#start-command-prompt { width: 100%; font-family: var(--mono, ui-monospace, monospace); font-size: 12px; }
+.channel-agent small.channel-seat-lead, .channel-agent small.channel-seat-run { display: block; overflow-wrap: anywhere; }
+.channel-agent small.channel-seat-lead { color: var(--accent); }
+.channel-agent small.channel-seat-run.is-attention { color: var(--danger); }
+@media (max-width: 760px) {
+  .setup-dialog { padding: 20px 16px; }
+  .setup-member button, .setup-row button, .setup-result button { min-height: 40px; }
+}
+.channel-dialog .setup-choices label > span { color: var(--text); }
+.start-command-instructions { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
+.channel-kept-list { margin: 12px 0 0; padding-left: 18px; display: grid; gap: 8px; font-size: 13px; }
+.channel-kept-list code { overflow-wrap: anywhere; user-select: all; }

@@ -47,6 +47,7 @@ export class ChannelQuestions {
   // tick, or a second server must not issue the same reminder twice.
   tick() {
     const c = this.channels;
+    c.periods.tick();
     const events = [];
     c.db.exec("BEGIN IMMEDIATE");
     try {
@@ -54,7 +55,7 @@ export class ChannelQuestions {
         FROM channel_questions q
         JOIN channels ch ON ch.id=q.channelId
         JOIN agents a ON a.id=ch.orchestratorId AND a.channelId=ch.id AND a.leftAt IS NULL
-        WHERE ch.endedAt IS NULL AND ch.pausedAt IS NULL AND ch.archived=0
+        WHERE ch.endedAt IS NULL AND ch.pausedAt IS NULL AND ch.stoppedAt IS NULL AND ch.stoppingAt IS NULL AND ch.archived=0
         AND q.notifiedVersion<>q.version AND json_extract(q.data,'$.status')='unanswered'
         AND COALESCE(json_extract(q.data,'$.requiresHuman'),0)=0
         AND json_extract(q.data,'$.askedAt')<=?`, c.now() - WORKING_ANSWER_DELAY);
@@ -100,7 +101,7 @@ export class ChannelQuestions {
   write(channelId, agent, change) {
     const c = this.channels;
     let event, question;
-    c.db.exec("BEGIN IMMEDIATE");
+    c.db.exec("SAVEPOINT channel_questions_change");
     try {
       const actorId = c.tasks.actor(channelId, agent);
       const result = change(actorId, c.now());
@@ -109,9 +110,9 @@ export class ChannelQuestions {
         DO UPDATE SET version=excluded.version,data=excluded.data`,
         channelId, question.id, question.version, JSON.stringify(question));
       event = c.event(channelId, "question." + result.action, { question, actorId }, actorId, result.recipientId ?? null, false);
-      c.db.exec("COMMIT");
+      c.db.exec("RELEASE channel_questions_change");
     } catch (error) {
-      c.db.exec("ROLLBACK");
+      c.db.exec("ROLLBACK TO channel_questions_change; RELEASE channel_questions_change");
       throw error;
     }
     c.emit("event", event);

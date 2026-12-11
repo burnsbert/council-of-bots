@@ -178,7 +178,10 @@ test("the read link shows only unread activity, as short lines, and marks it rea
   assert.match(text, /#\d+ you are now the orchestrator\. Coordination brief:\n  \S/);
   for (const hidden of ["Not for Alice", "Alice's own post", "My own status", "message.seen", "agent.identity"])
     assert.ok(!text.includes(hidden), `${hidden} should not appear`);
-  assert.equal(lines.at(-1), `To post or act: curl${process.platform === "win32" ? ".exe" : ""} -sS ${origin}/r/${channels.readKey(me(alice))}/help`);
+  assert.equal(lines.at(-2), `To post or act: curl${process.platform === "win32" ? ".exe" : ""} -sS ${origin}/r/${channels.readKey(me(alice))}/help`);
+  // The read ends with the grant the agent's next POST carries.
+  const grant = channels.periods.grant(id, alice.id);
+  assert.equal(lines.at(-1), `Put your grant in every POST body: "periodId":"${grant.periodId}","grantVersion":${grant.grantVersion}`);
   assert.equal(channels.history(id).events.find((e) => e.id === human.id).seenBy[0].id, alice.id);
   assert.equal(me(alice).readThrough, latest);
   assert.equal(readUnread(channels, me(alice), origin), 'Nothing unread in "Launch prep".\n');

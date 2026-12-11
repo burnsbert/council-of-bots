@@ -250,3 +250,21 @@ test("with no orchestrator, the oldest active agent is the team lead and control
   c.leave(id, charlie.id);
   assert.equal(c.teamLeadId(id), null);
 });
+
+test("seat ownership survives leave and cannot be inherited through a repeated name", (t) => {
+  const { c, id, alice, bob } = fixture(t);
+  let task = c.tasks.create(id, null, { title: "Carry forward", assigneeId: alice.id });
+  const seatId = c.snapshot(id).agents.find((a) => a.id === alice.id).seatId;
+  assert.ok(seatId);
+  assert.equal(task.assigneeSeatId, seatId);
+  task = c.tasks.update(id, task.id, alice, { action: "accept", version: task.version });
+  task = c.tasks.update(id, task.id, alice, { action: "handoff", version: task.version, to: bob.id, note: "Continue the work" });
+  assert.equal(task.handoff.toSeatId, c.snapshot(id).agents.find((a) => a.id === bob.id).seatId);
+  c.leave(id, alice.id);
+  const replacement = c.join(id, { invite: c.channel(id).invite, name: alice.name, engine: "codex" }).self;
+  assert.notEqual(replacement.seatId, seatId);
+  assert.equal(c.snapshot(id).seats.find((s) => s.id === seatId).agentId, null);
+  assert.equal(c.tasks.get(id, task.id).assigneeSeatId, seatId);
+  task = c.tasks.update(id, task.id, bob, { action: "accept_handoff", version: task.version });
+  assert.equal(task.assigneeSeatId, c.snapshot(id).agents.find((a) => a.id === bob.id).seatId);
+});

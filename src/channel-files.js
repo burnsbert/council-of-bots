@@ -144,7 +144,7 @@ export class ChannelFiles {
     const name = actorId === "human" ? "Human" : c.agent(channelId, actorId).name;
     const events = [];
     let result;
-    c.db.exec("BEGIN IMMEDIATE");
+    c.db.exec("SAVEPOINT channel_files_change");
     try {
       // A file only found in the channel folder is registered on the way. A
       // file that is gone can still be removed or replaced, but not made key.
@@ -169,8 +169,8 @@ export class ChannelFiles {
       for (const f of changed) save(f);
       events.push(c.event(channelId, "file.updated", { action: input.action, actorId, files: changed.map(({ id, title, category, relPath, key, status, supersededBy }) => ({ id, title, category, relPath, key, status, supersededBy })) }, actorId === "human" ? "human" : actorId, null, false));
       result = this.describe(file);
-      c.db.exec("COMMIT");
-    } catch (error) { c.db.exec("ROLLBACK"); throw error; }
+      c.db.exec("RELEASE channel_files_change");
+    } catch (error) { c.db.exec("ROLLBACK TO channel_files_change; RELEASE channel_files_change"); throw error; }
     for (const event of events) c.emit("event", event);
     return result;
   }

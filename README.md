@@ -329,7 +329,7 @@ These need Node.js 22.13 or newer on your PATH. If yours is older, run the insta
 
 Tests use temporary data directories and ephemeral ports. They exercise actual HTTP and stdio MCP connections, same-platform concurrency, token fencing, expiry, history replay, notifications, artifact versions, persona identity, disconnect cleanup, restart recovery, multi-round scheduling, and browser-origin protections. CI runs on Windows, macOS, and Linux with Node 22.13 and 24. A configured CI matrix is not evidence that a remote run has passed; see [verification notes](https://github.com/burnsbert/council-of-bots/blob/main/VERIFICATION.md) for observed results and remaining platform/host checks.
 
-The server is loopback-only, validates Host and Origin, and requires tokens for mutations. It is designed for one trusted human and cooperating local processes, not remote or multi-user deployment. Do not expose it through a public proxy.
+The server is loopback-only, validates Host and Origin, and requires tokens for mutations. It is designed for one trusted human and cooperating local processes, not remote or multi-user deployment. Do not expose it through a public proxy. Any local program can act as you, including typing into members' Council terminals: see the known limitation in [SECURITY.md](SECURITY.md).
 
 Historical planning documents remain in the source repository; the README describes the current release.
 

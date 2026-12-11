@@ -125,6 +125,7 @@ export function createSetupUI({ api, node, getState, getChannelId, isHalted, ref
       <p><label for="start-command-prompt">2. Paste this as its first prompt:</label></p>
       <textarea id="start-command-prompt" rows="7" readonly spellcheck="false"></textarea>
       <p class="channel-help">The prompt holds no secret. It names a join file, <code id="start-command-join"></code>, that works once, only for this member, and expires 10 minutes after Start or Renew.</p>
+      <details id="start-command-more" hidden><summary>What it's told once it joins</summary><pre id="start-command-instructions" class="start-command-instructions"></pre></details>
       <p id="start-command-expired" class="setup-warning" hidden>The join link expired. Renew it, then run the same prompt again; nothing else changes.</p>
       <p id="start-command-status" class="channel-help" aria-live="polite"></p>
       <p id="start-command-error" role="alert" hidden></p>
@@ -438,6 +439,9 @@ export function createSetupUI({ api, node, getState, getChannelId, isHalted, ref
       $("start-command-command").textContent = c.command;
       $("start-command-prompt").value = c.prompt;
       $("start-command-join").textContent = c.joinFile;
+      // The prompt only joins; the role and the Human's instructions come in the claim reply.
+      $("start-command-instructions").textContent = c.instructions || "";
+      $("start-command-more").hidden = !c.instructions;
       const expired = !!seat?.run?.expired;
       $("start-command-expired").hidden = !expired;
       $("start-command-renew").hidden = !expired;

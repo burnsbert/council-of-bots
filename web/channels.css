@@ -990,3 +990,4 @@
   .setup-member button, .setup-row button, .setup-result button { min-height: 40px; }
 }
 .channel-dialog .setup-choices label > span { color: var(--text); }
+.start-command-instructions { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }

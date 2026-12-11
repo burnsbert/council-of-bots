@@ -168,6 +168,8 @@ export async function channelHttp({
         // The setup view's open proposal and the orchestrator's kind (team-setup-contract.md section 6, 2).
         snapshot.teamProposal = channels.proposals.list(id).filter((p) => p.state === "open").at(-1) ?? null;
         snapshot.orchestratorKind = channels.lead.kind(id);
+        snapshot.researchRefreshes = channels.research.list(id);
+        snapshot.refreshNotices = channels.research.notices(id);
         if (snapshot.orchestratorKind === "hidden") snapshot.fileAccess = fileAccess(channels.root);
       }
       if (isBrowser) for (const seat of snapshot.seats) {
@@ -179,6 +181,7 @@ export async function channelHttp({
       return true;
     }
     if (action === "team/proposals") { json(res, 200, { proposals: channels.proposals.list(id) }); return true; }
+    if (action === "research/refresh") { json(res, 200, { refreshes: channels.research.list(id) }); return true; }
     if (action === "seats/start-preview") {
       human();
       json(res, 200, await channels.launch.preview(id, String(url.searchParams.get("seatIds") || "").split(",").filter(Boolean).slice(0, 50)));
@@ -321,6 +324,17 @@ export async function channelHttp({
     if (/^team\/proposals\/[a-f0-9-]{36}$/i.test(action)) {
       human();
       json(res, 200, channels.proposals.close(id, action.split("/")[2], body));
+      return true;
+    }
+    if (action === "research/refresh") {
+      human();
+      json(res, 200, channels.research.refresh(id, body));
+      return true;
+    }
+    if (/^research\/refresh\/[a-f0-9-]{36}$/i.test(action)) {
+      human();
+      if (body.action !== "dismiss") fail(400, "action must be dismiss");
+      json(res, 200, channels.research.dismiss(id, action.split("/")[2]));
       return true;
     }
     if (action === "team/suggest") {

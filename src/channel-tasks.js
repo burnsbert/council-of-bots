@@ -282,6 +282,8 @@ export class ChannelTasks {
           const path = known ? known.path : string(input.file, "file", 4000);
           const name = human ? "Human" : this.channels.agent(channelId, actorId).name;
           const found = files.locate(channelId, path);
+          // A refresh report must have the shape research-refresh-contract.md asks for.
+          this.channels.research?.checkReport(channelId, task, found);
           task.evidence = input.evidence == null || input.evidence === "" ? `Document: ${found.relPath}` : string(input.evidence, "Completion evidence", 8000);
           task.delivery = delivery("not_applicable");
           // A document already in Files keeps its title and description, however it's named here.
@@ -325,6 +327,9 @@ export class ChannelTasks {
       default: fail(400, "Unknown task action");
     }
     task.version++; task.updatedAt = this.channels.now();
+    // A refresh settles with its task, in the same transaction.
+    const settle = this.channels.research?.taskChange(channelId, task, action, note), first = before;
+    if (settle) before = () => [...(first ? first() : []), ...settle()];
     return this.commit(task, action, actorId, note, false, was, before);
   }
   acknowledge(channelId, agent, eventId, input = {}) {

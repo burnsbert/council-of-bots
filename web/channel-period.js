@@ -75,7 +75,7 @@ export const hostLabel = (hostKind) => HOSTS[hostKind] || "";
 export const reconnectLine = ({ title, attemptId, helpUrl }) =>
   `In your existing Council session for the work channel "${title}", reconnect attempt ${attemptId} using your saved channel access. Report your current directory and native session ID, then read the catch-up. Steps: ${helpUrl}`;
 
-const KINDS = { task: ["Tasks", "tasks"], decision: ["Decisions", "decisions"], question: ["Q&A", "questions"], file: ["Files", "files"], milestone: ["Milestones", "milestones"], brief: ["Brief", null] };
+const KINDS = { task: ["Tasks", "tasks"], decision: ["Decisions", "decisions"], question: ["Q&A", "questions"], file: ["Files", "files"], research: ["Research updates", "files"], milestone: ["Milestones", "milestones"], brief: ["Brief", null] };
 // One line per record, showing its latest change and how many there were.
 export function changeGroups(changes = []) {
   const groups = new Map();

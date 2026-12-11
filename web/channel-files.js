@@ -52,6 +52,39 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
   dialog.setAttribute("aria-labelledby", "channel-file-heading");
   dialog.innerHTML = `<div class="channel-task-title-row"><h2 id="channel-file-heading"></h2><button type="button" id="channel-file-close" class="channel-dialog-x" aria-label="Close preview">×</button></div><p id="channel-file-meta" class="channel-help"></p><p id="channel-file-note" class="channel-help" hidden></p><div id="channel-file-body" class="channel-file-body"></div><div class="channel-dialog-actions"><button type="button" id="channel-file-copy">Copy path</button><button type="button" id="channel-file-raw">Open raw</button><button type="button" id="channel-file-done" class="primary">Close</button></div>`;
   document.body.append(dialog);
+  // Refresh research (research-refresh-contract.md): one member rechecks a report.
+  const refreshDialog = document.createElement("dialog");
+  refreshDialog.id = "channel-refresh-dialog"; refreshDialog.className = "channel-dialog";
+  refreshDialog.setAttribute("aria-labelledby", "channel-refresh-heading");
+  refreshDialog.innerHTML = `<form method="dialog" id="channel-refresh-form"><div class="channel-task-title-row"><h2 id="channel-refresh-heading">Refresh research</h2><button type="button" id="channel-refresh-close" class="channel-dialog-x" aria-label="Close">×</button></div><p id="channel-refresh-what" class="channel-help"></p><label for="channel-refresh-seat">Who rechecks it</label><select id="channel-refresh-seat" required></select><label for="channel-refresh-focus">Anything to look at this time? <span class="channel-help">(optional)</span></label><textarea id="channel-refresh-focus" rows="3" maxlength="4000"></textarea><p id="channel-refresh-stopped" class="channel-help" hidden>The project is stopped. This continues it with just this member, for this one job.</p><p class="channel-help">This uses model quota. The new report is saved beside the earlier one, which stays readable.</p><p id="channel-refresh-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" id="channel-refresh-cancel">Cancel</button><button type="submit" id="channel-refresh-start" class="primary">Refresh research</button></div></form>`;
+  document.body.append(refreshDialog);
+  let refreshing = null;
+  const refreshError = (message) => { $("channel-refresh-error").textContent = message || ""; $("channel-refresh-error").hidden = !message; };
+  $("channel-refresh-close").onclick = $("channel-refresh-cancel").onclick = () => refreshDialog.close();
+  function openRefresh(f) {
+    const state = getState(), seats = (state.seats || []).filter((s) => s.retiredAt == null);
+    refreshing = { file: f, requestId: crypto.randomUUID() };
+    $("channel-refresh-what").textContent = `Recheck ${f.title} and write a new dated report that leads with what changed.`;
+    $("channel-refresh-seat").replaceChildren(...seats.map((s) => new Option(s.id === state.channel.leadSeatId ? `${s.name} (lead)` : s.name, s.id, false, s.id === state.channel.leadSeatId)));
+    $("channel-refresh-focus").value = "";
+    $("channel-refresh-stopped").hidden = state.channel.stoppedAt == null;
+    $("channel-refresh-start").disabled = !seats.length;
+    refreshError(seats.length ? "" : "Add a member to the team first.");
+    refreshDialog.showModal();
+  }
+  $("channel-refresh-form").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!refreshing) return;
+    const start = $("channel-refresh-start"); start.disabled = true;
+    try {
+      const state = getState(), body = { requestId: refreshing.requestId, fileId: refreshing.file.id, seatId: $("channel-refresh-seat").value, focus: $("channel-refresh-focus").value.trim() };
+      if (state.channel.stoppedAt != null) body.stoppedPeriodId = (await api(`/channels/${channelId}/periods/return`)).stoppedPeriodId;
+      const { refresh } = await api(`/channels/${channelId}/research/refresh`, body);
+      refreshDialog.close(); refreshError();
+      toast(`Refresh started as ${refresh.taskId}. The new report will be ${refresh.outputPath}.`);
+      renderKey = ""; draw();
+    } catch (error) { refreshError(error.message); start.disabled = false; }
+  };
   let previewing = null;
   const error = (message) => { $("channel-files-error").textContent = message || ""; $("channel-files-error").hidden = !message; };
   const tab = () => { $("channel-files-tab").textContent = `Files (${files.filter((f) => !f.missing).length})`; };
@@ -141,7 +174,7 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
   function draw() {
     const state = getState(); if (!state || channelId !== state.channel.id) return;
     const filter = $("channel-files-filter").value, locked = readOnly(state.channel);
-    const key = JSON.stringify([files, filter, locked]);
+    const key = JSON.stringify([files, filter, locked, state.researchRefreshes, state.channel.stoppedAt]);
     if (key === renderKey) return; renderKey = key;
     const groups = keyGroups(files.filter((f) => filter === "all" || f.category === filter));
     $("channel-files-key").hidden = !groups.length;
@@ -174,6 +207,12 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
     const actions = node("div", undefined, "channel-file-actions");
     if (!f.missing) { button(actions, "Preview", () => preview(f)); button(actions, "Open raw", () => openRaw(f)); }
     button(actions, "Copy path", () => copyPath(f));
+    if (!locked && !f.missing && ["research", "report"].includes(f.category) && getState().researchRefreshes) {
+      const running = getState().researchRefreshes.find((r) => r.priorFileId === f.id && r.outcome === "running");
+      const refresh = button(actions, "Refresh research", () => openRefresh(f));
+      refresh.disabled = !!running;
+      if (running) card.append(node("p", `Being refreshed in ${running.taskId}; the new report will be ${running.outputPath}.`, "channel-help"));
+    }
     card.append(actions);
     keyActions(f, actions, locked);
     return card;

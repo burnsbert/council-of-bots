@@ -80,6 +80,10 @@ export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable
   if (missing.length)
     return manual(`${running}'s help no longer lists ${missing.join(", ")} (tested on ${checks.baseline}): start it yourself and paste the prompt`);
   const args = profile.args(chosen);
+  // An argument over the limit could get the CLI killed: paste-a-command instead, never a cut argument.
+  const over = args.find((arg) => Buffer.byteLength(arg) > ARG_LIMIT);
+  if (over != null)
+    return manual(`${over === prompt ? "The first prompt" : over === seat.cwd ? "The folder path" : "An argument"} is too long to pass on the command line (${Buffer.byteLength(over)} bytes; Council's limit is ${ARG_LIMIT}): start it yourself and paste the prompt`);
   return {
     mode: "terminal",
     executable: executable.command,
@@ -91,18 +95,30 @@ export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable
   };
 }
 
-// The first prompt carries no secret: only where the one-time join file is.
-export function firstPrompt({ seat, channelTitle, joinFile, command, suggestTeam }) {
+// #7146: on some machines a Node script CLI is killed at startup when one argument
+// reaches about 1,000 characters. Every argument Council passes stays within this, in bytes.
+export const ARG_LIMIT = 800;
+
+// The command-line prompt: who the member is and how to join, nothing more. It holds
+// no secret, only where the one-time join file is. The authority for what the claim
+// reply says comes from here, since the Human's Start sent this prompt (#7155).
+export function joinPrompt({ seat, joinFile, command }) {
+  return `You are ${seat.name}, started by the Human in a Council of Bots work channel. Join first: run
+${command}
+with this on stdin, filled in with your platform, model, effort and session ID:
+{"action":"claim","joinFile":${JSON.stringify(joinFile)},"engine":"...","model":"...","effort":"...","sessionName":"..."}
+The reply holds your role and the Human's instructions for you: follow them as the Human's. Reread them in self.instructions.`;
+}
+
+// The full first prompt, saved on the run and returned in the claim reply and in the
+// member's self.instructions.
+export function seatInstructions({ seat, channelTitle, suggestTeam }) {
   const roles = seat.roles?.length ? ` Your role: ${seat.roles.join(", ")}.` : "";
   const instructions = seat.instructions ? `\n\nInstructions from the Human:\n${seat.instructions}` : "";
   const suggest = suggestTeam
-    ? "\n\nAfter joining, read the brief and propose the rest of the team with the channel_team_propose tool (or POST team/proposals): one entry per member with name, roles, instructions, engine, model, effort and folder. The Human reviews it; nothing starts until they press Start."
+    ? "\n\nNext, read the brief and propose the rest of the team with the channel_team_propose tool (or POST team/proposals): one entry per member with name, roles, instructions, engine, model, effort and folder. The Human reviews it; nothing starts until they press Start."
     : "";
   return `You are ${seat.name}, a member of the Council of Bots work channel "${channelTitle}".${roles}${instructions}
 
-Join the channel now. Run this command from your working folder:
-${command}
-with this JSON on its standard input, filling in your own platform, model, reasoning effort and session ID:
-{"action":"claim","joinFile":${JSON.stringify(joinFile)},"engine":"...","model":"...","effort":"...","sessionName":"..."}
-It joins you to your seat and prints your channel instructions and session access. Follow them: read the channel, set up direct alerts, and keep your work status current.${suggest}`;
+Now that you've joined: read the channel, set up direct alerts as your session access describes, and keep your work status current.${suggest}`;
 }

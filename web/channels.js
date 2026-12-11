@@ -451,10 +451,18 @@ export function createChannelUI({
     if (key === needsYouKey) return; needsYouKey = key;
     $("channel-needs-you").hidden = !strip.show || !strip.total;
     $("channel-needs-you-total").textContent = String(strip.total);
-    $("channel-needs-you-items").replaceChildren(...strip.items.map((item) => {
+    $("channel-needs-you-items").replaceChildren(...strip.items.flatMap((item) => {
+      if (item.action === "stop") {
+        // A refresh that continued a stopped project is done: offer to stop again, or keep going.
+        const label = node("span", item.label), stop = node("button", "Stop for now", "channel-needs-you-link"), keep = node("button", "Keep running", "channel-needs-you-link");
+        stop.type = keep.type = "button";
+        stop.onclick = () => $("channel-stop").click();
+        keep.onclick = async () => { keep.disabled = true; try { await api(`/channels/${state.channel.id}/research/refresh/${item.refreshId}`, { action: "dismiss" }); } catch (e) { keep.disabled = false; toast(e.message); } };
+        return [label, stop, keep];
+      }
       const b = node("button", item.label, "channel-needs-you-link"); b.type = "button";
       b.onclick = () => showWorkView(item.view);
-      return b;
+      return [b];
     }));
     $("channel-needs-you-mode").textContent = lead ? `No orchestrator: you lead this project with ${lead.name}` : "No orchestrator: you lead this project";
   }
@@ -940,8 +948,8 @@ export function createChannelUI({
       if (e.type === "file.registered") appendSystemLabel(() => `${e.authorId ? historicalLabel(e.authorId, null, e.createdAt) : "Council of Bots"} added a file - ${p.file.title}`);
       if (e.type === "file.updated") {
         const [file, replacement] = p.files;
-        const what = { set_key: `made ${file.title} a key document`, unset_key: `removed ${file.title} from the key documents`, supersede: `replaced ${file.title} with ${replacement?.title} as a key document` }[p.action];
-        appendSystemLabel(() => `${historicalLabel(e.authorId, null, e.createdAt)} ${what}`);
+        const what = { set_key: `made ${file.title} a key document`, unset_key: `removed ${file.title} from the key documents`, supersede: `replaced ${file.title} with ${replacement?.title} as a key document`, refresh: `marked ${file.title} superseded by its refresh, ${replacement?.title}` }[p.action];
+        appendSystemLabel(() => `${e.authorId ? historicalLabel(e.authorId, null, e.createdAt) : "Council of Bots"} ${what}`);
       }
       const memberLabel = () => historicalLabel(p.agentId || p.id, p.name);
       const descriptions = {
@@ -965,6 +973,9 @@ export function createChannelUI({
         "channel.archived": () =>
           p.archived ? "Channel archived." : "Channel unarchived.",
         "agent.error": () => `Orchestrator error: ${p.message}`,
+        "research.refreshed": () => p.outcome === "complete"
+          ? `Research refreshed: ${p.title}. The new report is in Files; the earlier one stays there as superseded.`
+          : `Research refresh incomplete: ${p.title}. The last good report stays current. ${p.reason}`,
       };
       if (descriptions[e.type])
         appendSystemLabel(descriptions[e.type]);

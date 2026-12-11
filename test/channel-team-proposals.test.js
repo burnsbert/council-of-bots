@@ -90,7 +90,7 @@ test("every entry is validated and a refusal names it", async (t) => {
 });
 
 test("the Human closes a proposal and asks the lead again; the route and MCP tool are available to agents", async (t) => {
-  const { c, id, call, lead, entry, propose } = await fixture(t);
+  const { c, id, call, lead, other, entry, propose } = await fixture(t);
   const { proposal } = (await propose([entry("Ada")])).data;
   assert.equal((await call(`/team/proposals/${proposal.id}`, { version: proposal.version, action: "close", outcome: "applied" }, lead.token)).status, 403);
   assert.equal((await call(`/team/proposals/${proposal.id}`, { version: proposal.version + 1, action: "close", outcome: "applied" })).status, 409);
@@ -106,6 +106,12 @@ test("the Human closes a proposal and asks the lead again; the route and MCP too
   assert.equal(c.all("SELECT 1 FROM channel_events WHERE channelId=? AND type='team.suggestion-requested'", id).length, 1);
   assert.equal((await call("/team/suggest", { requestId: "x" }, lead.token)).status, 403);
 
+  // Asking again wakes the lead through its alerts, and wakes a launched orchestrator lead.
+  const { isCandidateAlertType, wakesOrchestrator } = await import("../src/channel-event-types.js");
+  const event = { type: "team.suggestion-requested", authorId: "human", recipientId: lead.self.id };
+  assert.ok(isCandidateAlertType(event.type));
+  assert.ok(wakesOrchestrator(event, lead.self.id));
+  assert.equal(wakesOrchestrator(event, other.self.id), false);
   assert.ok(isSupportedChannelPath("/team/proposals"));
   const { channelToolDefinitions: channelTools } = await import("../src/channel-bound-mcp.js");
   assert.ok(channelTools.some((tool) => tool.name === "channel_team_propose" && tool.action === "/team/proposals"));

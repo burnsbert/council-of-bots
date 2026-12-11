@@ -18,7 +18,7 @@ export function projectReturn(c, id, afterEventId, until) {
   const rows = c.all(
     `SELECT id,type,authorId,payload,createdAt FROM channel_events WHERE channelId=? AND id>? AND id<=?
     AND recipientId IS NULL AND (type LIKE 'task.%' OR type LIKE 'file.%' OR type LIKE 'decision.%' OR type LIKE 'question.%'
-      OR type LIKE 'milestone.%' OR type='channel.brief') ORDER BY id LIMIT 101`,
+      OR type LIKE 'milestone.%' OR type='channel.brief' OR type='research.refreshed') ORDER BY id LIMIT 101`,
     id,
     after,
     throughEventId,

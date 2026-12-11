@@ -79,6 +79,7 @@ test("a planned seat that never started gets its first start from Continue, and 
   const joined = await claim(run);
   assert.equal(attempt().outcome, "confirmed");
   assert.equal(attempt().confirmedMode, "fresh_context");
+  assert.ok(c.get("SELECT 1 FROM channel_events WHERE channelId=? AND type='period.seat-outcome' AND json_extract(payload,'$.outcome')='confirmed' AND json_extract(payload,'$.attemptId')=?", id, attempt().id), "the confirmation is announced");
   assert.ok(joined.catchUp, "a returning member gets the catch-up");
   assert.equal(c.periods.continueOperation(c.periods.currentId(id)).phase, "working");
 });

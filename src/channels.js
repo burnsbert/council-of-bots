@@ -26,6 +26,7 @@ import { mkdirSync } from "node:fs";
 import { ChannelLaunch } from "./channel-launch.js";
 import { ChannelLead } from "./channel-lead.js";
 import { ChannelTeamProposals } from "./channel-team-proposals.js";
+import { ChannelResearch } from "./channel-research.js";
 import { periodInstructions } from "./channel-period-guidance.js";
 
 const hash = (value) =>
@@ -160,6 +161,7 @@ export class Channels extends EventEmitter {
         this.launch = new ChannelLaunch(this);
         this.lead = new ChannelLead(this);
         this.proposals = new ChannelTeamProposals(this);
+        this.research = new ChannelResearch(this);
         this.seats.backfill();
       });
       // External memberships survive a restart. Managed bridge credentials do
@@ -472,7 +474,9 @@ export class Channels extends EventEmitter {
       keyFiles: this.files?.keyFiles?.(id) ?? [],
       agents,
       ...(agent ? {
-        self: { ...this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))), grant: this.periods.grant(id, agent.id), reconnect: this.periods.ownAttempt(id, agent.id) },
+        self: { ...this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))), grant: this.periods.grant(id, agent.id), reconnect: this.periods.ownAttempt(id, agent.id),
+          // A Council-started member rereads the Human's instructions here (#7155).
+          ...(this.launch?.memberInstructions(agent.id) ? { instructions: this.launch.memberInstructions(agent.id) } : {}) },
         identityRequest: identityRequest(this.agent(id, agent.id)),
       } : {}),
     };

@@ -63,7 +63,7 @@ export class TerminalScreen {
       return false;
     const data = serializeScreen(this.term, this.addon);
     if (Buffer.byteLength(data) > CHECKPOINT_BYTES) return false;
-    this.saved = {
+    const frame = {
       type: "checkpoint",
       seq: this.seq,
       cols: this.term.cols,
@@ -71,6 +71,8 @@ export class TerminalScreen {
       truncated: this.truncated,
       data,
     };
+    if (Buffer.byteLength(JSON.stringify(frame)) + 1 > CHECKPOINT_BYTES) return false;
+    this.saved = frame;
     this.tail = [];
     this.bytes = 0;
     return true;

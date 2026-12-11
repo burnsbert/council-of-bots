@@ -324,11 +324,12 @@ export class ChannelTerminalHost extends EventEmitter {
   }
   send(viewer, frame) {
     if (viewer.res.destroyed || viewer.res.writableEnded) return;
-    if (viewer.res.writableLength > CHECKPOINT_BYTES + RECENT_BYTES) {
+    const line = JSON.stringify(frame) + "\n";
+    if (viewer.res.writableLength + Buffer.byteLength(line) > CHECKPOINT_BYTES + RECENT_BYTES) {
       viewer.res.destroy();
       return;
     }
-    viewer.res.write(JSON.stringify(frame) + "\n");
+    viewer.res.write(line);
   }
   broadcast(run, frame) {
     for (const viewer of run.viewers.values()) this.send(viewer, frame);

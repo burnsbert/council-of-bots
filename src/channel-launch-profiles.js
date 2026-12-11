@@ -4,15 +4,17 @@ import { fail } from "./store.js";
 // on the server from the saved seat only (team-setup-contract.md section 4).
 // The browser never supplies a program, argv or environment.
 //
-// A profile is switched on per installed version only after a live test on that
-// version (decision ae79ebfe). Until then a seat for that tool is paste-a-command.
-// `verifiedVersions` lists version prefixes; it starts empty because no live CLI
-// launch has run yet (that test needs the Human's go-ahead for model quota).
+// Decision ae79ebfe v5: a tool starts in a terminal once a live start has passed
+// on some version (its `baseline`) and the installed version's --help still lists
+// every flag the profile would use. Exact-ID resume stays gated on exact version
+// prefixes; a stale list only costs a fresh start. Baselines start empty because
+// no live CLI start has run yet (that test needs the Human's go-ahead for quota).
 export const verifiedVersions = {
-  claude: { launch: [], resume: [] },
-  codex: { launch: [], resume: [] },
-  antigravity: { launch: [], resume: [] },
+  claude: { baseline: null, resume: [] },
+  codex: { baseline: null, resume: [] },
+  antigravity: { baseline: null, resume: [] },
 };
+const hasFlag = (help, flag) => new RegExp(`(^|[\\s,])${flag.replace(/[-]/g, "\\-")}(?=[\\s,=<\\[]|$)`, "m").test(help || "");
 
 const value = (flag) => (v) => (v ? [flag, v] : []);
 
@@ -23,6 +25,7 @@ export const launchProfiles = {
     model: value("--model"),
     effort: value("--effort"),
     choosesSessionId: true,
+    flags: ({ model, effort, resumeId }) => [...(model ? ["--model"] : []), ...(effort ? ["--effort"] : []), resumeId ? "--resume" : "--session-id"],
     args({ cwd, model, effort, prompt, sessionId, resumeId }) {
       void cwd; // Claude Code has no folder flag: the PTY's cwd is the folder.
       return [...this.model(model), ...this.effort(effort), ...(resumeId ? ["--resume", resumeId] : ["--session-id", sessionId]), prompt];
@@ -33,6 +36,8 @@ export const launchProfiles = {
     model: value("-m"),
     effort: (e) => (e ? ["-c", `model_reasoning_effort=${e}`] : []),
     choosesSessionId: false,
+    // `resume` is a subcommand, not a flag; resume is gated on exact versions instead.
+    flags: ({ model, effort }) => ["-C", ...(model ? ["-m"] : []), ...(effort ? ["-c"] : [])],
     args({ cwd, model, effort, prompt, resumeId }) {
       return [...(resumeId ? ["resume", resumeId] : []), "-C", cwd, ...this.model(model), ...this.effort(effort), prompt];
     },
@@ -42,6 +47,7 @@ export const launchProfiles = {
     model: value("--model"),
     effort: () => [],
     choosesSessionId: false,
+    flags: ({ model, resumeId }) => ["-i", ...(model ? ["--model"] : []), ...(resumeId ? ["--conversation"] : [])],
     args({ model, prompt, resumeId }) {
       return [...(resumeId ? ["--conversation", resumeId] : []), "-i", ...this.model(model), prompt];
     },
@@ -54,23 +60,26 @@ const manual = (reason) => ({ mode: "manual", reason });
 // Plan one seat's start. Throws 409 for a problem that blocks this seat (missing
 // tool, unknown model). Returns {mode:"manual", reason} when Council can't start
 // it itself, or {mode:"terminal", executable, argv, cwd, ...} for the host.
-export function launchPlan({ seat, prompt, cliVersion, executable, model, resume = null, newSessionId, verified = verifiedVersions }) {
+export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable, model, resume = null, newSessionId, verified = verifiedVersions }) {
   if (!executable) fail(409, `${seat.engine} is not installed on this computer`);
   if (seat.model && !model) fail(409, `Model ${seat.model} is not offered by ${seat.engine} here; pick another model`);
   const profile = launchProfiles[seat.engine];
   if (!profile) return manual(`Council can't start ${seat.engine} yet: start it yourself and paste the prompt`);
-  const checks = verified[seat.engine] ?? { launch: [], resume: [] };
-  if (!matches(cliVersion, checks.launch))
-    return manual(`${seat.engine} ${cliVersion || "(unknown version)"} hasn't been tested for starting in Council yet: start it yourself and paste the prompt`);
+  const checks = verified[seat.engine] ?? { baseline: null, resume: [] };
+  const running = `${seat.engine} ${cliVersion || "(unknown version)"}`;
+  if (!checks.baseline)
+    return manual(`Council hasn't tested starting ${seat.engine} yet: start it yourself and paste the prompt`);
   // Windows: Council never runs a shell, so a .cmd/.bat shim it can't resolve is manual.
   if (/\.(cmd|bat)$/i.test(executable.path || executable.command))
     return manual(`${seat.engine} is installed as a command shim that Council won't run through a shell: start it yourself and paste the prompt`);
   if (typeof prompt !== "string" || !prompt || prompt.startsWith("-")) fail(500, "Invalid first prompt");
   const resumeId = resume?.nativeSessionId && matches(cliVersion, checks.resume) ? resume.nativeSessionId : null;
   const sessionId = !resumeId && profile.choosesSessionId ? newSessionId : null;
-  const args = profile.args({
-    cwd: seat.cwd, model: seat.model ? model.resolvedModel || seat.model : "", effort: seat.effort || "", prompt, sessionId, resumeId,
-  });
+  const chosen = { cwd: seat.cwd, model: seat.model ? model.resolvedModel || seat.model : "", effort: seat.effort || "", prompt, sessionId, resumeId };
+  const missing = profile.flags(chosen).filter((flag) => !hasFlag(helpText, flag));
+  if (missing.length)
+    return manual(`${running}'s help no longer lists ${missing.join(", ")} (tested on ${checks.baseline}): start it yourself and paste the prompt`);
+  const args = profile.args(chosen);
   return {
     mode: "terminal",
     executable: executable.command,
@@ -78,6 +87,7 @@ export function launchPlan({ seat, prompt, cliVersion, executable, model, resume
     cwd: seat.cwd,
     launchMode: resumeId ? "resume" : "fresh",
     requestedNativeId: resumeId || sessionId || null,
+    testedOn: checks.baseline,
   };
 }
 

@@ -311,6 +311,16 @@ export async function channelHttp({
       json(res, 200, await channels.launch.renew(id, action.split("/")[1], body.startId));
       return true;
     }
+    if (/^seats\/[a-f0-9-]{36}$/i.test(action) && ["set_lead", "clear_lead"].includes(body.action)) {
+      human();
+      const seatId = action.split("/")[1];
+      const result = body.action === "set_lead" ? channels.lead.set(id, seatId, body) : channels.lead.clear(id, seatId, body);
+      // A replaced Council-started orchestrator's terminal closes after the change commits.
+      const replaced = result.closeSeat && terminalHost.get(id, result.closeSeat);
+      if (replaced) await terminalHost.close(id, result.closeSeat, replaced.launchId).catch(() => {});
+      json(res, 200, { seat: result.seat, snapshot: channels.snapshot(id) });
+      return true;
+    }
     if (action === "seats" || /^seats\/[a-f0-9-]{36}$/i.test(action)) {
       human();
       const create = action === "seats";
@@ -423,6 +433,10 @@ export async function channelHttp({
       result = channels.orchestrator(id, body.agentId);
     } else if (action === "launch") {
       human();
+      // Never two orchestrators: a seat that is the orchestrator lead is replaced only on confirmation.
+      const { closeSeat } = channels.lead.hiddenLaunch(id, body.replace);
+      const replaced = closeSeat && terminalHost.get(id, closeSeat);
+      if (replaced) await terminalHost.close(id, closeSeat, replaced.launchId).catch(() => {});
       result = await sessions.launch(id, body);
     } else if (action === "end") {
       human();

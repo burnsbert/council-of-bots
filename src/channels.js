@@ -24,6 +24,7 @@ import { SessionIdentityResolver, knownIdentityValue, identityRequest } from "./
 import { channelFolder } from "./session-access.js";
 import { mkdirSync } from "node:fs";
 import { ChannelLaunch } from "./channel-launch.js";
+import { ChannelLead } from "./channel-lead.js";
 import { periodInstructions } from "./channel-period-guidance.js";
 
 const hash = (value) =>
@@ -156,6 +157,7 @@ export class Channels extends EventEmitter {
         this.periods = new ChannelPeriods(this);
         this.seats = new ChannelSeats(this);
         this.launch = new ChannelLaunch(this);
+        this.lead = new ChannelLead(this);
         this.seats.backfill();
       });
       // External memberships survive a restart. Managed bridge credentials do
@@ -441,6 +443,11 @@ export class Channels extends EventEmitter {
     const { orchestratorId } = this.channel(id);
     const orchestrator = orchestratorId && this.get("SELECT id FROM agents WHERE id=? AND channelId=? AND leftAt IS NULL", orchestratorId, id);
     if (orchestrator && this.periods.grant(id, orchestrator.id)) return orchestrator.id;
+    // The member bound to the lead seat (contract section 2): a directed lead, or an
+    // orchestrator seat's member before it is assigned.
+    const lead = this.get(`SELECT b.agentId FROM channels c JOIN channel_period_bindings b ON b.seatId=c.leadSeatId AND b.revokedAt IS NULL
+      JOIN agents a ON a.id=b.agentId AND a.leftAt IS NULL WHERE c.id=?`, id);
+    if (lead && this.periods.grant(id, lead.agentId)) return lead.agentId;
     return this.get(`SELECT a.id FROM agents a JOIN channel_period_bindings b ON b.agentId=a.id AND b.revokedAt IS NULL
       WHERE a.channelId=? AND a.leftAt IS NULL ORDER BY a.joinedAt,a.rowid LIMIT 1`, id)?.id ?? null;
   }

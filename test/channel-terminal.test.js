@@ -150,7 +150,12 @@ async function fixture(t, tree = false) {
       "déjà ☃",
     ],
     cwd,
-    env: { PATH: process.env.PATH, TERM: "xterm-256color" },
+    env: {
+      PATH: process.env.PATH,
+      TERM: "xterm-256color",
+      // Windows Node 24 needs SystemRoot for crypto initialization in the PTY.
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+    },
   };
   const started = await app.terminalHost.start(args);
   await until(() => existsSync(report) && readFileSync(report, "utf8"));

@@ -105,6 +105,13 @@ export class TerminalScreen {
     for (let i = 0; i < this.term.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? "");
     return rows;
   }
+  // Keep cell styling for prompts where placeholder text looks like a draft.
+  visibleCursor() {
+    if (this.term._core.coreService.isCursorHidden) return null;
+    const buffer = this.term.buffer.active;
+    const row = buffer.baseY + buffer.cursorY;
+    return { row: row - buffer.viewportY, column: buffer.cursorX, line: buffer.getLine(row) };
+  }
   frames() {
     if (!this.saved)
       fail(

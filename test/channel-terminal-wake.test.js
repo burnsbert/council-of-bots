@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
 import { claimSeat } from "../src/channel-access.js";
+import { TerminalScreen } from "../src/channel-terminal-screen.js";
 import { TerminalWake, QUIET_MS, TYPING_MS, RETRY_MS } from "../src/channel-terminal-wake.js";
 
 // A member Council runs in its terminal can't hear the channel once its turn ends.
@@ -16,7 +17,7 @@ const noRealTools = {
 };
 const PROMPT = ["", "● Joined the channel.", "", "────────────", "❯ ", "────────────", "  ? for shortcuts"];
 
-async function fixture(t, { join: joinSeat = true, folder = "" } = {}) {
+async function fixture(t, { join: joinSeat = true, folder = "", codexLead = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "council-wake-"));
   const app = await startServer({ root, port: 0, participantOptions: noRealTools });
   t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
@@ -27,9 +28,16 @@ async function fixture(t, { join: joinSeat = true, folder = "" } = {}) {
     const r = await fetch(`${app.url}/api/channels/${id}${path}`, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + app.control, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return r.json();
   };
-  const seat = await call("/seats", { name: "Ada", engine: "claude", ...(folder ? { requestedCwd: folder } : {}) });
-  const start = (await call("/seats/start", { requestId: "s", seatIds: [seat.id] })).results[0];
-  const joined = joinSeat ? await claimSeat({ joinFile: c.launch.joinFile(start.startId), engine: "claude", sessionName: "ada", actualCwd: seat.cwd }) : null;
+  const engine = codexLead ? "codex" : "claude";
+  const seat = await call("/seats", { name: "Ada", engine, ...(folder ? { requestedCwd: folder } : {}) });
+  if (codexLead) {
+    c.lead.set(id, seat.id, { leadKind: "orchestrator", version: seat.version });
+    c.launch.tools = async () => ({ executable: { command: "/fake/codex", args: [] }, version: "codex-cli 0.177.3", help: async () => "--dangerously-bypass-approvals-and-sandbox -C" });
+    c.terminalHost = { available: () => ({ available: true }), start() {} };
+  }
+  const start = (await call("/seats/start", { requestId: "s", seatIds: [seat.id], suggestTeam: codexLead })).results[0];
+  if (codexLead) assert.equal(start.mode, "terminal");
+  const joined = joinSeat ? await claimSeat({ joinFile: c.launch.joinFile(start.startId), engine, sessionName: "ada", actualCwd: seat.cwd }) : null;
   const agentId = joined?.self.id;
   if (joined) c.run("UPDATE agents SET readThrough=(SELECT MAX(id) FROM channel_events WHERE channelId=?) WHERE id=?", id, agentId);
   let clock = 1_000_000;
@@ -49,7 +57,7 @@ test("an idle terminal member is woken once for something new addressed to it, w
   c.message(id, null, { text: "Ada, please start", to: agentId });
   tick();
   assert.equal(writes.length, 2, JSON.stringify(writes));
-  assert.match(writes[0], /^Council: new activity in .*Wake.*Read it: curl -sS http:\/\/127\.0\.0\.1:\d+\/r\/\S+$/);
+  assert.match(writes[0], /^Council: new activity in .*Wake.*Read it: curl(?:\.exe)? -sS http:\/\/127\.0\.0\.1:\d+\/r\/\S+$/);
   assert.doesNotMatch(writes[0], /[\r\n]/, "one line, then Enter on its own");
   assert.equal(writes[1], "\r");
   tick(QUIET_MS);
@@ -108,8 +116,55 @@ test("Council doesn't wake a member for its own posts or for others' DMs, nor on
   assert.equal(writes.length, 0, "its own alert helper rings it");
 });
 
+test("a Codex orchestrator waiting after its proposal wakes for a join and then a Human DM", async (t) => {
+  const { c, id, agentId, run, tick, writes, read } = await fixture(t, { codexLead: true });
+  assert.equal(c.channel(id).orchestratorId, agentId);
+  assert.equal(c.get("SELECT suggestTeam FROM channel_seat_runs WHERE id=?", run.launchId).suggestTeam, 1);
+  c.proposals.resolve = async () => {};
+  const { proposal } = await c.proposals.propose(id, c.agent(id, agentId), {
+    ...c.periods.grant(id, agentId), members: [{ engine: "codex", roles: ["Builder"] }],
+  });
+  const worker = c.seats.create(id, proposal.members[0]);
+  c.proposals.close(id, proposal.id, { action: "close", version: proposal.version, outcome: "applied" });
+  read();
+  const screen = new TerminalScreen(() => {});
+  run.screen = screen;
+  t.after(() => screen.dispose());
+  const draw = (text, column = 3, footer = "") => screen.write(
+    `\x1b[2J\x1b[HWaiting for Start.\r\n────────────\r\n› ${text}\x1b[0m\r\n────────────\r\n${footer}\x1b[3;${column}H`);
+  const hint = "\x1b[2mAsk Codex to do anything";
+  await draw(hint);
+  tick();
+  tick(QUIET_MS);
+  assert.deepEqual(writes, [], "nothing to do before Start");
+  const start = await c.launch.startSeat(id, worker.id, "start-worker");
+  await claimSeat({ joinFile: c.launch.joinFile(start.startId), engine: "codex", sessionName: "worker", actualCwd: worker.cwd });
+  for (const args of [
+    ["Ask Codex to do anything"], ["draft"], ["draft", 3, "› "],
+    [hint, 7], [hint, 3, "Enter to confirm"], ["\x1b[?25l" + hint],
+  ]) {
+    await draw(...args);
+    tick();
+    tick(QUIET_MS);
+    assert.deepEqual(writes, [], "leave drafts, other cursor positions and menus alone");
+  }
+  await draw("\x1b[?25h" + hint);
+  tick();
+  tick(QUIET_MS);
+  assert.equal(writes.length, 2, "dim placeholder at the input cursor is empty");
+  assert.equal(writes[1], "\r");
+  const response = await fetch(writes[0].split(" ").at(-1));
+  assert.ok((await response.text()).includes(`${worker.name} joined`));
+  tick(RETRY_MS);
+  assert.equal(writes.length, 2, "no repeat after reading");
+  c.message(id, null, { text: "Next steps?", to: agentId });
+  await draw("");
+  tick();
+  tick(QUIET_MS);
+  assert.equal(writes.length, 4, "a plain empty prompt still works");
+});
+
 test("a real terminal screen reads as plain rows, and an empty Claude prompt counts as ready", async () => {
-  const { TerminalScreen } = await import("../src/channel-terminal-screen.js");
   const { readyForInput } = await import("../src/channel-terminal-wake.js");
   const screen = new TerminalScreen(() => {});
   try {
@@ -178,7 +233,7 @@ test("an idle terminal member is woken when the Human stops with a retro, and th
   c.periods.stop(id, { periodId: c.periods.currentId(id), retro: true });
   tick();
   assert.equal(writes.length, 2, "the stop rings an idle member");
-  const url = writes[0].match(/curl -sS (\S+)/)[1];
+  const url = writes[0].match(/curl(?:\.exe)? -sS (\S+)/)[1];
   const text = await (await fetch(url)).text();
   assert.match(text, /stopping the project/);
   assert.match(text, /wentWell.*wentPoorly.*councilIssues.*suggestion/s);

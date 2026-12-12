@@ -26,8 +26,21 @@ export function typedByHuman(data) {
 }
 
 // The screen shows an empty input prompt and isn't asking anything.
-export function readyForInput(lines) {
-  return !lines.some((line) => QUESTION.test(line)) && lines.some((line) => EMPTY_PROMPT.test(line));
+export function readyForInput(lines, engine, screen) {
+  if (lines.some((line) => QUESTION.test(line))) return false;
+  if (engine !== "codex") return lines.some((line) => EMPTY_PROMPT.test(line));
+
+  // Codex 0.177.3 draws a dim hint in the empty composer. A user can type
+  // those exact words too, so require the input cursor and the hint styling.
+  const cursor = screen?.visibleCursor?.();
+  if (!cursor) return false;
+  const prompt = lines[cursor.row]?.trimEnd();
+  if (EMPTY_PROMPT.test(prompt)) return true;
+  if (cursor.column !== 2 || prompt !== "› Ask Codex to do anything") return false;
+  for (let i = cursor.column; i < prompt.length; i++) {
+    if (prompt[i] !== " " && !cursor.line.getCell(i)?.isDim()) return false;
+  }
+  return true;
 }
 
 export class TerminalWake {
@@ -81,7 +94,8 @@ export class TerminalWake {
     // Idle means the text on screen hasn't changed for a while. An idle CLI still
     // sends output (it repaints), so output alone can't tell; a working one's
     // spinner and timer change the text.
-    const shown = run.screen.lines().join("\n");
+    const lines = run.screen.lines();
+    const shown = lines.join("\n");
     if (shown !== run.seenScreen) { run.seenScreen = shown; run.screenAt = now; }
     if (now - (run.screenAt ?? now) < QUIET_MS) return "busy";
     if (now - (run.lastInputAt ?? 0) < TYPING_MS) return "typing";
@@ -97,7 +111,7 @@ export class TerminalWake {
     const repeat = !fresh && last && member.readThrough < last.through && last.tries < 2 && now - last.at >= RETRY_MS;
     if (!target) return "nothing new";
     if (!fresh && !repeat) return "rang";
-    if (!readyForInput(run.screen.lines())) return "screen";
+    if (!readyForInput(lines, member.engine, run.screen)) return "screen";
     const readUrl = `${c.origin?.() ?? ""}/r/${c.readKey(member)}`;
     run.child.write(alertNotice(channel.title, target, readUrl));
     this.later(() => { if (!run.finished && !run.childEnded) run.child.write("\r"); });

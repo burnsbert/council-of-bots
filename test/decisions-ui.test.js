@@ -39,3 +39,13 @@ test("a decision the orchestrator adopted shows its review, and others show none
   assert.equal(reviewLine({ review: { by: "o", text: "Checked the tests. Risk: none left." } }, name), "Reviewed by Orchestrator before agreeing: Checked the tests. Risk: none left.");
   assert.equal(reviewLine({}, name), null);
 });
+
+test("a decision shows when it was proposed, came into force, and ended", async () => {
+  const { decisionTimes } = await import("../web/channel-decisions.js");
+  const fmt = (ms) => `t${ms}`;
+  assert.equal(decisionTimes({ status: "proposed", proposal: { proposedAt: 2 }, history: [] }, fmt), "Proposed t2");
+  assert.equal(decisionTimes({ status: "active", current: { acceptedAt: 4 }, history: [] }, fmt), "Decided t4");
+  assert.equal(decisionTimes({ status: "active", current: { acceptedAt: 4 }, proposal: { proposedAt: 6 }, history: [] }, fmt), "Decided t4 · change proposed t6");
+  assert.equal(decisionTimes({ status: "retired", history: [{ acceptedAt: 4, endedAt: 8 }] }, fmt), "Decided t4 · retired t8");
+  assert.equal(decisionTimes({ status: "retired", overruledBy: "human", history: [{ acceptedAt: 4, endedAt: 8 }] }, fmt), "Decided t4 · overruled t8");
+});

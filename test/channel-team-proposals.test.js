@@ -12,7 +12,7 @@ const noRealTools = {
   catalog: { list: async () => realToolReached("tool catalog"), resolve: async () => realToolReached("tool catalog"), public: (engines) => engines },
   sessionFactory: () => realToolReached("agent session factory"),
 };
-import { orchestratorName } from "../src/settings.js";
+import { orchestratorName, saveSettings } from "../src/settings.js";
 
 // The lead's team proposal (team-setup-contract.md section 6). The tool catalog
 // is a fake; nothing starts.
@@ -53,7 +53,7 @@ test("the lead proposes a team with its grant; a new proposal supersedes the ope
   assert.equal(first.status, 200, JSON.stringify(first.data));
   const proposal = first.data.proposal;
   assert.equal(proposal.state, "open");
-  assert.deepEqual(proposal.members.map((m) => [m.name, !!m.folderMissing]), [["Ada", false], ["Ben", true]]);
+  assert.deepEqual(proposal.members.map((m) => [m.name, !!m.folderMissing]), [["Alice", false], ["Benjamin", true]], "named from Claude Code's list");
   const event = c.all("SELECT payload FROM channel_events WHERE channelId=? AND type='team.proposed'", id).map((e) => JSON.parse(e.payload));
   assert.deepEqual(event, [{ proposalId: proposal.id, seatId: proposal.seatId, count: 2 }]);
 
@@ -69,13 +69,13 @@ test("the lead proposes a team with its grant; a new proposal supersedes the ope
 
 test("every entry is validated and a refusal names it", async (t) => {
   const { c, id, root, entry, propose, call } = await fixture(t);
-  await call("/seats", { name: "Taken", engine: "claude" });
+  await call("/seats", { name: "Alice", engine: "claude" });
   const refused = async (members) => { const r = await propose(members); assert.equal(r.status, 400, JSON.stringify(r.data)); return r.data.error; };
   assert.match(await refused([]), /at least one/i);
-  assert.match(await refused([entry("Ada"), entry("ada")]), /Ada|ada/);
-  assert.match(await refused([entry("Taken")]), /Taken/);
-  assert.match(await refused([entry("Otto")]), /Otto/);
-  assert.match(await refused([entry(orchestratorName(c.root))]), /orchestrator/i);
+  const names = async (members) => (await propose(members)).data.proposal.members.map((m) => m.name);
+  assert.deepEqual(await names([entry("Benjamin"), entry("benjamin")]), ["Benjamin", "Chloe"], "a name used twice is replaced");
+  assert.deepEqual(await names([entry("Alice")]), ["Benjamin"], "a name a seat holds is replaced");
+  assert.deepEqual(await names([entry(orchestratorName(c.root))]), ["Benjamin"]);
   assert.match(await refused([entry("Ada", { model: "gpt" })]), /Ada.*model/i);
   assert.match(await refused([entry("Ada", { effort: "max" })]), /Ada.*thinking/i);
   assert.match(await refused([entry("Ada", { engine: "codex" })]), /Ada.*codex/i);
@@ -83,9 +83,9 @@ test("every entry is validated and a refusal names it", async (t) => {
   assert.match(await refused([entry("Ada", { instructions: "x".repeat(12001) })]), /Ada.*instructions/i);
   assert.match(await refused([entry("Ada", { requestedCwd: "relative/path" })]), /Ada.*folder/i);
   // 12 agents fit: two members and one seat are here, so nine more fit.
-  const names = ["Abe", "Bea", "Cal", "Dee", "Eli", "Fay", "Gus", "Hal", "Ivy", "Jay"];
-  assert.match(await refused(names.map((n) => entry(n))), /9/);
-  assert.equal((await propose(names.slice(0, 9).map((n) => entry(n)))).status, 200);
+  const ten = ["Abe", "Bea", "Cal", "Dee", "Eli", "Fay", "Gus", "Hal", "Ivy", "Jay"];
+  assert.match(await refused(ten.map((n) => entry(n))), /9/);
+  assert.equal((await propose(ten.slice(0, 9).map((n) => entry(n)))).status, 200);
   void root; void id;
 });
 
@@ -115,4 +115,26 @@ test("the Human closes a proposal and asks the lead again; the route and MCP too
   assert.ok(isSupportedChannelPath("/team/proposals"));
   const { channelToolDefinitions: channelTools } = await import("../src/channel-bound-mcp.js");
   assert.ok(channelTools.some((tool) => tool.name === "channel_team_propose" && tool.action === "/team/proposals"));
+});
+
+test("Council names proposed members from the Human's name lists for each tool, keeping a name the lead took from them", async (t) => {
+  const { c, root, entry, propose } = await fixture(t);
+  saveSettings(root, { nameLists: { claude: "philosophers" }, randomizeNames: false });
+  const named = await propose([entry("Builder"), entry("Kant"), entry("")]);
+  assert.equal(named.status, 200, JSON.stringify(named.data));
+  assert.deepEqual(named.data.proposal.members.map((m) => m.name), ["Socrates", "Kant", "Plato"],
+    "a name not on the list is replaced in list order; one from the list is kept; a blank one is filled");
+  saveSettings(root, { randomizeNames: true });
+  c.random = () => 0.99;
+  const random = await propose([entry("Builder")]);
+  assert.deepEqual(random.data.proposal.members.map((m) => m.name), ["Kierkegaard"], "Random names picks at random from the list");
+});
+
+test("an invited session isn't given the name of a member who hasn't started yet", async (t) => {
+  const { c, id, root, call } = await fixture(t);
+  saveSettings(root, { randomizeNames: false });
+  assert.equal((await call("/seats", { name: "Chloe", engine: "claude" })).status, 201); // the name the next invited Claude session would get
+  const invited = c.join(id, { invite: c.channel(id).invite, engine: "claude-code", sessionName: "s1" });
+  assert.notEqual(invited.self.name, "Chloe", "Chloe is kept for the member who hasn't started");
+  assert.doesNotThrow(() => c.validName(id, "Chloe"), "so that member can still join under its name");
 });

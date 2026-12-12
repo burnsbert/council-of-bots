@@ -148,7 +148,7 @@ test("a quick wrap-up saved twice keeps the earlier notes it didn't repeat", asy
 test("the report counts agent starts: a replaced unused start isn't a failure", async (t) => {
   const { c, id, alice, bob, call, periodId } = await fixture(t);
   c.launch.tools = async () => ({ executable: { command: "/fake/claude", args: [], path: "/fake/claude" }, version: "2.1.345", models: [], help: async () => "" });
-  c.launch.verified = { claude: { baseline: null, resume: [] } };
+  c.terminalHost.available = () => ({ available: false, reason: "Council terminals are off in this test" });
   const ada = (await call("/seats", { name: "Ada", engine: "claude" })).data, ben = (await call("/seats", { name: "Ben", engine: "claude" })).data;
   await call("/seats/start", { requestId: "r1", seatIds: [ada.id, ben.id] });
   const again = (await call("/seats/start", { requestId: "r2", seatIds: [ada.id] })).data.results[0];

@@ -10,9 +10,9 @@ const seat = (over = {}) => ({
   id: "6f1d1b8e-0000-4000-8000-000000000001", name: "Ada", roles: ["Front End"], instructions: "Build the panel.",
   engine: "claude", model: "opus", effort: "high", cwd: "/tmp/projet café partagé", ...over,
 });
-const verified = { claude: { baseline: "2.1.345", resume: ["2.1."] }, codex: { baseline: "0.176.0", resume: [] } };
-const claudeHelp = "  --model <model>\n  --effort <level>\n  --session-id <uuid>\n  -r, --resume [value]";
-const codexHelp = "  -C, --cd <DIR>\n  -m, --model <MODEL>\n  -c, --config <key=value>";
+const verified = { claude: { resume: ["2.1."] }, codex: { resume: [] } };
+const claudeHelp = "  --model <model>\n  --effort <level>\n  --session-id <uuid>\n  -r, --resume [value]\n  --dangerously-skip-permissions  Bypass all permission checks.";
+const codexHelp = "  -C, --cd <DIR>\n  -m, --model <MODEL>\n  -c, --config <key=value>\n      --dangerously-bypass-approvals-and-sandbox";
 const exe = (path = "/usr/local/bin/claude") => ({ command: path, args: [], path });
 const plan = ({ seat: seatOver, ...over } = {}) => launchPlan({
   seat: seat(seatOver), prompt: "You are Ada.", cliVersion: "2.1.345", helpText: claudeHelp, executable: exe(), verified,
@@ -24,33 +24,40 @@ test("Claude Code starts in the seat folder with its model, effort and a Council
   assert.equal(p.mode, "terminal");
   assert.equal(p.cwd, "/tmp/projet café partagé");
   assert.equal(p.executable, "/usr/local/bin/claude");
-  assert.deepEqual(p.argv, ["--model", "claude-opus-5-5", "--effort", "high", "--session-id", "11111111-2222-4333-8444-555555555555", "You are Ada."]);
+  // Members start in yolo mode: a permission prompt would leave them waiting unseen.
+  assert.deepEqual(p.argv, ["--dangerously-skip-permissions", "--model", "claude-opus-5-5", "--effort", "high", "--session-id", "11111111-2222-4333-8444-555555555555", "You are Ada."]);
   assert.equal(p.requestedNativeId, "11111111-2222-4333-8444-555555555555");
   assert.equal(p.launchMode, "fresh");
 });
 
 test("a seat left on the tool's default model passes no model flag; that is the Human's choice, not a substitute", () => {
   const p = plan({ seat: { model: "", effort: "" }, model: null });
-  assert.deepEqual(p.argv, ["--session-id", "11111111-2222-4333-8444-555555555555", "You are Ada."]);
+  assert.deepEqual(p.argv, ["--dangerously-skip-permissions", "--session-id", "11111111-2222-4333-8444-555555555555", "You are Ada."]);
 });
 
 test("Codex gets -C, -m and the reasoning effort, with argv kept as an array", () => {
   const p = plan({ seat: { engine: "codex", model: "gpt-5.5", effort: "high" }, cliVersion: "0.176.0", helpText: codexHelp, executable: exe("/opt/codex"), model: { resolvedModel: "gpt-5.5" } });
   assert.equal(p.mode, "terminal");
-  assert.deepEqual(p.argv, ["-C", "/tmp/projet café partagé", "-m", "gpt-5.5", "-c", "model_reasoning_effort=high", "You are Ada."]);
+  // Yolo: no approvals and no sandbox, so it never waits on a prompt and can reach Council on 127.0.0.1.
+  assert.deepEqual(p.argv, ["--dangerously-bypass-approvals-and-sandbox", "-C", "/tmp/projet café partagé", "-m", "gpt-5.5", "-c", "model_reasoning_effort=high", "You are Ada."]);
+  const plain = plan({ seat: { engine: "codex", model: "", effort: "" }, cliVersion: "0.177.1", helpText: codexHelp, executable: exe("/opt/codex"), model: null });
+  assert.deepEqual(plain.argv.slice(0, 1), ["--dangerously-bypass-approvals-and-sandbox"], "even with no thinking level set");
+  assert.equal(plan({ seat: { engine: "codex", model: "", effort: "" }, cliVersion: "0.177.1", helpText: codexHelp.replace("--dangerously-bypass-approvals-and-sandbox", ""), model: null }).mode, "manual", "a Codex without the yolo flag would stop at prompts");
+  const agy = plan({ seat: { engine: "antigravity", model: "", effort: "" }, cliVersion: "1.5.29", helpText: "  -i, --interactive\n  --dangerously-skip-permissions  Auto-approve", model: null });
+  assert.deepEqual(agy.argv.slice(0, 2), ["--dangerously-skip-permissions", "-i"]);
   assert.equal(p.requestedNativeId, null);
 });
 
-test("a newer version starts in a terminal while its help still lists the profile's flags; a missing flag or no baseline is manual", () => {
+test("any version starts in a terminal while its help lists the profile's flags; a missing flag is manual", () => {
   const newer = plan({ cliVersion: "2.2.0" });
   assert.equal(newer.mode, "terminal");
-  assert.equal(newer.testedOn, "2.1.345");
   const dropped = plan({ cliVersion: "2.2.0", helpText: claudeHelp.replace("--effort", "--thinking") });
   assert.equal(dropped.mode, "manual");
   assert.match(dropped.reason, /--effort/);
   assert.match(dropped.reason, /2\.2\.0/);
   assert.equal(plan({ helpText: "" }).mode, "manual");
-  assert.equal(plan({ verified: { claude: { baseline: null, resume: [] } } }).mode, "manual", "no live start tested yet");
+  assert.equal(plan({ verified: {} }).mode, "terminal", "no tested version is needed");
+  assert.equal(plan({ seat: { engine: "codex", model: "", effort: "high" }, cliVersion: "0.177.1", helpText: codexHelp, model: null, verified: {} }).mode, "terminal", "Codex starts in a terminal too");
   assert.equal(plan({ seat: { effort: "" }, helpText: claudeHelp.replace("--effort", "--thinking") }).mode, "terminal", "only flags this seat uses are required");
   const agy = plan({ seat: { engine: "antigravity", model: "", effort: "" }, cliVersion: "1.5.28", model: null });
   assert.equal(agy.mode, "manual");
@@ -76,7 +83,7 @@ test("a missing tool or an unknown model blocks only this seat, and nothing is s
 test("exact resume only for a version verified for resume and a confirmed native ID", () => {
   const resumed = plan({ resume: { nativeSessionId: "99999999-2222-4333-8444-555555555555" } });
   assert.equal(resumed.launchMode, "resume");
-  assert.deepEqual(resumed.argv, ["--model", "claude-opus-5-5", "--effort", "high", "--resume", "99999999-2222-4333-8444-555555555555", "You are Ada."]);
+  assert.deepEqual(resumed.argv, ["--dangerously-skip-permissions", "--model", "claude-opus-5-5", "--effort", "high", "--resume", "99999999-2222-4333-8444-555555555555", "You are Ada."]);
   assert.equal(resumed.requestedNativeId, "99999999-2222-4333-8444-555555555555");
   const codex = plan({ seat: { engine: "codex", model: "gpt-5.5" }, cliVersion: "0.176.0", helpText: codexHelp, executable: exe("/opt/codex"), model: { resolvedModel: "gpt-5.5" }, resume: { nativeSessionId: "abc" } });
   assert.equal(codex.launchMode, "fresh");
@@ -116,11 +123,11 @@ test("every argument of every profile, fresh or resumed, stays within the limit 
   assert.ok(ARG_LIMIT < 900 && ARG_LIMIT >= 700);
   const prompt = joinPrompt({ seat: seat(longSeat), joinFile: longJoin, command: longCommand });
   const folder = "/Users/sömeone/プロジェクト/共有フォルダー/projet café partagé/" + "ünïcødé-".repeat(20);
-  const all = { claude: { baseline: "2.1.345", resume: ["2.1."] }, codex: { baseline: "0.176.0", resume: ["0.176."] }, antigravity: { baseline: "1.5.28", resume: ["1.5."] } };
+  const all = { claude: { resume: ["2.1."] }, codex: { resume: ["0.176."] }, antigravity: { resume: ["1.5."] } };
   const shapes = {
     claude: {},
     codex: { cliVersion: "0.176.0", helpText: codexHelp, model: { resolvedModel: "gpt-5.5" }, seatModel: "gpt-5.5" },
-    antigravity: { cliVersion: "1.5.28", helpText: "  -i, --interactive\n  --model <m>\n  --conversation <id>", model: { resolvedModel: "gemini-3" }, seatModel: "gemini-3" },
+    antigravity: { cliVersion: "1.5.28", helpText: "  -i, --interactive\n  --model <m>\n  --conversation <id>\n  --dangerously-skip-permissions", model: { resolvedModel: "gemini-3" }, seatModel: "gemini-3" },
   };
   let checked = 0;
   for (const [engine, { seatModel = "opus", ...over }] of Object.entries(shapes))

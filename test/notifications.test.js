@@ -119,6 +119,8 @@ test("alerts target only incoming broadcasts and own DMs without read receipts",
   const { channels, id, add } = store(t);
   const alice = add("Alice"),
     bob = add("Bob");
+  // Alice leads, so Bob joining is news for her; this test is about messages.
+  channels.run("UPDATE agents SET readThrough=(SELECT MAX(id) FROM channel_events WHERE channelId=?) WHERE id=?", id, alice.self.id);
   const agent = channels.agent(id, alice.self.id);
   const reg = channels.notifications.register(agent, {
     engine: "antigravity",

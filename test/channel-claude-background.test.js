@@ -67,7 +67,7 @@ test("status comes from Claude's lists by exact ID: unknown state words stay run
 });
 
 test("the background plan is off on any OS without a baseline, and falls back for shims, missing flags and long arguments", () => {
-  const helpText = "  --bg, --background\n  --model <m>\n  --effort <e>\n  --session-id <uuid>\n  agents [options]\n  attach <id|name>\n  stop|kill <id>";
+  const helpText = "  --bg, --background\n  --dangerously-skip-permissions\n  --model <m>\n  --effort <e>\n  --session-id <uuid>\n  agents [options]\n  attach <id|name>\n  stop|kill <id>";
   const seat = { engine: "claude", cwd: "/w", model: "opus", effort: "high" };
   const base = { seat, prompt: "Join first", cliVersion: "2.1.345", helpText, executable: { command: "/x/claude", args: [] }, model: { resolvedModel: "opus" }, newSessionId: SID, platform: "darwin" };
   const on = { darwin: { baseline: "2.1.345", resume: [] }, linux: { baseline: null, resume: [] }, win32: { baseline: null, resume: [] } };
@@ -116,6 +116,7 @@ const noRealTools = {
   sessionFactory: () => { throw new Error("real session factory reached"); },
 };
 const help = `  --bg, --background   Start the session in the background
+  --dangerously-skip-permissions
   --model <m>
   --effort <e>
   --session-id <uuid>
@@ -132,7 +133,6 @@ async function fixture(t, { on = true } = {}) {
   c.launch.tools = async (engine) => engine === "claude"
     ? { executable: { command: "/fake/claude", args: [], path: "/fake/claude" }, version: "2.1.345", models: [{ id: "opus" }], help: async () => help }
     : { executable: null };
-  c.launch.verified = { claude: { baseline: null, resume: [] } };
   c.launch.backgroundVerified = { [process.platform]: { baseline: on ? "2.1.345" : null, resume: [] } };
   const bg = c.terminalHost.background, fake = fakeClaude();
   bg.cli = fake.cli;
@@ -165,12 +165,12 @@ test("switched off, a claude seat never plans the background host; switched on, 
   const off = await fixture(t, { on: false });
   assert.notEqual((await off.c.launch.planSeat(off.id, off.ada.id)).mode, "claude_bg");
   const preview = (await off.call(`/seats/start-preview?seatIds=${off.ada.id}`)).data.seats[0];
-  assert.equal(preview.mode, "manual", "the preview never mentions the background host while it's off");
+  assert.notEqual(preview.mode, "claude_bg", "the preview never mentions the background host while it's off");
   const on = await fixture(t);
   const planned = await on.c.launch.planSeat(on.id, on.ada.id);
   assert.equal(planned.mode, "claude_bg");
-  assert.deepEqual(planned.plan.argv.slice(0, 6), ["--bg", "--model", "opus", "--effort", "high", "--session-id"]);
-  assert.equal(planned.plan.argv[6], planned.plan.requestedNativeId);
+  assert.deepEqual(planned.plan.argv.slice(0, 7), ["--bg", "--dangerously-skip-permissions", "--model", "opus", "--effort", "high", "--session-id"]);
+  assert.equal(planned.plan.argv[7], planned.plan.requestedNativeId);
   on.c.launch.tools = async () => ({ executable: { command: "/fake/claude", args: [], path: "/fake/claude" }, version: "2.1.345", models: [{ id: "opus" }],
     help: async () => help.replace(/^ {2}attach.*$/m, "") });
   on.c.launch.helpCache.clear();

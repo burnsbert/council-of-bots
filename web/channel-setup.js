@@ -34,6 +34,23 @@ export function startable(seat, agents = []) {
 }
 // The "Bring your agents into this channel" banner is for a channel with no team
 // yet: once a seat is planned, or a member other than the orchestrator is active, it goes.
+// An empty channel the Human invites existing sessions to has no team setup.
+// After Start team: the window closes with the results as a toast, and opens the
+// first paste-a-command prompt, unless a member failed, which stays on screen.
+export function afterStart(outcomes) {
+  if (outcomes.some((o) => o.kind === "failed")) return { close: false };
+  return { close: true, message: outcomes.map((o) => o.text).join(" "), command: outcomes.find((o) => o.kind === "manual")?.seatId ?? null };
+}
+
+export const teamSetupShown = (channel) => channel?.teamSetup !== 0;
+
+// A member who left keeps its seat (and tasks) until the Human takes it off the team.
+// Without team setup there's nothing to edit, but it can still be removed.
+export function leftMemberActions(seat, channel, readOnly) {
+  if (!seat || seat.retiredAt || readOnly) return [];
+  return teamSetupShown(channel) ? ["edit", "remove"] : ["remove"];
+}
+
 export const inviteWelcome = ({ readOnly, active = [], orchestratorId, seats = [] }) =>
   !readOnly && !active.some((a) => a.id !== orchestratorId) && !seats.some((s) => !s.retiredAt);
 
@@ -44,23 +61,25 @@ export function restartable(seat, agents = []) {
 }
 
 const toolName = (run) => [run.tool, run.version].filter(Boolean).join(" ") || "The tool";
-const testedNote = (r) => (r.testedOn && r.version && r.testedOn !== r.version ? ` (tested on ${r.testedOn}, running ${r.version})` : "");
 
 // What one seat's Start came to. A replay can carry already_running with no mode,
 // so the code decides first.
 export function startOutcome(result, name) {
   if (result.code === "already_running") return { kind: "already_running", text: `${name} is already starting or running.` };
   if (result.code) return { kind: "failed", text: `${name} couldn't start: ${result.error || result.code}` };
-  if (result.mode === "terminal") return { kind: "started", text: `${name} started in a Council terminal${testedNote(result)}.` };
+  if (result.mode === "terminal") return { kind: "started", text: `${name} started in a Council terminal.` };
   if (result.mode === "manual") return { kind: "manual", text: `${name}: ${result.reason || "start it yourself with the command to paste"}.` };
   return { kind: "failed", text: `${name} couldn't start.` };
 }
 
+// Shown before anything starts: members must run unattended, so Council skips their prompts.
+export const YOLO_WARNING = "Council starts members in yolo mode so they can work without you watching their terminals. It skips each tool's permission prompts: Claude Code and Antigravity start with --dangerously-skip-permissions, and Codex with --dangerously-bypass-approvals-and-sandbox. They run commands and change files without asking, Codex runs without its sandbox, and a member's folder doesn't limit what it can reach.";
+
 // Where a member will run, from the start preview, before anything starts.
 export function whereLine(preview) {
-  if (!preview) return "Runs in a Council terminal if its tool has been tested here; otherwise you get a command to paste.";
+  if (!preview) return "Runs in a Council terminal when Council can start its tool; otherwise you get a command to paste.";
   if (preview.code) return `Can't start: ${preview.error || preview.code}`;
-  if (preview.mode === "terminal") return `Runs in a Council terminal, with its own settings and approval prompts${testedNote(preview)}.`;
+  if (preview.mode === "terminal") return "Runs in a Council terminal in yolo mode: it won't ask before running commands or changing files.";
   return preview.reason ? `${preview.reason}.` : "You start it yourself: Council gives you a command and a first prompt to paste.";
 }
 
@@ -78,6 +97,31 @@ export function runLine(run) {
   if (run.state === "closed") return { text: "Session exited", action: "start" };
   if (run.state === "unknown") return { text: "Needs attention: Council can't confirm its process ended", action: null };
   return null;
+}
+
+// A join link lasts this long after Start or Renew (runLine's "10 minutes").
+const JOIN_WINDOW = 10 * 60_000;
+const elapsed = (ms) => { const sec = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, "0")}s`; };
+
+// Step 3 while the lead picks the team: start it, it loads and joins, it chooses.
+// Each stage is done, active (with how long it has taken), waiting or failed.
+export function leadProgress({ name, run, joinedAt = null, now = Date.now() }) {
+  if (!run) return [];
+  const left = run.state === "left";
+  const joined = left || run.state === "joined" || joinedAt != null;
+  const since = run.claimExpiresAt != null ? run.claimExpiresAt - JOIN_WINDOW : null;
+  const manual = run.mode === "manual";
+  const failed = !joined && (run.expired || ["failed", "closed", "unknown"].includes(run.state));
+  const start = manual && !joined
+    ? { label: `Waiting for you to start ${name} with the command to paste`, state: failed ? "failed" : "active", detail: failed || since == null ? "" : elapsed(now - since) }
+    : { label: `${name} started${manual ? "" : " in a Council terminal"}`, state: "done" };
+  const join = joined ? { label: `${name} joined the channel`, state: "done" }
+    : failed ? { label: run.expired ? `${name} didn't join within 10 minutes` : run.state === "failed" ? `${name} couldn't start: ${run.reason || "no reason given"}` : `${name}'s session exited before it joined`, state: "failed" }
+    : { label: `${name} loads and joins the channel`, state: manual ? "waiting" : "active", detail: manual || since == null ? "" : elapsed(now - since) };
+  if (manual && !joined && failed) join.state = "waiting";
+  const choose = left ? { label: `${name} left before choosing the team`, state: "failed" }
+    : { label: `${name} reads the brief and chooses the team`, state: joined ? "active" : "waiting", detail: joined && joinedAt != null ? elapsed(now - joinedAt) : "" };
+  return [start, join, choose];
 }
 
 // The lead's suggestion, as the seats the Human keeps.
@@ -117,9 +161,10 @@ export function createSetupUI({ api, node, getState, getChannelId, getEngines, f
         <p id="setup-lead-engine-help" class="channel-help"></p>
         <details id="setup-lead-more"><summary>Working directory</summary>
           <div class="folder-field"><input id="setup-lead-cwd" placeholder="Blank: a folder Council makes for the lead" spellcheck="false" autocomplete="off" aria-label="Working directory"><button type="button" id="setup-lead-cwd-browse">Browse…</button></div>
-          <p class="channel-help">Where the lead's tool starts. Its own settings and approval prompts apply there, as if you had started it in that folder yourself.</p>
+          <p class="channel-help">Where the lead's tool starts. Its own settings apply there, as if you had started it in that folder yourself, but its permission prompts are skipped.</p>
         </details>
         <p class="channel-help">${whereLine()}</p>
+        <p class="setup-warning" role="note">${YOLO_WARNING}</p>
         <p id="setup-error-1" class="setup-error" role="alert" tabindex="-1" hidden></p>
         <div class="channel-dialog-actions"><button type="button" data-close="setup-dialog">Cancel</button><button type="submit" id="setup-lead-start" class="primary">Start lead</button></div>
       </form>
@@ -137,11 +182,14 @@ export function createSetupUI({ api, node, getState, getChannelId, getEngines, f
       <form id="setup-step-3" class="setup-page" data-step="3" hidden>
         <h3>The team</h3>
         <p class="setup-current"><span id="setup-team-lead"></span> <button type="button" id="setup-lead-command-3" class="link-button" hidden>Show command</button> <button type="button" id="setup-lead-terminal-3" class="link-button" hidden>Open its terminal</button></p>
+        <ol id="setup-lead-progress" class="setup-lead-progress" aria-label="Progress" hidden></ol>
+        <p id="setup-lead-again-row" hidden><button type="button" id="setup-lead-again">Start again</button></p>
         <p id="setup-lead-terminal-help-3" class="channel-help" hidden>Its terminal may be asking something, such as whether to trust its folder. Open it to answer; Set up team brings you back here.</p>
         <p id="setup-suggest-status" class="channel-help" aria-live="polite"></p>
         <ul id="setup-members" class="setup-list" aria-label="Team members"></ul>
         <div class="setup-row"><button type="button" id="setup-add">Add member…</button><button type="button" id="setup-ask-again" hidden>Ask the lead again</button></div>
         <p id="setup-error-3" class="setup-error" role="alert" tabindex="-1" hidden></p>
+        <p class="setup-warning" role="note">${YOLO_WARNING}</p>
         <ul id="setup-results" class="setup-results" aria-live="polite" tabindex="-1" aria-label="Start results"></ul>
         <div class="channel-dialog-actions"><button type="button" id="setup-back-3">Back</button><button type="button" data-close="setup-dialog">Close</button><button type="submit" id="setup-start" class="primary">Start team</button></div>
       </form>
@@ -442,7 +490,7 @@ export function createSetupUI({ api, node, getState, getChannelId, getEngines, f
     // The lead by the name it goes by once joined (an orchestrator takes the Settings name).
     const name = (s.agents || []).find((a) => a.seatId === lead?.id && !a.leftAt)?.name || lead?.name || "the lead";
     const role = leadLabel(lead?.leadKind);
-    const leadLine = lead ? [name, role.toLowerCase() === name.toLowerCase() ? "" : role, runLine(lead.run)?.text || "running"].filter(Boolean).join(" · ") : "";
+    const leadLine = lead ? [name, role.toLowerCase() === name.toLowerCase() ? "" : role, runLine(lead.run)?.text || (lead.run?.state === "left" ? "left the channel" : "running")].filter(Boolean).join(" · ") : "";
     const waitingForPaste = runLine(lead?.run)?.action === "command";
     const inTerminal = lead?.run?.mode === "terminal" && !lead?.agentId && lead.run.state === "starting";
     for (const n of [2, 3]) { $(`setup-lead-terminal-${n}`).hidden = !inTerminal; $(`setup-lead-terminal-help-${n}`).hidden = !inTerminal; }
@@ -465,10 +513,35 @@ export function createSetupUI({ api, node, getState, getChannelId, getEngines, f
       : path !== "suggest" ? "Add the members you want. Nothing starts until Start team."
       : proposal ? `Adding ${name}'s suggestions…`
       : status.dataset.summary != null || others().length ? `${status.dataset.summary ? status.dataset.summary + " " : ""}Change or remove anyone, or add more, then press Start team.`
-      : leadJoined ? `Waiting for ${name}'s suggestions. They're added here when they arrive; you can add members yourself meanwhile.`
-      : `Waiting for ${name} to join. It will then suggest the team, and its suggestions are added here.`);
+      : `${name}'s suggestions are added here when they arrive. You can add members yourself meanwhile.`);
+    // Until the suggestions arrive: start, load and join, choose, with the current stage spinning.
+    progressOn = path === "suggest" && !proposal && !everyoneStarted && status.dataset.summary == null && !others().length;
+    renderProgress();
     renderMembers();
   }
+  let progressOn = false;
+  function renderProgress() {
+    const list = $("setup-lead-progress"), lead = leadSeat(), s = state();
+    const agent = (s?.agents || []).find((a) => a.seatId === lead?.id && !a.leftAt);
+    const steps = progressOn ? leadProgress({ name: agent?.name || lead?.name || "the lead", run: lead?.run, joinedAt: agent?.joinedAt ?? null }) : [];
+    list.hidden = !steps.length;
+    const again = steps.some((x) => x.state === "failed") && !!lead && restartable(lead, s?.agents) && !isHalted();
+    $("setup-lead-again-row").hidden = !again;
+    if (again) { $("setup-lead-again").textContent = `Start ${agent?.name || lead.name} again`; $("setup-lead-again").onclick = () => void startOne(lead); }
+    const key = JSON.stringify(steps);
+    if (key === list.dataset.key) return;
+    list.dataset.key = key;
+    list.replaceChildren(...steps.map((step) => {
+      const li = node("li", undefined, `setup-lead-progress-step is-${step.state}`);
+      const icon = node("span", step.state === "done" ? "✓" : step.state === "failed" ? "✕" : "", "setup-lead-progress-icon");
+      icon.setAttribute("aria-hidden", "true");
+      li.append(icon, node("span", step.label), ...(step.detail ? [node("small", step.detail, "setup-lead-progress-time")] : []));
+      if (step.state === "active") li.setAttribute("aria-current", "step");
+      return li;
+    }));
+  }
+  // The running time on the current stage.
+  setInterval(() => { if ($("setup-dialog").open && step === 3 && progressOn) renderProgress(); }, 1000);
 
   // Start team: every member not yet started. The lead is already running.
   $("setup-step-3").onsubmit = async (event) => {
@@ -479,6 +552,13 @@ export function createSetupUI({ api, node, getState, getChannelId, getEngines, f
     $("setup-start").disabled = true;
     try {
       const outcomes = await start(ids);
+      const done = afterStart(outcomes);
+      if (done.close) {
+        $("setup-dialog").close();
+        toast(done.message);
+        if (done.command) void openCommand(done.command);
+        return;
+      }
       $("setup-results").replaceChildren(...outcomes.map((o) => {
         const li = node("li", o.text, `setup-result is-${o.kind}`);
         if (o.kind === "manual") {

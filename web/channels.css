@@ -917,6 +917,7 @@
 .terminal-who { display: flex; gap: 8px; align-items: center; min-width: 0; flex: 1 1 220px; }
 .terminal-project { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
 .terminal-who select { min-width: 0; flex: 1; }
+.terminal-switch { color: var(--muted); font-size: 13px; }
 .terminal-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .terminal-folder { color: var(--muted); overflow-wrap: anywhere; }
 .terminal-status { font-size: 13px; }
@@ -1009,3 +1010,43 @@
 .start-command-instructions { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; margin: 8px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 12px; }
 .channel-kept-list { margin: 12px 0 0; padding-left: 18px; display: grid; gap: 8px; font-size: 13px; }
 .channel-kept-list code { overflow-wrap: anywhere; user-select: all; }
+
+/* Questions only the Human can answer, pinned above the message box. */
+.channel-human-questions { display: grid; gap: 10px; margin: 0 24px 12px; max-height: 45vh; overflow-y: auto; }
+.channel-human-questions[hidden], .channel-human-questions.is-on-qa { display: none; }
+.channel-human-question { padding: 16px 18px; border: 2px solid var(--accent); border-radius: 12px; background: var(--accent-soft, rgba(222,166,65,.12)); }
+.channel-human-question .eyebrow { color: var(--accent); }
+.channel-human-question h3 { margin: 6px 0; }
+.channel-human-question p { margin: 6px 0; line-height: 1.5; }
+.channel-human-question fieldset label:has(input[type=radio]) { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.channel-human-question input[type=radio] { width: auto; margin: 0; }
+.channel-human-question fieldset br { display: none; }
+
+/* Edit team: one row per member, its buttons beside it. */
+.edit-team-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 60vh; overflow-y: auto; }
+.edit-team-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.edit-team-who { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.edit-team-who small { color: var(--muted); font-size: 12px; }
+.edit-team-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.edit-team-actions button { font-size: 12px; padding: 4px 10px; }
+.edit-team-empty { color: var(--muted); font-size: 13px; padding: 12px 0; }
+
+/* Set up team, step 3: the lead's progress while it picks the team. */
+.setup-lead-progress { list-style: none; margin: 10px 0 12px; padding: 12px 14px; display: grid; gap: 8px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; background: var(--tint, transparent); font-size: 13px; }
+.setup-lead-progress[hidden] { display: none; }
+.setup-lead-progress-step { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.setup-lead-progress-step.is-active { color: inherit; font-weight: 600; }
+.setup-lead-progress-step.is-done { color: inherit; }
+.setup-lead-progress-step.is-failed { color: var(--danger, #e5484d); }
+.setup-lead-progress-icon { flex: none; width: 14px; height: 14px; display: inline-grid; place-items: center; font-size: 12px; line-height: 1; border-radius: 50%; border: 2px solid var(--line); box-sizing: border-box; }
+.setup-lead-progress-step.is-done .setup-lead-progress-icon { border-color: var(--accent); color: var(--accent); border-width: 0; }
+.setup-lead-progress-step.is-failed .setup-lead-progress-icon { border-width: 0; }
+.setup-lead-progress-step.is-active .setup-lead-progress-icon { border-color: var(--line); border-top-color: var(--accent); animation: setup-spin 0.9s linear infinite; }
+.setup-lead-progress-time { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; margin-left: auto; }
+@keyframes setup-spin { to { transform: rotate(360deg); } }
+@keyframes setup-pulse { 50% { opacity: 0.3; } }
+/* With Reduce Motion on, a slow fade instead of a spin. */
+@media (prefers-reduced-motion: reduce) { .setup-lead-progress-step.is-active .setup-lead-progress-icon { animation: setup-pulse 1.6s ease-in-out infinite; border-color: var(--accent); } }
+
+/* Before a member starts: it runs in yolo mode. */
+.setup-warning { margin: 10px 0 0; padding: 10px 12px; border-left: 3px solid var(--warning, #d4a72c); border-radius: 6px; background: rgba(212, 167, 44, 0.1); font-size: 12.5px; line-height: 1.5; }

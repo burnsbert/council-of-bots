@@ -4,7 +4,7 @@ import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { execFile } from "node:child_process";
 import { channelRequestCommand, protectSecret } from "./channel-access.js";
-import { backgroundPlan, backgroundVerified, joinPrompt, launchPlan, seatInstructions, verifiedVersions } from "./channel-launch-profiles.js";
+import { backgroundPlan, backgroundVerified, joinPrompt, launchPlan, launchProfiles, seatInstructions, verifiedVersions } from "./channel-launch-profiles.js";
 import { channelNamePlatform } from "./channel-names.js";
 import { fail, string } from "./store.js";
 import { engineNames } from "./engines.js";
@@ -283,7 +283,7 @@ export class ChannelLaunch {
     const suggest = suggestTeam && c.channel(channelId).leadSeatId === seatId;
     const prompt = this.prompt(seat, joinFile);
     const backgroundOn = seat.engine === "claude" && !!this.backgroundVerified[process.platform]?.baseline;
-    const helpText = this.verified[seat.engine]?.baseline || backgroundOn ? await this.help(tool) : "";
+    const helpText = launchProfiles[seat.engine] || backgroundOn ? await this.help(tool) : "";
     // On Continue, a seat whose last run exited with a confirmed native ID may resume it (section 4).
     // A background run's own session ID is the one to resume.
     const previous = attemptId && c.get(`SELECT COALESCE(backgroundSessionId,nativeSessionId) AS nativeSessionId FROM channel_seat_runs
@@ -307,7 +307,7 @@ export class ChannelLaunch {
     for (const seatId of new Set(seatIds)) {
       try {
         const { seat, tool, plan, mode, reason } = await this.planSeat(channelId, seatId);
-        seats.push({ seatId, mode, reason, tool: seat.engine, version: tool.version ?? null, testedOn: mode === "terminal" ? plan.testedOn : null, folder: seat.cwd });
+        seats.push({ seatId, mode, reason, tool: seat.engine, version: tool.version ?? null, folder: seat.cwd });
       } catch (error) {
         if (!error.details?.code && error.status !== 404) throw error;
         seats.push({ seatId, code: error.details?.code ?? "not_found", error: error.message });
@@ -337,7 +337,7 @@ export class ChannelLaunch {
         c.run("UPDATE channel_seat_runs SET state='unknown',reason=? WHERE id=?", record.reason, startId);
         return { seatId, startId, code: "start_unknown", error: record.reason };
       }
-      return { seatId, startId, mode, testedOn: plan.testedOn, version: tool.version ?? null };
+      return { seatId, startId, mode, version: tool.version ?? null };
     }
     try {
       await host.start({ channelId, seatId, launchId: startId, executable: plan.executable, argv: plan.argv, cwd: plan.cwd, env: childEnvironment() });
@@ -346,7 +346,7 @@ export class ChannelLaunch {
       await this.consumed(startId);
       return { seatId, startId, code: "start_failed", error: error.message };
     }
-    return { seatId, startId, mode, testedOn: plan.testedOn, version: tool.version ?? null };
+    return { seatId, startId, mode, version: tool.version ?? null };
   }
   prompt(seat, joinFile) {
     return joinPrompt({ seat, joinFile, command: channelRequestCommand() });

@@ -1,3 +1,20 @@
+const when = (ms) => new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const sentence = (parts) => parts.length ? parts[0][0].toUpperCase() + parts.join(" · ").slice(1) : "";
+
+// When a decision was proposed, came into force, and ended.
+export function decisionTimes(d, fmt = when) {
+  const last = (d.history || []).at(-1), parts = [];
+  if (d.status === "retired") {
+    if (last?.acceptedAt) parts.push(`decided ${fmt(last.acceptedAt)}`);
+    const ended = last?.endedAt ?? d.updatedAt;
+    if (ended) parts.push(`${d.overruledBy ? "overruled" : "retired"} ${fmt(ended)}`);
+  } else if (d.current?.acceptedAt) {
+    parts.push(`decided ${fmt(d.current.acceptedAt)}`);
+    if (d.proposal?.proposedAt) parts.push(`change proposed ${fmt(d.proposal.proposedAt)}`);
+  } else if (d.proposal?.proposedAt) parts.push(`proposed ${fmt(d.proposal.proposedAt)}`);
+  return sentence(parts);
+}
+
 // What a pending proposal is waiting for, from the progress the server reports.
 // The server decides whether it has taken effect; this only describes it.
 export function proposalStatus(progress) {
@@ -166,6 +183,8 @@ export function createDecisionUI({ api, node, getState, refresh, showView, readO
     const card = node("article", undefined, `channel-task-card channel-decision-card${review && !orchestrator ? " is-flagged" : ""}`); card.dataset.decisionId = d.id;
     const header = node("div", undefined, "channel-task-title-row");
     header.append(node("strong", d.kind === "decree" ? "Human decree" : "Agent agreement"), node("span", d.status === "active" ? "In force" : d.status === "retired" ? (d.overruledBy ? "Overruled" : "Retired") : "Proposed · not in force", "channel-task-state")); card.append(header);
+    const times = decisionTimes(d);
+    if (times) card.append(node("p", times, "channel-help channel-decision-times"));
     if (d.current) {
       wording(card, d.current);
       if (d.kind === "decree") card.append(node("p", d.overrules ? "Set by Human to overrule an agent agreement · only the human can change this decree." : "Set by Human · only the human can change this decree.", "channel-decision-authority"));

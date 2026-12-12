@@ -24,6 +24,25 @@ export function teamRows(agents = [], seats = []) {
   };
 }
 
+// Edit team: one row per member on the team, with what the Human can do to it.
+// A member who left keeps its row until it is taken off the team.
+export function editTeamRows(agents = [], seats = [], { canStart = () => false, runText = () => "" } = {}) {
+  agents ||= []; seats ||= [];
+  const phase = (a) => a.phase ? a.phase[0].toUpperCase() + a.phase.slice(1) : "Running";
+  const rows = seats.filter((s) => !s.retiredAt).map((seat) => {
+    const agent = agents.find((a) => a.seatId === seat.id && live(a)) || null;
+    const actions = [];
+    if (seat.terminal) actions.push("terminal");
+    if (seat.terminal && seat.terminal.status !== "exited") actions.push("close");
+    if (canStart(seat)) actions.push("start");
+    actions.push("edit", "remove");
+    const last = agents.filter((a) => a.seatId === seat.id).at(-1);
+    return { seat, agent, name: agent?.name || seat.name, state: agent ? phase(agent) : runText(seat) || seatState(seat, last), actions };
+  });
+  for (const agent of agents) if (live(agent) && !agent.seatId) rows.push({ seat: null, agent, name: agent.name, state: phase(agent), actions: ["remove"] });
+  return rows;
+}
+
 // The state line for a member that isn't simply running. Empty means the card
 // keeps today's phase line.
 export function seatState(seat, agent) {
@@ -123,7 +142,7 @@ export function createTeamUI({ api, node, folderPicker, getState, getChannelId, 
   const $ = (id) => document.getElementById(id);
   const dialogs = document.createElement("div");
   dialogs.innerHTML = `
-    <dialog id="seat-dialog" class="channel-dialog" aria-labelledby="seat-heading"><form id="seat-form"><h2 id="seat-heading">Add team member</h2><p id="seat-intro" class="channel-help"></p><label for="seat-name">First name</label><input id="seat-name" maxlength="40" required autocomplete="off"><label for="seat-roles">Roles <small>(up to two, separated by commas)</small></label><input id="seat-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><label for="seat-instructions">Instructions <small>(optional)</small></label><textarea id="seat-instructions" rows="4" maxlength="8000" placeholder="What this member works on and how"></textarea><div class="seat-engine-row"><div><label for="seat-engine">Platform</label><select id="seat-engine" required></select></div><div><label for="seat-model">Model</label><input id="seat-model" list="seat-model-options" maxlength="200" placeholder="Default" autocomplete="off"><datalist id="seat-model-options"></datalist></div><div><label for="seat-effort">Thinking level</label><select id="seat-effort"></select></div></div><p id="seat-engine-help" class="channel-help"></p><label for="seat-cwd">Working directory</label><div class="folder-field"><input id="seat-cwd" placeholder="Blank: a folder Council makes for this member" spellcheck="false" autocomplete="off"><button type="button" id="seat-cwd-browse">Browse…</button></div><p id="seat-cwd-preview" class="seat-cwd-preview" aria-live="polite"></p><p class="channel-help">Where the member's tool starts. Its own settings and approval prompts apply there, as if you had started it in that folder yourself; the folder isn't a fence around what it can reach.</p><p id="seat-identity-link" hidden><button type="button" id="seat-edit-identity" class="link-button">Correct what the running session reports…</button></p><p id="seat-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="seat-dialog">Cancel</button><button type="submit" id="seat-submit" class="primary">Add member</button></div></form></dialog>
+    <dialog id="seat-dialog" class="channel-dialog" aria-labelledby="seat-heading"><form id="seat-form"><h2 id="seat-heading">Add team member</h2><p id="seat-intro" class="channel-help"></p><label for="seat-name">First name</label><input id="seat-name" maxlength="40" required autocomplete="off"><label for="seat-roles">Roles <small>(up to two, separated by commas)</small></label><input id="seat-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><label for="seat-instructions">Instructions <small>(optional)</small></label><textarea id="seat-instructions" rows="4" maxlength="8000" placeholder="What this member works on and how"></textarea><div class="seat-engine-row"><div><label for="seat-engine">Platform</label><select id="seat-engine" required></select></div><div><label for="seat-model">Model</label><input id="seat-model" list="seat-model-options" maxlength="200" placeholder="Default" autocomplete="off"><datalist id="seat-model-options"></datalist></div><div><label for="seat-effort">Thinking level</label><select id="seat-effort"></select></div></div><p id="seat-engine-help" class="channel-help"></p><label for="seat-cwd">Working directory</label><div class="folder-field"><input id="seat-cwd" placeholder="Blank: a folder Council makes for this member" spellcheck="false" autocomplete="off"><button type="button" id="seat-cwd-browse">Browse…</button></div><p id="seat-cwd-preview" class="seat-cwd-preview" aria-live="polite"></p><p class="channel-help">Where the member's tool starts. Its own settings apply there, as if you had started it in that folder yourself, but Council starts it in yolo mode: its permission prompts are skipped, and the folder isn't a fence around what it can reach.</p><p id="seat-identity-link" hidden><button type="button" id="seat-edit-identity" class="link-button">Correct what the running session reports…</button></p><p id="seat-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="seat-dialog">Cancel</button><button type="submit" id="seat-submit" class="primary">Add member</button></div></form></dialog>
     <dialog id="work-history-dialog" class="channel-dialog work-history" aria-labelledby="work-history-heading"><button type="button" class="channel-dialog-x" data-close="work-history-dialog" aria-label="Close" title="Close">×</button><h2 id="work-history-heading">Work history</h2><p class="channel-help">Each stretch of work on this project, newest first.</p><p id="work-history-error" role="alert" hidden></p><ol id="work-history-list" class="work-history-list"></ol><div class="channel-dialog-actions"><button type="button" data-close="work-history-dialog">Close</button></div></dialog>`;
   document.body.append(...dialogs.children);
   for (const button of document.querySelectorAll("#seat-dialog [data-close], #work-history-dialog [data-close]"))

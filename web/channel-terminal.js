@@ -221,6 +221,12 @@ function loadXtermStyles() {
   return loaded;
 }
 
+// Which terminal Show terminals opens: the last one shown, else the lead's, else the first.
+export function defaultTerminalSeat(seats, { last, leadSeatId } = {}) {
+  const shown = seats.filter((s) => s.terminal && !s.retiredAt);
+  return (shown.find((s) => s.id === last) || shown.find((s) => s.id === leadSeatId) || shown[0])?.id ?? null;
+}
+
 export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, confirmAction, toast, layout, loadXterm = () => Promise.all([import("/vendor/xterm.mjs"), import("/vendor/addon-fit.mjs"), import("/vendor/addon-unicode11.mjs"), loadXtermStyles()]) }) {
   const $ = (id) => document.getElementById(id);
   const holder = document.createElement("div");
@@ -229,7 +235,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
   <section id="channel-terminal" class="channel-terminal" aria-label="Member terminal" hidden>
     <header class="terminal-head">
       <button type="button" id="terminal-back" class="terminal-back" hidden>Back to channel</button>
-      <div class="terminal-who"><span id="terminal-project" class="terminal-project"></span><label for="terminal-member" class="sr-only">Member</label><select id="terminal-member"></select></div>
+      <div class="terminal-who"><span id="terminal-project" class="terminal-project"></span><label for="terminal-member" class="terminal-switch">Terminal</label><select id="terminal-member"></select></div>
       <div class="terminal-actions"><button type="button" id="terminal-expand">Expand</button><button type="button" id="terminal-close-session">Close session</button><button type="button" id="terminal-hide">Hide terminal</button></div>
     </header>
     <small id="terminal-folder" class="terminal-folder"></small>
@@ -523,6 +529,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
 
   // Expanded by the Human on a wide screen; a narrow screen is always the full view.
   let userExpanded = false;
+  let lastShown = null; // for Show terminals
   narrow.addEventListener("change", () => { if (!panel.hidden) setExpanded(narrow.matches || userExpanded); });
   function setExpanded(on) {
     layout.classList.toggle("terminal-expanded", on);
@@ -537,8 +544,9 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     if (!focus && narrow.matches) return;
     if (getChannelId() !== channelId) hide({ quiet: true });
     channelId = getChannelId();
-    selected = seatId;
+    selected = lastShown = seatId;
     panel.hidden = false;
+    syncShow();
     layout.classList.add("has-terminal");
     setExpanded(narrow.matches || layout.classList.contains("terminal-expanded"));
     const saved = Number(localStorage.getItem("council.terminal-width"));
@@ -559,6 +567,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     layout.classList.remove("has-terminal", "terminal-expanded");
     selected = null;
     userExpanded = false;
+    syncShow();
     if (wasOpen && !quiet && !localStorage.getItem("council.terminal-hide-noted")) {
       localStorage.setItem("council.terminal-hide-noted", "1");
       toast("Terminal hidden. The member keeps running and can keep using model quota.");
@@ -571,16 +580,18 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
   $("terminal-back").onclick = () => { if (narrow.matches) hide(); else { userExpanded = false; setExpanded(false); } };
   $("terminal-take").onclick = () => { const s = sessions.get(selected); if (s) void claim(s, true); };
   $("terminal-latest").onclick = () => sessions.get(selected)?.term.scrollToBottom();
-  $("terminal-close-session").onclick = () => {
-    const s = sessions.get(selected), seat = seatOf(selected);
+  $("terminal-close-session").onclick = () => closeSession(selected);
+  // Also offered in Edit team, for a member whose terminal isn't showing.
+  function closeSession(seatId) {
+    const s = sessions.get(seatId), seat = seatOf(seatId);
     if (!s?.launchId && !seat?.terminal?.launchId) return;
-    const launchId = s?.launchId || seat.terminal.launchId;
+    const launchId = s?.launchId || seat.terminal.launchId, url = `/channels/${getChannelId()}/seats/${seatId}/terminal/close`;
     confirmAction(`Close ${seat?.name || "this member"}'s session?`, "This ends the member's CLI process. Its tasks stay assigned to it, and its past messages stay in the channel. Anything it hasn't saved is lost.", async () => {
-      await api(`${base(selected)}/close`, { launchId });
+      await api(url, { launchId });
       if (s) { s.closedByYou = true; update(); }
       toast(`Closing ${seat ? `${seat.name}'s` : "the"} session.`);
     }, { label: "Close session" });
-  };
+  }
   for (const button of panel.querySelectorAll("#terminal-keys button")) {
     // The terminal keeps focus, so a phone's keyboard stays up.
     button.onpointerdown = (e) => e.preventDefault();
@@ -635,7 +646,20 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     follow();
     for (const seat of terminalSeats()) if (!seen.has(seat.id)) seen.set(seat.id, seat.terminal.outputSeq ?? 0);
     update();
+    syncShow();
   }
 
-  return { open, hide, render, button };
+  // Show terminals, in the channel header: there whenever a member has a terminal
+  // and the panel is closed, so a hidden terminal is easy to bring back.
+  function syncShow() {
+    const show = document.getElementById("channel-show-terminal");
+    if (show) show.hidden = !panel.hidden || !terminalSeats().length;
+  }
+  function showDefault() {
+    const state = getState();
+    const seatId = defaultTerminalSeat(state?.seats || [], { last: lastShown, leadSeatId: state?.channel?.leadSeatId });
+    if (seatId) void open(seatId);
+  }
+
+  return { open, hide, render, button, showDefault, closeSession };
 }

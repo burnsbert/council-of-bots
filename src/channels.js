@@ -173,6 +173,14 @@ export class Channels extends EventEmitter {
         this.research = new ChannelResearch(this);
         this.seats.backfill();
       });
+      // Whether the channel uses Council's team setup (a lead, members Council
+      // starts, terminals), or is an empty channel the Human invites existing
+      // sessions to. An older channel has it only if Council set up a member there.
+      if (!this.all("PRAGMA table_info(channels)").some((c) => c.name === "teamSetup")) {
+        this.db.exec("ALTER TABLE channels ADD COLUMN teamSetup INTEGER NOT NULL DEFAULT 1");
+        this.run(`UPDATE channels SET teamSetup=0 WHERE NOT EXISTS (SELECT 1 FROM channel_seats s WHERE s.channelId=channels.id
+          AND s.hostKind IN ('planned','terminal','manual','claude_bg'))`);
+      }
       // External memberships survive a restart. Managed bridge credentials do
       // not: a crashed daemon must not leave a surviving tool able to post.
       for (const agent of this.all(
@@ -393,13 +401,14 @@ export class Channels extends EventEmitter {
       if (projectPath && !isAbsolute(projectPath))
         fail(400, "Project directory must be an absolute path");
       this.run(
-        "INSERT INTO channels(id,title,purpose,projectPath,invite,createdAt) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO channels(id,title,purpose,projectPath,invite,createdAt,teamSetup) VALUES(?,?,?,?,?,?,?)",
         id,
         title,
         purpose,
         projectPath,
         secret(),
         this.now(),
+        input.teamSetup === false ? 0 : 1,
       );
       mkdirSync(channelFolder(this.root, id), { recursive: true, mode: 0o700 });
       this.periods.open(id, this.channel(id).createdAt);
@@ -615,6 +624,8 @@ export class Channels extends EventEmitter {
     // isn't tied to a slot.
     const vacant = names.map((_, i) => i).filter((i) => random || i >= MAX_CHANNEL_AGENTS || !occupied.has(i));
     const held = new Set(this.all("SELECT id,name FROM agents WHERE channelId=? AND leftAt IS NULL", id).filter((a) => !ignore.includes(a.id)).map((a) => key(a.name)));
+    // A member Council hasn't started yet keeps its name for when it joins.
+    for (const seat of this.seats.list(id)) if (seat.retiredAt == null && !seat.agentId) held.add(key(seat.name));
     const retired = new Set(this.all("SELECT name FROM agents WHERE channelId=? AND leftAt IS NOT NULL", id).map((a) => key(a.name)));
     const free = vacant.filter((i) => !held.has(key(names[i])));
     const fresh = free.filter((i) => !retired.has(key(names[i])));

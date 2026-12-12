@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { archiveMenuItem, channelIdentityDetails, endMenuItem, endedBanner, parseRoleList, pauseControl, recipientOptions, validateRoles } from "../web/channels.js";
+import { archiveMenuItem, channelIdentityDetails, composerRecipient, endMenuItem, endedBanner, parseRoleList, pauseControl, recipientOptions, validateRoles } from "../web/channels.js";
 import { engineNames } from "../src/engines.js";
 import { describeEvent } from "../src/channel-read-link.js";
 import { Channels } from "../src/channels.js";
@@ -184,6 +184,8 @@ test("ending a work session closes memberships, preserves scoped history, and re
   await f.call(path + "/messages", { text: "For Bob only", to: "Bob" });
   await f.call(path + `/agents/${removed.self.id}/remove`, {});
   assert.equal((await f.call(path + "/end", {}, alice.token)).status, 403);
+  // Alice leads, so the others joining is news for her; this test waits on the end notice.
+  f.app.channels.run("UPDATE agents SET readThrough=(SELECT MAX(id) FROM channel_events WHERE channelId=?) WHERE id=?", id, alice.self.id);
   const reg = await f.call(path + "/notifications/register", {
     engine: "antigravity", sessionId: "12345678-1234-1234-1234-123456789abc",
   }, alice.token);
@@ -662,17 +664,20 @@ test("optional managed orchestrator is event-driven, supports rename, and fences
   );
   assert.match(turns[0].config.bridgeScript, /channel-bound-mcp/);
   const bob = await f.joinAgent(id, "Bob");
+  // A member joining wakes the orchestrator, so it can hand out work.
+  await settle(() => turns.length === 2 && f.app.channels.agent(id, launched.data.id).runtime === "idle");
+  assert.ok(turns[1].prompt.history.events.some((e) => e.type === "agent.joined" && e.payload.name === "Bob"));
   await f.call(path + "/messages", { text: "Routine agent update" }, bob.token);
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(turns.length, 1);
+  assert.equal(turns.length, 2);
   // Renaming the orchestrator in Settings wakes it with its new name.
   assert.equal((await f.call("/api/settings", { orchestratorName: "Conductor" }, undefined, "PUT")).status, 200);
-  await settle(() => turns.length === 2 && f.app.channels.agent(id, launched.data.id).runtime === "idle");
-  assert.equal(turns[1].prompt.self.name, "Conductor");
-  assert.ok(turns[1].prompt.history.events.some((e) => e.type === "agent.renamed" && e.payload.name === "Conductor"));
-  await f.call(path + `/agents/${bob.self.id}/rename`, { name: "Brenda" });
   await settle(() => turns.length === 3 && f.app.channels.agent(id, launched.data.id).runtime === "idle");
-  assert.ok(turns[2].prompt.history.events.some((e) => e.type === "agent.renamed" && e.payload.name === "Brenda"));
+  assert.equal(turns[2].prompt.self.name, "Conductor");
+  assert.ok(turns[2].prompt.history.events.some((e) => e.type === "agent.renamed" && e.payload.name === "Conductor"));
+  await f.call(path + `/agents/${bob.self.id}/rename`, { name: "Brenda" });
+  await settle(() => turns.length === 4 && f.app.channels.agent(id, launched.data.id).runtime === "idle");
+  assert.ok(turns[3].prompt.history.events.some((e) => e.type === "agent.renamed" && e.payload.name === "Brenda"));
   await f.call(
     path + "/messages",
     { text: "Please coordinate this", to: "orchestrator" },
@@ -680,13 +685,13 @@ test("optional managed orchestrator is event-driven, supports rename, and fences
   );
   await settle(
     () =>
-      turns.length === 4 &&
+      turns.length === 5 &&
       f.app.channels.agent(id, launched.data.id).runtime === "idle",
   );
-  assert.equal(turns[1].prompt.self.name, "Conductor");
-  assert.equal(turns[3].prompt.replyTo, bob.self.id);
+  assert.equal(turns[2].prompt.self.name, "Conductor");
+  assert.equal(turns[4].prompt.replyTo, bob.self.id);
   await f.call(path + "/messages", { text: "slow-work" });
-  await settle(() => turns.length === 5);
+  await settle(() => turns.length === 6);
   await f.call(path + `/agents/${launched.data.id}/remove`, {});
   finish("Late reply must not be delivered");
   await new Promise((r) => setTimeout(r, 20));
@@ -1365,4 +1370,19 @@ test("only the orchestrator gets the orchestrator guidance in its snapshot", asy
   assert.ok(c.snapshot(id, c.agent(id, alice.self.id)).channel.orchestratorGuidance);
   assert.equal(c.snapshot(id, c.agent(id, bob.self.id)).channel.orchestratorGuidance, undefined);
   assert.ok(c.snapshot(id).channel.orchestratorGuidance, "the Human's view keeps it");
+});
+
+test("the Human's messages go to the orchestrator by default; a recipient the Human picks stays for that work session", () => {
+  const options = recipientOptions([{ id: "o", name: "Orchestrator" }, { id: "b", name: "Bob" }], "o");
+  assert.equal(composerRecipient(options, { orchestratorId: "o" }), "o", "the orchestrator by default");
+  assert.equal(composerRecipient(options, { orchestratorId: null }), "everyone", "no orchestrator: everyone");
+  assert.equal(composerRecipient(options, { orchestratorId: "gone" }), "everyone", "an orchestrator not in the channel");
+  const pick = (to, periodId) => ({ to, periodId });
+  assert.equal(composerRecipient(options, { orchestratorId: "o", chosen: pick("everyone", "p1"), periodId: "p1" }), "everyone", "the Human's choice stays");
+  assert.equal(composerRecipient(options, { orchestratorId: "o", chosen: pick("b", "p1"), periodId: "p1" }), "b");
+  assert.equal(composerRecipient(options, { orchestratorId: "o", chosen: pick("everyone", "p1"), periodId: "p2" }), "o", "a new work session starts at the default again");
+  assert.equal(composerRecipient(options, { orchestratorId: "o", chosen: pick("left", "p1"), periodId: "p1" }), "o", "a chosen member who left");
+  // Another tab's pick is saved for every tab, but a refresh keeps this tab's draft recipient.
+  assert.equal(composerRecipient(options, { orchestratorId: "o", chosen: pick("everyone", "p1"), periodId: "p1", current: "b" }), "b");
+  assert.equal(composerRecipient(options, { orchestratorId: "o", chosen: pick("everyone", "p1"), periodId: "p1", current: "left" }), "everyone", "this tab's recipient left");
 });

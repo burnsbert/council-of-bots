@@ -137,3 +137,12 @@ test("milestones reach the supervisor's input, and the new brief lists those not
   assert.doesNotMatch(fresh.channel.purpose, /Discover/);
   assert.deepEqual(fresh.milestones, [], "they are not copied into the new channel");
 });
+
+test("a channel continued from an invite-only channel stays invite-only", async (t) => {
+  const { channels, flow, source, dir } = fixture(t);
+  writeFileSync(join(dir, "HANDOFF.md"), "# Next");
+  channels.run("UPDATE channels SET teamSetup=0 WHERE id=?", source);
+  channels.end(source);
+  const child = await flow.continue(source, { key: "k" });
+  assert.equal(channels.channel(child.channelId).teamSetup, 0);
+});

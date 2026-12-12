@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { MAX_CHANNEL_AGENTS } from "./channel-names.js";
+import { MAX_CHANNEL_AGENTS, channelNamePlatform } from "./channel-names.js";
 import { cleanRoles } from "./channel-roles.js";
-import { orchestratorName } from "./settings.js";
+import { orchestratorName, readSettings } from "./settings.js";
 import { fail, string } from "./store.js";
 
 const refuse = (status, code, message) => fail(status, message, { code });
@@ -45,7 +45,7 @@ export class ChannelTeamProposals {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail(400, `Member ${index + 1} must be an object`);
       const label = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 40) : `Member ${index + 1}`;
       const entryFail = (message) => fail(400, `${label}: ${message}`);
-      const name = string(raw.name, `${label}: name`, 40);
+      const name = optional(raw.name, `${label}: name`, 40);
       let roles;
       try { roles = cleanRoles(raw.roles ?? []); } catch (error) { entryFail(`roles: ${error.message}`); }
       if (roles.length > 2) entryFail("roles: at most two roles");
@@ -73,7 +73,19 @@ export class ChannelTeamProposals {
       const taken = new Set(c.seats.list(channelId).filter((s) => s.retiredAt == null).map((s) => key(s.name)));
       for (const a of c.all("SELECT name FROM agents WHERE channelId=? AND leftAt IS NULL", channelId)) taken.add(key(a.name));
       const seen = new Set(), orchestrator = key(orchestratorName(c.root));
+      // Council names the members from the Human's name lists for each tool, as it
+      // names agents who join on their own. A name the lead took from the list is kept.
+      const pools = c.nameLists(), random = readSettings(c.root).randomizeNames === true;
+      const retired = new Set(c.all("SELECT name FROM agents WHERE channelId=? AND leftAt IS NOT NULL", channelId).map((a) => key(a.name)));
+      const usable = (name) => !taken.has(key(name)) && !seen.has(key(name)) && key(name) !== orchestrator;
       for (const member of members) {
+        const pool = pools[channelNamePlatform(member.engine)] || [];
+        if (!(member.name && pool.some((n) => key(n) === key(member.name)) && usable(member.name))) {
+          const free = pool.filter(usable), fresh = free.filter((n) => !retired.has(key(n)));
+          const choices = fresh.length ? fresh : free;
+          if (choices.length) member.name = random ? choices[Math.floor(c.random() * choices.length)] : choices[0];
+        }
+        if (!member.name) fail(400, "Give each member a name: no names are left on the lists for its tool");
         if (key(member.name) === orchestrator) fail(400, `${member.name}: that is the orchestrator's name`);
         try { c.validName(channelId, member.name); } catch (error) { fail(400, `${member.name}: ${error.message}`); }
         if (taken.has(key(member.name))) fail(400, `${member.name}: that name is already used in this channel`);

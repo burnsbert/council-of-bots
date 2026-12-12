@@ -94,8 +94,9 @@ test("Council doesn't type while the member is busy, the Human is typing, or the
 });
 
 test("Council doesn't wake a member for its own posts or for others' DMs, nor one with working alerts", async (t) => {
-  const { c, id, agentId, writes, tick } = await fixture(t);
+  const { c, id, agentId, writes, tick, read } = await fixture(t);
   const other = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "codex" });
+  read(); // Ada leads the channel, so Zed joining is news for her; this test is about what comes after.
   c.message(id, c.agent(id, agentId), { text: "My own update" });
   c.message(id, null, { text: "For Zed only", to: other.self.id });
   tick();
@@ -181,4 +182,27 @@ test("an idle terminal member is woken when the Human stops with a retro, and th
   const text = await (await fetch(url)).text();
   assert.match(text, /stopping the project/);
   assert.match(text, /wentWell.*wentPoorly.*councilIssues.*suggestion/s);
+});
+
+test("the team lead is woken when a member joins, so it can hand out work; other members and the joiner aren't", async (t) => {
+  const { c, id, agentId, writes, tick, read } = await fixture(t);
+  read();
+  tick();
+  assert.equal(writes.length, 0);
+  const bob = await c.join(id, { invite: c.channel(id).invite, name: "Bob", engine: "claude" });
+  tick();
+  assert.equal(writes.length, 2, "Ada leads the channel: Bob joining wakes her");
+  const n = c.notifications, channel = c.get("SELECT * FROM channels WHERE id=?", id);
+  const event = c.get("SELECT * FROM channel_events WHERE channelId=? AND type='agent.joined' ORDER BY id DESC LIMIT 1", id);
+  const joined = { ...event, payload: JSON.parse(event.payload) };
+  const member = (agent) => c.get("SELECT * FROM agents WHERE id=?", agent);
+  const context = (agent) => n.relevanceContext(channel, member(agent), c.teamLeadId(id));
+  assert.equal(n.isRelevantEvent(joined, member(agentId), context(agentId)), true);
+  assert.equal(n.isRelevantEvent(joined, member(bob.self.id), context(bob.self.id)), false, "a member who doesn't lead isn't alerted to joins");
+  const own = c.all("SELECT * FROM channel_events WHERE channelId=? AND type='agent.joined'", id).map((e) => ({ ...e, payload: JSON.parse(e.payload) })).find((e) => e.payload.id === agentId);
+  assert.equal(n.isRelevantEvent(own, member(agentId), context(agentId)), false, "the lead isn't alerted to its own join");
+  const cy = await c.join(id, { invite: c.channel(id).invite, name: "Cy", engine: "claude" });
+  const third = c.get("SELECT * FROM channel_events WHERE channelId=? AND type='agent.joined' ORDER BY id DESC LIMIT 1", id);
+  assert.equal(n.isRelevantEvent({ ...third, payload: JSON.parse(third.payload) }, member(bob.self.id), context(bob.self.id)), false, "a member who doesn't lead isn't alerted to joins");
+  assert.ok(cy.self.id);
 });

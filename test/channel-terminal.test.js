@@ -425,3 +425,17 @@ test("restart reconciles recorded process identity without starting a terminal",
     await restored.close();
   }
 });
+
+test("Show terminals opens the last terminal shown, else the lead's, else the first", async () => {
+  const { defaultTerminalSeat } = await import("../web/channel-terminal.js");
+  const seats = [
+    { id: "a", terminal: { status: "running" } },
+    { id: "lead", terminal: { status: "running" } },
+    { id: "gone", terminal: { status: "running" }, retiredAt: 5 },
+    { id: "none" },
+  ];
+  assert.equal(defaultTerminalSeat(seats, { last: "a", leadSeatId: "lead" }), "a");
+  assert.equal(defaultTerminalSeat(seats, { last: "gone", leadSeatId: "lead" }), "lead", "a member taken off the team");
+  assert.equal(defaultTerminalSeat(seats, { last: "none", leadSeatId: "none" }), "a", "no terminal: the first that has one");
+  assert.equal(defaultTerminalSeat([{ id: "none" }], {}), null, "nothing to show");
+});

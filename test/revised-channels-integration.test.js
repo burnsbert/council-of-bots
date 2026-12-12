@@ -59,7 +59,7 @@ test("all six revised-work-channel features work together over HTTP, MCP, static
   const { root, app, call } = await startFixture(t, { sessionFactory: fakeFactory, catalog: fakeCatalog });
 
   // 1. The new UI assets are served cleanly (no 404).
-  for (const asset of ["/channel-questions.js", "/channel-files.js", "/channel-continue.js"]) {
+  for (const asset of ["/channel-questions.js", "/channel-files.js", "/channel-continue.js", "/channel-edit-team.js"]) {
     const r = await fetch(`${app.url}${asset}`);
     assert.equal(r.status, 200, `${asset} should serve 200`);
   }

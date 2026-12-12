@@ -180,11 +180,11 @@ export const channelToolDefinitions = [
   {
     name: "channel_team_propose",
     description:
-      "Lead seat only: propose the rest of the team for the Human to review. One entry per member: name, up to two roles, instructions, engine, model and effort from the installed tools, an absolute folder or empty for Council's own, and why. A proposal starts nothing and replaces your open one; the Human edits it and creates the seats.",
+      "Lead seat only: propose the rest of the team for the Human to review. One entry per member: up to two roles, instructions, engine, model and effort from the installed tools, an absolute folder or empty for Council's own, and why. Council names each member from the Human's name lists for its tool: leave name empty, and refer to other members by role in instructions. The reply shows the names. A proposal starts nothing and replaces your open one; the Human edits it and creates the seats.",
     schema: {
       summary: z.string().optional().describe("A short overview of the team and why"),
       members: z.array(z.object({
-        name: z.string(), roles: z.array(z.string()).optional(), instructions: z.string().optional(),
+        name: z.string().optional().describe("Leave empty: Council names the member from the Human's name lists"), roles: z.array(z.string()).optional(), instructions: z.string().optional(),
         engine: z.string(), model: z.string().optional(), effort: z.string().optional(),
         requestedCwd: z.string().optional().describe("An absolute folder, or empty for Council's own folder"),
         reason: z.string().optional(),

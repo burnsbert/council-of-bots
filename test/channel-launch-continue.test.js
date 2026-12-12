@@ -15,7 +15,7 @@ import { claimSeat } from "../src/channel-access.js";
 
 // Continue for Council-started seats (team-setup-contract.md section 8). Tools and
 // the terminal host are fakes: no agent CLI runs here.
-const help = "  --model <m>\n  --effort <e>\n  --session-id <uuid>\n  --resume [id]";
+const help = "  --model <m>\n  --effort <e>\n  --session-id <uuid>\n  --resume [id]\n  --dangerously-skip-permissions";
 async function fixture(t, { terminal = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "council-continue-launch-"));
   const app = await startServer({ root, port: 0, participantOptions: noRealTools });
@@ -24,7 +24,8 @@ async function fixture(t, { terminal = false } = {}) {
   c.launch.tools = async (engine) => engine === "claude"
     ? { executable: { command: "/fake/claude", args: [], path: "/fake/claude" }, version: "2.1.345", models: [], help: async () => help }
     : { executable: null };
-  c.launch.verified = { claude: { baseline: terminal ? "2.1.345" : null, resume: ["2.1."] } };
+  c.launch.verified = { claude: { resume: ["2.1."] } };
+  if (!terminal) c.terminalHost.available = () => ({ available: false, reason: "Council terminals are off in this test" });
   if (terminal) {
     // Stands in for the real host: records the start and marks the process running.
     c.terminalHost.available = () => ({ available: true });
@@ -73,7 +74,7 @@ test("a planned seat that never started gets its first start from Continue, and 
   assert.equal(attempt().plan, "fresh_context");
   const run = await launched();
   assert.equal(run.attemptId, attempt().id);
-  assert.equal(run.mode, "manual", "paste-a-command until a tool has a tested baseline");
+  assert.equal(run.mode, "manual", "paste-a-command when Council terminals are off");
   assert.equal(attempt().outcome, "checking", "the managed-session starter leaves it alone");
   assert.equal((await call(`/seats/${seat.id}/start-command`)).data.startId, run.id);
   const joined = await claim(run);

@@ -12,6 +12,18 @@ function formatAnswer(answer) {
   ].filter(Boolean).join(" — ");
 }
 
+const when = (ms) => new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const sentence = (parts) => parts.length ? parts[0][0].toUpperCase() + parts.join(" · ").slice(1) : "";
+
+// When a question was first asked, last reworded and answered.
+export function questionTimes(question, fmt = when) {
+  const first = (question.history || []).find((h) => h.askedAt)?.askedAt;
+  const parts = [`asked ${fmt(first ?? question.askedAt)}`];
+  if (first && question.askedAt !== first) parts.push(`reworded ${fmt(question.askedAt)}`);
+  if (question.answer?.answeredAt) parts.push(`answered ${fmt(question.answer.answeredAt)}`);
+  return sentence(parts);
+}
+
 // Who gave the answer now in force, as its heading on the card.
 export function answerLabel(answer) {
   if (answer.role === "human") return "Your answer";
@@ -45,16 +57,66 @@ export function waitingNote(question, orchestratorMode, now) {
   return minutes > 0 ? `Working answer eligible in ${minutes} min` : "Ten-minute waiting period elapsed";
 }
 
+// Questions only the Human can answer, still unanswered: pinned above the message
+// box in every view, so they aren't missed in the Q&A tab or the scroll of Activity.
+export function pinnedQuestions(questions = [], locked = false) {
+  return locked ? [] : questions.filter((q) => q.status === "unanswered" && q.requiresHuman);
+}
+
+// Which pinned cards stay as they are (with whatever is typed in them), which are
+// built new, and which go. A card whose question changed version is rebuilt.
+export function pinnedChanges(shown, items) {
+  const current = new Map(items.map((q) => [q.id, q.version]));
+  return {
+    keep: items.filter((q) => shown.get(q.id) === q.version).map((q) => q.id),
+    build: items.filter((q) => shown.get(q.id) !== q.version).map((q) => q.id),
+    remove: [...shown].filter(([id, version]) => current.get(id) !== version).map(([id]) => id),
+  };
+}
+
 export function createQuestionUI({ api, node, getState, refresh, readOnly, orchestratorMode = () => false }) {
   const host = document.getElementById("channel-question-board");
   const tab = document.getElementById("channel-questions-tab");
+  const pinned = document.getElementById("channel-human-questions");
   const cards = new Map();
-  let lastChannel = null;
+  let lastChannel = null, pinnedChannel = null;
+  const pinnedCards = new Map(); // question id → { version, box }
 
   function reset() {
     cards.clear();
     lastChannel = null;
     host.replaceChildren();
+    pinnedChannel = null;
+    pinnedCards.clear();
+    if (pinned) { pinned.replaceChildren(); pinned.hidden = true; }
+  }
+
+  // Each card is rebuilt only when its own question changes, and unchanged cards stay
+  // in place (moving one would drop the keyboard), so an answer being typed survives.
+  function renderPinned(state, locked) {
+    if (!pinned) return;
+    if (pinnedChannel !== state.channel.id) { pinnedChannel = state.channel.id; pinnedCards.clear(); pinned.replaceChildren(); }
+    const items = pinnedQuestions(state.questions, locked);
+    const { build, remove } = pinnedChanges(new Map([...pinnedCards].map(([id, c]) => [id, c.version])), items);
+    for (const id of remove) { pinnedCards.get(id).box.remove(); pinnedCards.delete(id); }
+    for (const question of items.filter((q) => build.includes(q.id))) pinnedCards.set(question.id, { version: question.version, box: pinnedCard(state, question) });
+    let before = pinned.firstChild;
+    for (const question of items) {
+      const { box } = pinnedCards.get(question.id);
+      if (box === before) before = box.nextSibling;
+      else pinned.insertBefore(box, before);
+    }
+    pinned.hidden = !items.length;
+  }
+  function pinnedCard(state, question) {
+    const box = node("article", undefined, "channel-human-question");
+    const asker = (state.agents || []).find((a) => a.id === question.askedBy)?.name;
+    box.append(node("div", `Needs your answer${asker ? ` · asked by ${asker}` : ""}`, "eyebrow"), node("h3", `${question.id} · ${question.title}`), node("p", questionTimes(question), "channel-help"), node("p", question.prompt));
+    if (question.blocksTaskIds.length) box.append(node("p", "Blocks " + question.blocksTaskIds.join(", "), "channel-help"));
+    const form = answerForm(state.channel.id, question);
+    form.querySelector("button[type=submit]")?.classList.add("primary");
+    box.append(form);
+    return box;
   }
 
   function answerForm(channelId, question) {
@@ -146,7 +208,7 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
     const card = node("article", undefined, `channel-task-card${question.requiresHuman ? " is-human-only" : ""}`);
     const heading = node("h4", `${question.id} · ${question.title}`);
     if (question.requiresHuman) heading.append(" ", node("span", "Needs your answer", "channel-task-state channel-question-human-only"));
-    card.append(heading, node("p", question.prompt));
+    card.append(heading, node("p", questionTimes(question), "channel-help channel-question-times"), node("p", question.prompt));
     if (question.blocksTaskIds.length) card.append(node("p", "Blocks " + question.blocksTaskIds.join(", "), "channel-help"));
     const clock = node("p", "", "channel-help");
     if (question.status === "unanswered") card.append(clock);
@@ -187,6 +249,7 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
     const questions = state.questions ?? [];
     tab.textContent = `Q&A (${questions.length})`;
     const locked = readOnly(state.channel);
+    renderPinned(state, locked);
     for (const section of host.children) {
       const status = section.dataset.status;
       const items = questions.filter((q) => q.status === status);

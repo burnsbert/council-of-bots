@@ -180,7 +180,7 @@ export class ChannelContinue {
           } finally { rmSync(temp, { force: true }); }
           if (c.files) events.push(c.files.registerHandoff(id, generatedPath, { publish: false }).event);
         }
-        const child = c.create({ title, purpose, ...(source.projectPath ? { projectPath: source.projectPath } : {}) }, { id: childId, publish: false }).channel;
+        const child = c.create({ title, purpose, teamSetup: source.teamSetup !== 0, ...(source.projectPath ? { projectPath: source.projectPath } : {}) }, { id: childId, publish: false }).channel;
         childDir = channelFolder(c.root, child.id);
         const created = c.get("SELECT * FROM channel_events WHERE channelId=? AND type='channel.created'", child.id);
         events.push({ ...created, payload: JSON.parse(created.payload) });

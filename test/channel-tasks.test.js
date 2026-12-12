@@ -107,6 +107,8 @@ test("left members, other channels and ended sessions cannot mutate tasks", (t) 
 
 test("task changes notify existing agents without reading or accepting their tasks", (t) => {
   const { c, id, alice, bob } = fixture(t);
+  // Alice leads, so Bob joining is news for her; this test is about the task.
+  c.run("UPDATE agents SET readThrough=(SELECT MAX(id) FROM channel_events WHERE channelId=?) WHERE id=?", id, alice.id);
   const reg = c.notifications.register(alice, { engine: "codex", sessionId: alice.sessionName });
   const created = c.tasks.create(id, bob, { title: "Review code", assigneeId: alice.id });
   const page = c.notifications.read(c.agent(id, alice.id), reg.connectionId);

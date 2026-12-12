@@ -101,3 +101,24 @@ test("an invited member's model and thinking level read as unknown, not default"
   assert.equal(seatIdentity({ engine: "codex", hostKind: "invited", model: "gpt-5", effort: "high" }), "codex · gpt-5 · Thinking: high");
   assert.equal(seatIdentity({ engine: "codex", hostKind: "planned" }), "codex · default model · Thinking: default");
 });
+
+test("Edit team lists each member on the team with what can be done to it", async () => {
+  const { editTeamRows } = await import("../web/channel-team.js");
+  const running = seat({ id: "s1", hostKind: "terminal", terminal: { launchId: "L1", status: "running" } });
+  const closed = seat({ id: "s2", name: "Bo", hostKind: "terminal", agentId: null, terminal: { launchId: "L2", status: "exited" } });
+  const planned = seat({ id: "s3", name: "Cy", hostKind: "planned", agentId: null });
+  const retired = seat({ id: "s4", name: "Di", retiredAt: 5, agentId: null });
+  const agents = [agent({ phase: "working" }), agent({ id: "a2", name: "Bo", seatId: "s2", leftAt: 3 }), agent({ id: "a5", name: "Ed", seatId: null, phase: "idle" }), agent({ id: "a6", name: "Fy", seatId: null, leftAt: 4 })];
+  const rows = editTeamRows(agents, [running, closed, planned, retired], { canStart: (s) => s.id === "s3" });
+  assert.deepEqual(rows.map((r) => [r.name, r.state, r.actions.join()]), [
+    ["Ada", "Working", "terminal,close,edit,remove"],
+    ["Bo", "Offline · left the channel", "terminal,edit,remove"],
+    ["Cy", "Not started", "start,edit,remove"],
+    ["Ed", "Idle", "remove"],
+  ]);
+  assert.equal(rows[0].agent.id, "a1");
+  assert.equal(rows[1].agent, null);
+  // A Council start in progress says so, as the card does.
+  const starting = editTeamRows([], [planned], { runText: (s) => s.id === "s3" ? "Starting in a Council terminal" : "" });
+  assert.equal(starting[0].state, "Starting in a Council terminal");
+});

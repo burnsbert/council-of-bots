@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fail } from "./store.js";
 import { alertNotice } from "./channel-read-link.js";
-import { candidateAlertSql, isCandidateAlertType } from "./channel-event-types.js";
+import { candidateAlertSql, isCandidateAlertType, isLeadOnlyType } from "./channel-event-types.js";
 
 export const notificationEngines = [
   "antigravity",
@@ -272,6 +272,7 @@ export class ChannelNotifications {
     if (!context.ordinaryEnabled || event.id < context.earliestEventId) return false;
     if (event.authorId != null && event.authorId === member.id) return false;
     if (event.recipientId != null && event.recipientId !== member.id) return false;
+    if (isLeadOnlyType(event.type)) return !!context.isLead && event.payload?.id !== member.id;
     // The team lead / active orchestrator wakes on all relevant channel activity.
     if (context.isLead) return true;
     if (

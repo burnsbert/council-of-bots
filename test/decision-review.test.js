@@ -152,6 +152,8 @@ test("the orchestrator still wakes on coordination work, notices, its own messag
   assert.equal(wakesOrchestrator(ev("message", { recipientId: o }), o), true);
   assert.equal(wakesOrchestrator(ev("message", { recipientId: "b" }), o), false);
   assert.equal(wakesOrchestrator(ev("agent.status"), o), false);
+  assert.equal(wakesOrchestrator(ev("agent.joined", { authorId: null, payload: { id: "b" } }), o), true, "a member joined: time to hand out work");
+  assert.equal(wakesOrchestrator(ev("agent.joined", { authorId: null, payload: { id: o } }), o), false, "its own join");
   assert.equal(wakesOrchestrator(ev("decision.endorse", { authorId: "human", recipientId: "human" }), o), false);
 });
 

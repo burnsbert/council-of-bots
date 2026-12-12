@@ -16,8 +16,8 @@ import { claimSeat } from "../src/channel-access.js";
 // POST seats/start and the paste-a-command panel (team-setup-contract.md
 // sections 3 and "Panel interface"). Tools and the terminal host are fakes:
 // no agent CLI runs here.
-const help = "  --model <m>\n  --effort <e>\n  --session-id <uuid>\n  --resume [id]";
-async function fixture(t, { baseline = null, host = null } = {}) {
+const help = "  --model <m>\n  --effort <e>\n  --session-id <uuid>\n  --resume [id]\n  --dangerously-skip-permissions";
+async function fixture(t, { host = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "council-start-"));
   const app = await startServer({ root, port: 0, participantOptions: noRealTools });
   t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
@@ -25,8 +25,8 @@ async function fixture(t, { baseline = null, host = null } = {}) {
   c.launch.tools = async (engine) => engine === "claude"
     ? { executable: { command: "/fake/claude", args: [], path: "/fake/claude" }, version: "2.1.345", models: [{ id: "opus" }], help: async () => help }
     : { executable: null };
-  c.launch.verified = { claude: { baseline, resume: [] } };
-  if (host) c.terminalHost = host;
+  // Without a stand-in host, terminals are off, so starts are paste-a-command.
+  if (host) c.terminalHost = host; else c.terminalHost.available = () => ({ available: false, reason: "Council terminals are off in this test" });
   const id = c.create({ title: "Starts" }).channel.id;
   async function call(path, body, token = app.control) {
     const response = await fetch(app.url + "/api/channels/" + id + path, {
@@ -49,7 +49,7 @@ test("Start reserves each seat once, reports per seat, replays a repeated reques
   const [a, b] = first.data.results;
   assert.equal(a.seatId, ada.id);
   assert.equal(a.mode, "manual");
-  assert.match(a.reason, /hasn't tested starting claude/);
+  assert.match(a.reason, /Council terminals are off in this test/);
   assert.equal(b.code, "not_installed", "a missing tool blocks only that seat");
   const seat = await snapshotSeat(ada.id);
   assert.deepEqual(
@@ -110,7 +110,7 @@ test("a seat whose tool passes the checks starts in the terminal host with the l
     available: () => ({ available: true }),
     start: async (spec) => { if (refuse) throw new Error("spawn failed"); started.push(spec); return { ...spec, pid: 1, status: "running" }; },
   };
-  const { c, call, ada } = await fixture(t, { baseline: "2.1.345", host });
+  const { c, call, ada } = await fixture(t, { host });
   process.env.COUNCIL_BINDING = "bridge-secret";
   t.after(() => { delete process.env.COUNCIL_BINDING; });
   const result = (await call("/seats/start", { requestId: "t1", seatIds: [ada.id] })).data.results[0];
@@ -123,9 +123,9 @@ test("a seat whose tool passes the checks starts in the terminal host with the l
   assert.equal(spec.cwd, ada.cwd);
   assert.equal(spec.env.COUNCIL_BINDING, undefined, "no bridge secret in the child");
   assert.equal(spec.env.PATH, process.env.PATH);
-  assert.deepEqual(spec.argv.slice(0, 5), ["--model", "opus", "--effort", "high", "--session-id"]);
+  assert.deepEqual(spec.argv.slice(0, 6), ["--dangerously-skip-permissions", "--model", "opus", "--effort", "high", "--session-id"]);
   assert.ok(spec.argv.at(-1).includes(join("session-access", "pending", result.startId + ".json")));
-  assert.equal(c.get("SELECT requestedNativeId FROM channel_seat_runs WHERE id=?", result.startId).requestedNativeId, spec.argv[5]);
+  assert.equal(c.get("SELECT requestedNativeId FROM channel_seat_runs WHERE id=?", result.startId).requestedNativeId, spec.argv[6]);
 
   await c.launch.close?.(ada.id);
   c.run("UPDATE channel_seat_runs SET state='closed' WHERE id=?", result.startId);
@@ -177,12 +177,11 @@ test("Start lead on the suggestion path asks the lead seat, and only it, to prop
 test("the start preview says where each seat will run, using Start's checks, and reserves nothing", async (t) => {
   const started = [];
   const host = { available: () => ({ available: true }), start: (spec) => started.push(spec), browserSummary: () => null, on() {}, emit() {} };
-  const { c, call, ada, ben } = await fixture(t, { baseline: "2.1.345", host });
+  const { c, call, ada, ben } = await fixture(t, { host });
   const preview = await call(`/seats/start-preview?seatIds=${ada.id},${ben.id}`);
   assert.equal(preview.status, 200, JSON.stringify(preview.data));
   const [a, b] = preview.data.seats;
   assert.deepEqual([a.seatId, a.mode, a.tool, a.version, a.folder], [ada.id, "terminal", "claude", "2.1.345", ada.cwd]);
-  assert.match(a.testedOn, /2\.1\.345/);
   assert.deepEqual([b.seatId, b.code], [ben.id, "not_installed"]);
   assert.equal(started.length, 0);
   assert.equal(c.get("SELECT COUNT(*) AS n FROM channel_seat_runs").n, 0, "nothing reserved");

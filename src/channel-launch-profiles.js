@@ -4,31 +4,31 @@ import { fail } from "./store.js";
 // on the server from the saved seat only (team-setup-contract.md section 4).
 // The browser never supplies a program, argv or environment.
 //
-// Decision ae79ebfe v5: a tool starts in a terminal once a live start has passed
-// on some version (its `baseline`) and the installed version's --help still lists
-// every flag the profile would use. Exact-ID resume stays gated on exact version
-// prefixes; a stale list only costs a fresh start. Baselines start empty because
-// no live CLI start has run yet (that test needs the Human's go-ahead for quota).
+// A tool with a launch profile starts in a Council terminal whenever its installed
+// --help lists every flag the profile would use. Exact-ID resume stays gated on
+// exact version prefixes; a stale list only costs a fresh start.
 export const verifiedVersions = {
-  claude: { baseline: "2.1.345", resume: [] },
-  codex: { baseline: null, resume: [] },
-  antigravity: { baseline: null, resume: [] },
+  claude: { resume: [] },
+  codex: { resume: [] },
+  antigravity: { resume: [] },
 };
 const hasFlag = (help, flag) => new RegExp(`(^|[\\s,])${flag.replace(/[-]/g, "\\-")}(?=[\\s,=<\\[]|$)`, "m").test(help || "");
 
 const value = (flag) => (v) => (v ? [flag, v] : []);
 
 // Each profile returns the CLI's own arguments; the executable comes from findEngine.
+// Members start in yolo mode (the Human's choice): a permission prompt in a terminal
+// nobody is watching leaves the member stuck, so each tool skips its approvals.
 export const launchProfiles = {
   claude: {
     // claude 2.1.345 help: --model, --effort, --session-id <uuid>, --resume <id>.
     model: value("--model"),
     effort: value("--effort"),
     choosesSessionId: true,
-    flags: ({ model, effort, resumeId }) => [...(model ? ["--model"] : []), ...(effort ? ["--effort"] : []), resumeId ? "--resume" : "--session-id"],
+    flags: ({ model, effort, resumeId }) => ["--dangerously-skip-permissions", ...(model ? ["--model"] : []), ...(effort ? ["--effort"] : []), resumeId ? "--resume" : "--session-id"],
     args({ cwd, model, effort, prompt, sessionId, resumeId }) {
       void cwd; // Claude Code has no folder flag: the PTY's cwd is the folder.
-      return [...this.model(model), ...this.effort(effort), ...(resumeId ? ["--resume", resumeId] : ["--session-id", sessionId]), prompt];
+      return ["--dangerously-skip-permissions", ...this.model(model), ...this.effort(effort), ...(resumeId ? ["--resume", resumeId] : ["--session-id", sessionId]), prompt];
     },
   },
   codex: {
@@ -37,9 +37,10 @@ export const launchProfiles = {
     effort: (e) => (e ? ["-c", `model_reasoning_effort=${e}`] : []),
     choosesSessionId: false,
     // `resume` is a subcommand, not a flag; resume is gated on exact versions instead.
-    flags: ({ model, effort }) => ["-C", ...(model ? ["-m"] : []), ...(effort ? ["-c"] : [])],
+    // No sandbox also lets it reach Council on 127.0.0.1, which Codex's sandbox blocks.
+    flags: ({ model, effort }) => ["--dangerously-bypass-approvals-and-sandbox", "-C", ...(model ? ["-m"] : []), ...(effort ? ["-c"] : [])],
     args({ cwd, model, effort, prompt, resumeId }) {
-      return [...(resumeId ? ["resume", resumeId] : []), "-C", cwd, ...this.model(model), ...this.effort(effort), prompt];
+      return [...(resumeId ? ["resume", resumeId] : []), "--dangerously-bypass-approvals-and-sandbox", "-C", cwd, ...this.model(model), ...this.effort(effort), prompt];
     },
   },
   antigravity: {
@@ -47,9 +48,9 @@ export const launchProfiles = {
     model: value("--model"),
     effort: () => [],
     choosesSessionId: false,
-    flags: ({ model, resumeId }) => ["-i", ...(model ? ["--model"] : []), ...(resumeId ? ["--conversation"] : [])],
+    flags: ({ model, resumeId }) => ["--dangerously-skip-permissions", "-i", ...(model ? ["--model"] : []), ...(resumeId ? ["--conversation"] : [])],
     args({ model, prompt, resumeId }) {
-      return [...(resumeId ? ["--conversation", resumeId] : []), "-i", ...this.model(model), prompt];
+      return ["--dangerously-skip-permissions", ...(resumeId ? ["--conversation", resumeId] : []), "-i", ...this.model(model), prompt];
     },
   },
 };
@@ -65,10 +66,8 @@ export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable
   if (seat.model && !model) fail(409, `Model ${seat.model} is not offered by ${seat.engine} here; pick another model`);
   const profile = launchProfiles[seat.engine];
   if (!profile) return manual(`Council can't start ${seat.engine} yet: start it yourself and paste the prompt`);
-  const checks = verified[seat.engine] ?? { baseline: null, resume: [] };
+  const checks = verified[seat.engine] ?? { resume: [] };
   const running = `${seat.engine} ${cliVersion || "(unknown version)"}`;
-  if (!checks.baseline)
-    return manual(`Council hasn't tested starting ${seat.engine} yet: start it yourself and paste the prompt`);
   // Windows: Council never runs a shell, so a .cmd/.bat shim it can't resolve is manual.
   if (/\.(cmd|bat)$/i.test(executable.path || executable.command))
     return manual(`${seat.engine} is installed as a command shim that Council won't run through a shell: start it yourself and paste the prompt`);
@@ -78,7 +77,7 @@ export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable
   const chosen = { cwd: seat.cwd, model: seat.model ? model.resolvedModel || seat.model : "", effort: seat.effort || "", prompt, sessionId, resumeId };
   const missing = profile.flags(chosen).filter((flag) => !hasFlag(helpText, flag));
   if (missing.length)
-    return manual(`${running}'s help no longer lists ${missing.join(", ")} (tested on ${checks.baseline}): start it yourself and paste the prompt`);
+    return manual(`${running}'s help doesn't list ${missing.join(", ")}: start it yourself and paste the prompt`);
   const args = profile.args(chosen);
   // An argument over the limit could get the CLI killed: paste-a-command instead, never a cut argument.
   const over = args.find((arg) => Buffer.byteLength(arg) > ARG_LIMIT);
@@ -91,7 +90,6 @@ export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable
     cwd: seat.cwd,
     launchMode: resumeId ? "resume" : "fresh",
     requestedNativeId: resumeId || sessionId || null,
-    testedOn: checks.baseline,
   };
 }
 
@@ -152,7 +150,7 @@ export function seatInstructions({ seat, channelTitle, suggestTeam, mode = "manu
   const roles = seat.roles?.length ? ` Your role: ${seat.roles.join(", ")}.` : "";
   const instructions = seat.instructions ? `\n\nInstructions from the Human:\n${seat.instructions}` : "";
   const suggest = suggestTeam
-    ? "\n\nNext, read the brief and propose the rest of the team with the channel_team_propose tool (or POST team/proposals): one entry per member with name, roles, instructions, engine, model, effort and folder. The Human reviews it; nothing starts until they press Start."
+    ? "\n\nNext, read the brief and propose the rest of the team with the channel_team_propose tool (or POST team/proposals): one entry per member with roles, instructions, engine, model, effort and folder. Council names the members from the Human's name lists, so refer to them by role. The Human reviews it; nothing starts until they press Start."
     : "";
   return `You are ${seat.name}, a member of the Council of Bots work channel "${channelTitle}".${roles}${instructions}
 

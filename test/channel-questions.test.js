@@ -178,3 +178,27 @@ test("Activity says plainly what happened to a question, with the answer", () =>
   assert.equal(answerLabel(working.answer), "Orchestrator's working answer");
   assert.equal(answerLabel({ ...working.answer, endorsedAt: 5 }), "Orchestrator's answer · endorsed by you");
 });
+
+test("a question only the Human can answer, still unanswered, is pinned above the message box", async () => {
+  const { pinnedQuestions } = await import("../web/channel-questions.js");
+  const q = (id, status, requiresHuman) => ({ id, status, requiresHuman });
+  const questions = [q("Q-1", "unanswered", true), q("Q-2", "unanswered", false), q("Q-3", "human_answered", true), q("Q-4", "withdrawn", true)];
+  assert.deepEqual(pinnedQuestions(questions, false).map((x) => x.id), ["Q-1"]);
+  assert.deepEqual(pinnedQuestions(questions, true), [], "an ended or archived channel takes no answers");
+  assert.deepEqual(pinnedQuestions(undefined, false), []);
+});
+
+test("a question shows when it was asked, reworded and answered", async () => {
+  const { questionTimes } = await import("../web/channel-questions.js");
+  const fmt = (ms) => `t${ms}`;
+  assert.equal(questionTimes({ askedAt: 1, history: [] }, fmt), "Asked t1");
+  assert.equal(questionTimes({ askedAt: 5, history: [{ askedAt: 1, revisedAt: 5 }], answer: { answeredAt: 9 } }, fmt), "Asked t1 · reworded t5 · answered t9");
+});
+
+test("a pinned card is rebuilt only when its own question changes, so drafts in the others survive", async () => {
+  const { pinnedChanges } = await import("../web/channel-questions.js");
+  const shown = new Map([["Q-1", 1], ["Q-2", 1], ["Q-3", 2]]);
+  const items = [{ id: "Q-1", version: 1 }, { id: "Q-3", version: 3 }, { id: "Q-4", version: 1 }];
+  assert.deepEqual(pinnedChanges(shown, items), { keep: ["Q-1"], build: ["Q-3", "Q-4"], remove: ["Q-2", "Q-3"] });
+  assert.deepEqual(pinnedChanges(new Map(), items).keep, []);
+});

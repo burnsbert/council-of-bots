@@ -10,16 +10,15 @@ test("a start result is read by its code before its mode", () => {
   const failed = startOutcome({ seatId: "a", code: "not_installed", error: "codex is not installed on this computer" }, "Ada");
   assert.deepEqual(failed, { kind: "failed", text: "Ada couldn't start: codex is not installed on this computer" });
   assert.equal(startOutcome({ seatId: "a", code: "start_failed" }, "Ada").text, "Ada couldn't start: start_failed");
-  assert.deepEqual(startOutcome({ seatId: "a", startId: "s", mode: "terminal", testedOn: "2.1.0", version: "2.1.5" }, "Ada"),
-    { kind: "started", text: "Ada started in a Council terminal (tested on 2.1.0, running 2.1.5)." });
-  assert.equal(startOutcome({ seatId: "a", mode: "terminal", testedOn: "2.1.0", version: "2.1.0" }, "Ada").text, "Ada started in a Council terminal.");
-  assert.deepEqual(startOutcome({ seatId: "b", mode: "manual", reason: "Council hasn't tested starting codex yet: start it yourself and paste the prompt" }, "Ben"),
-    { kind: "manual", text: "Ben: Council hasn't tested starting codex yet: start it yourself and paste the prompt." });
+  assert.deepEqual(startOutcome({ seatId: "a", startId: "s", mode: "terminal", version: "2.1.5" }, "Ada"),
+    { kind: "started", text: "Ada started in a Council terminal." });
+  assert.deepEqual(startOutcome({ seatId: "b", mode: "manual", reason: "codex 0.177.1's help doesn't list -C: start it yourself and paste the prompt" }, "Ben"),
+    { kind: "manual", text: "Ben: codex 0.177.1's help doesn't list -C: start it yourself and paste the prompt." });
   assert.equal(startOutcome({ seatId: "b" }, "Ben").kind, "failed");
 });
 
 test("the preview says where each member will run", () => {
-  assert.match(whereLine({ mode: "terminal", testedOn: "1", version: "2" }), /^Runs in a Council terminal.*\(tested on 1, running 2\)\.$/);
+  assert.equal(whereLine({ mode: "terminal", version: "2" }), "Runs in a Council terminal in yolo mode: it won't ask before running commands or changing files.");
   assert.equal(whereLine({ mode: "manual", reason: "Council can't start gemini yet: start it yourself and paste the prompt" }), "Council can't start gemini yet: start it yourself and paste the prompt.");
   assert.equal(whereLine({ code: "unknown_model", error: "Model x is not offered" }), "Can't start: Model x is not offered");
   assert.match(whereLine(undefined), /otherwise you get a command to paste/);
@@ -122,4 +121,67 @@ test("the invite-your-agents banner shows only for a channel with no team yet", 
   assert.equal(inviteWelcome({ ...base, active: [{ id: "a1" }] }), false, "someone joined");
   assert.equal(inviteWelcome({ ...base, active: [{ id: "o" }], orchestratorId: "o" }), true, "only the orchestrator");
   assert.equal(inviteWelcome({ ...base, readOnly: true }), false, "an ended channel");
+});
+
+test("Start team closes the setup window unless a member failed, and names a member whose command to show", async () => {
+  const { afterStart } = await import("../web/channel-setup.js");
+  const started = { kind: "started", seatId: "a", text: "Ada started." };
+  const manual = { kind: "manual", seatId: "b", text: "Bo: paste it." };
+  const failed = { kind: "failed", seatId: "c", text: "Cy couldn't start." };
+  assert.deepEqual(afterStart([started, manual]), { close: true, message: "Ada started. Bo: paste it.", command: "b" });
+  assert.deepEqual(afterStart([started]), { close: true, message: "Ada started.", command: null });
+  assert.equal(afterStart([started, failed]).close, false, "a failure stays on screen");
+});
+
+test("while the lead picks the team, step 3 shows each stage and which one it's on", async () => {
+  const { leadProgress } = await import("../web/channel-setup.js");
+  const brief = (steps) => steps.map((s) => `${s.state}:${s.label}${s.detail ? ` (${s.detail})` : ""}`);
+  const now = 1_000_000, started = now - 90_000;
+  const run = { mode: "terminal", state: "starting", claimExpiresAt: started + 600_000 };
+  assert.deepEqual(brief(leadProgress({ name: "Orchestrator", run, now })), [
+    "done:Orchestrator started in a Council terminal",
+    "active:Orchestrator loads and joins the channel (1m 30s)",
+    "waiting:Orchestrator reads the brief and chooses the team",
+  ]);
+  assert.deepEqual(brief(leadProgress({ name: "Pip", run: { ...run, mode: "manual" }, now })).slice(0, 2), [
+    "active:Waiting for you to start Pip with the command to paste (1m 30s)",
+    "waiting:Pip loads and joins the channel",
+  ]);
+  assert.deepEqual(brief(leadProgress({ name: "Orchestrator", run: { ...run, state: "joined" }, joinedAt: now - 5_000, now })).slice(1), [
+    "done:Orchestrator joined the channel",
+    "active:Orchestrator reads the brief and chooses the team (0m 05s)",
+  ]);
+  assert.deepEqual(brief(leadProgress({ name: "Orchestrator", run: { ...run, expired: true }, now })).slice(1, 2), [
+    "failed:Orchestrator didn't join within 10 minutes",
+  ]);
+  assert.deepEqual(brief(leadProgress({ name: "Orchestrator", run: { ...run, state: "closed" }, now })).slice(1, 2), [
+    "failed:Orchestrator's session exited before it joined",
+  ]);
+  assert.deepEqual(leadProgress({ name: "Orchestrator", run: null, now }), [], "nothing to show before the lead is started");
+  // A lead that joins and then leaves before suggesting a team: nothing is still loading.
+  assert.deepEqual(brief(leadProgress({ name: "Orchestrator", run: { ...run, state: "left" }, now })), [
+    "done:Orchestrator started in a Council terminal",
+    "done:Orchestrator joined the channel",
+    "failed:Orchestrator left before choosing the team",
+  ]);
+});
+
+test("the warning about yolo mode names the option each tool is started with", async () => {
+  const { YOLO_WARNING, whereLine } = await import("../web/channel-setup.js");
+  const { launchProfiles } = await import("../src/channel-launch-profiles.js");
+  for (const [engine, profile] of Object.entries(launchProfiles)) {
+    const flag = profile.args({ cwd: "/w", model: "", effort: "", prompt: "x", sessionId: "s" }).find((a) => a.startsWith("--dangerously"));
+    assert.ok(flag && YOLO_WARNING.includes(flag), `${engine} starts with ${flag}, which the warning should name`);
+  }
+  assert.match(whereLine({ mode: "terminal" }), /yolo mode/);
+});
+
+test("a member who left can be taken off the team in either kind of channel, and edited only with team setup", async () => {
+  const { leftMemberActions } = await import("../web/channel-setup.js");
+  const seat = { id: "s1", retiredAt: null };
+  assert.deepEqual(leftMemberActions(seat, { teamSetup: 1 }, false), ["edit", "remove"]);
+  assert.deepEqual(leftMemberActions(seat, { teamSetup: 0 }, false), ["remove"], "invite-only keeps Remove from team");
+  assert.deepEqual(leftMemberActions(seat, { teamSetup: 0 }, true), [], "nothing in an ended or archived channel");
+  assert.deepEqual(leftMemberActions({ ...seat, retiredAt: 5 }, { teamSetup: 1 }, false), []);
+  assert.deepEqual(leftMemberActions(null, { teamSetup: 1 }, false), []);
 });

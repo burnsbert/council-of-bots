@@ -27,7 +27,7 @@ async function fixture(t) {
   c.launch.tools = async (engine) => engine === "claude"
     ? { executable: { command: "/fake/claude", args: [], path: "/fake/claude" }, version: "2.1.345", models: [], help: async () => "" }
     : { executable: null };
-  c.launch.verified = { claude: { baseline: null, resume: [] } };
+  c.terminalHost.available = () => ({ available: false, reason: "Council terminals are off in this test" });
   const id = c.create({ title: "GPU research" }).channel.id;
   const folder = c.files.folder(id);
   mkdirSync(join(folder, "research"), { recursive: true });

@@ -9,7 +9,11 @@ const NOTICES = ["agent.renamed", "human.address-changed"];
 // What an agent's alert helper looks at; relevance rules then narrow it down.
 // The Human asking the lead seat for a team proposal, addressed to that member alone.
 const TARGETED = ["team.suggestion-requested"];
-const ALERT_TYPES = ["period.stopping", "period.stopped", "period.reconnect-requested", "message", ...NOTICES, ...TARGETED, "channel.orchestrator"];
+// A member joining: news for the team lead alone, so it can hand out work.
+const LEAD_ONLY = ["agent.joined"];
+const ALERT_TYPES = ["period.stopping", "period.stopped", "period.reconnect-requested", "message", ...NOTICES, ...TARGETED, ...LEAD_ONLY, "channel.orchestrator"];
+
+export const isLeadOnlyType = (type) => LEAD_ONLY.includes(type);
 
 export const isCoordinationType = (type) => COORDINATION_PREFIXES.some((prefix) => type.startsWith(prefix));
 
@@ -27,5 +31,6 @@ export function wakesOrchestrator(event, orchestratorId) {
   if (event.recipientId && event.recipientId !== orchestratorId) return false;
   if (event.type === "message") return event.recipientId === orchestratorId || (!event.recipientId && event.authorId === "human");
   if (TARGETED.includes(event.type)) return event.recipientId === orchestratorId;
+  if (LEAD_ONLY.includes(event.type)) return event.payload?.id !== orchestratorId;
   return NOTICES.includes(event.type) || isCoordinationType(event.type);
 }

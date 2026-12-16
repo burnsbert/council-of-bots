@@ -202,7 +202,7 @@ test("the read link ends with the reader's grant, then the stop, then its reconn
   c.periods.stop(id, { periodId: first.periodId });
   assert.match(tail(), /^The project is stopping: take no new work, and save your wrap-up notes with POST \/periods\/wrap-up before the deadline, with "periodId":/);
   c.periods.closeStop(id, { periodId: first.periodId });
-  assert.match(readUnread(c, c.agent(id, alice.self.id), app.url), /The project is stopped for now: do no project work and post nothing/);
+  assert.match(readUnread(c, c.agent(id, alice.self.id), app.url), /session has ended for now.*stop querying/i);
   c.periods.continue(id, { stoppedPeriodId: first.periodId, requestId: "next", seatIds: [alice.self.seatId] });
   const attempt = c.periods.ownAttempt(id, alice.self.id);
   const read = readUnread(c, c.agent(id, alice.self.id), app.url);

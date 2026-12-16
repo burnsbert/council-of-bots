@@ -63,11 +63,17 @@ export class ChannelTerminalHost extends EventEmitter {
       if (type === "period.stopping" || type === "period.stopped")
         for (const run of this.screens.values())
           if (run.channelId === event.channelId) this.release(run, "stopped");
+      // Let members finish their notes first. The committed cutoff also covers
+      // Stop now, the deadline and launches that haven't claimed a seat yet.
+      // Each host closes only its own launches, never an invited session.
       if (
+        type === "period.stopped" ||
         type === "channel.ended" ||
         (type === "channel.archived" && event.payload.archived)
       )
-        void this.closeChannel(event.channelId).catch(() => {});
+        void this.closeChannel(event.channelId).catch((error) =>
+          console.error("Could not close channel sessions", event.channelId, error.message),
+        );
       if (type === "agent.left" || type === "seat.retired") {
         const id =
           event.payload.seat?.id ||

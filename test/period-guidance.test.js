@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { describeEvent, reconnectHelp } from "../src/channel-read-link.js";
-import { channelInstructions, channelWorkGuidance } from "../src/channels.js";
+import { channelInstructions, channelReference, channelWorkGuidance } from "../src/channels.js";
 
 const me = { id: "agent-me" };
 const names = { "seat-1": "Alex", "agent-me": "Dvorak" };
@@ -37,7 +37,10 @@ test("the reconnect help page gives the steps without naming anyone or exposing 
 test("join instructions and the shared working agreement explain grants, wrap-up and reconnect", () => {
   const text = channelInstructions({ id: "c-1", title: "T", invite: "i" }, "http://127.0.0.1:4317");
   const api = "http://127.0.0.1:4317/api/channels/c-1";
-  for (const part of ["## Work periods", "self.grant", "grant_stale", `${api}/periods/wrap-up`, `${api}/periods/reconnect`, `${api}/help/reconnect`, "channel_period_wrap_up", "Leave your alert listener running"])
-    assert.ok(text.includes(part), part);
+  assert.match(text, /readUrl\/help.*\/periods/);
+  assert.match(text, /stopQuerying/);
+  const reference = channelReference("periods", api);
+  for (const part of ["## Work periods", "self.grant", "grant_stale", `${api}/periods/wrap-up`, `${api}/periods/reconnect`, `${api}/help/reconnect`, "channel_period_wrap_up", "Leave your alert listener running", "/periods/check"])
+    assert.ok(reference.includes(part), part);
   assert.match(channelWorkGuidance, /periodId and grantVersion/);
 });

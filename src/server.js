@@ -1,8 +1,8 @@
 import http from "node:http";
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync, writeFileSync, rmSync, existsSync, realpathSync, statSync } from "node:fs";
+import { join, relative, isAbsolute, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Store, fail, roomReadOnly, secret } from "./store.js";
 import { home, port as defaultPort, ensureHome, openTarget } from "./config.js";
 import { Participants } from "./participants.js";
@@ -31,6 +31,7 @@ import {
 } from "./name-lists.js";
 import { invitationPlatforms } from "./notification-instructions.js";
 import { defaultOrchestratorGuidance } from "./orchestrator.js";
+import { defaultProjectGuidance } from "./project-guidance.js";
 import { restartProcess } from "./restart.js";
 import {
   createPersona,
@@ -45,6 +46,43 @@ import {
 } from "./persona.js";
 
 const web = fileURLToPath(new URL("../web/", import.meta.url));
+
+// Browsers block navigation from HTTP to file URLs. Only open local review
+// files in this conversation's folders, never arbitrary OS commands or shares.
+function chatFileUrl({ url, channelId, roomId }, channels, store) {
+  let link, path;
+  try {
+    link = new URL(url);
+    if (link.protocol !== "file:" || link.host || link.pathname.startsWith("//")) throw new Error();
+    path = fileURLToPath(link);
+  } catch { fail(400, "Expected a local file URL"); }
+  const reviewFile = (p) => !/[\x00-\x1f]/.test(p) &&
+    (process.platform !== "win32" || (/^[A-Za-z]:\\/.test(p) && !p.slice(2).includes(":"))) &&
+    /\.(?:html?|pdf|md|txt|json|csv|png|jpe?g|gif|webp|avif|bmp)$/i.test(p);
+  if (!reviewFile(path)) fail(400, "Only local documents and images can be opened from chat");
+  let roots;
+  if (channelId) roots = channels.files.roots(channelId).map(r => r.path);
+  else {
+    if (!roomId) fail(400, "Choose a conversation first");
+    const room = store.room(roomId);
+    const folder = realpathSync(store.roomDir(roomId));
+    if (folder !== join(realpathSync(store.root), "rooms", roomId)) fail(403, "Conversation folder has moved");
+    roots = [folder];
+    if (room.projectPath && existsSync(room.projectPath)) roots.push(realpathSync(room.projectPath));
+  }
+  const inside = (p) => roots.some(root => {
+    const rel = relative(root, p);
+    return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+  });
+  if (!inside(path)) fail(403, "This file is outside the project and chat folders");
+  if (!existsSync(path)) fail(404, "File no longer exists");
+  const real = realpathSync(path);
+  if (!inside(real) || !reviewFile(real) || !statSync(real).isFile()) fail(403, "Cannot open this file from chat");
+  const target = pathToFileURL(real);
+  target.search = link.search;
+  target.hash = link.hash;
+  return target.href;
+}
 const types = {
   ".js": "text/javascript",
   ".css": "text/css",
@@ -99,6 +137,7 @@ export async function startServer({
       "/channel-setup.js",
       "/channel-edit-team.js",
       "/markdown-lists.js",
+      "/markdown-links.js",
       "/room-lifecycle.js",
       "/channels.css",
       "/assets/brand/council-of-bots-square.png",
@@ -326,6 +365,11 @@ export async function startServer({
         });
       if (req.method === "GET" && path === "/api/bootstrap")
         return json(res, 200, { token: browserToken });
+      if (req.method === "POST" && path === "/api/open-chat-file") {
+        if (!isBrowser) fail(401, "Browser session required");
+        await open(chatFileUrl(body, channels, store));
+        return json(res, 200, { ok: true });
+      }
       if (path === "/api/server-status" && req.method === "GET") {
         if (!isBrowser && !isControl) fail(401, "Authentication required");
         return json(res, 200, serverStatus());
@@ -344,10 +388,15 @@ export async function startServer({
             try { patch.humanName = validateHumanName(body.humanName); }
             catch (error) { fail(400, error.message); }
           }
-          if (Object.hasOwn(body, "orchestratorGuidance")) {
-            if (typeof body.orchestratorGuidance !== "string" || body.orchestratorGuidance.length > 16000)
-              fail(400, "Orchestrator guidance must be text up to 16000 characters");
-            patch.orchestratorGuidance = body.orchestratorGuidance.trim();
+          for (const [key, label, stock] of [
+            ["projectGuidance", "Project", defaultProjectGuidance],
+            ["orchestratorGuidance", "Orchestrator", defaultOrchestratorGuidance],
+          ]) {
+            if (!Object.hasOwn(body, key)) continue;
+            if (typeof body[key] !== "string" || body[key].length > 16000)
+              fail(400, `${label} guidance must be text up to 16000 characters`);
+            const text = body[key].replace(/\r\n?/g, "\n").trim();
+            patch[key] = text === stock ? "" : text;
           }
           if (Object.hasOwn(body, "channelNames"))
             fail(400, "Name lists are now edited in the Name Lists library. Reload this page.");
@@ -386,6 +435,8 @@ export async function startServer({
         }
         const settings = readSettings(root);
         return json(res, 200, {
+          projectGuidance: settings.projectGuidance || "",
+          defaultProjectGuidance,
           orchestratorGuidance: settings.orchestratorGuidance || "",
           defaultOrchestratorGuidance,
           humanName: settings.humanName || "Human",

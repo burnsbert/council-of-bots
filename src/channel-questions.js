@@ -176,6 +176,8 @@ export class ChannelQuestions {
         const option = q.options.find((o) => o.key === input.optionKey);
         if (input.optionKey != null && !option) fail(400, "Choose an option from the current question");
         const text = input.text == null || input.text === "" ? "" : string(input.text, "Answer", 8000);
+        if (!text && (!q.options.length || option?.text.trim().toLowerCase() === "other"))
+          fail(400, "Enter your answer");
         if (!text && !option) fail(400, "Select an option or enter an answer");
         action = q.status === "orchestrator_answered" ? "countermanded" : "answered";
         if (q.answer) q.history.push({ version: q.version, answer: q.answer });

@@ -46,6 +46,21 @@ export function composerRecipient(options, { orchestratorId = null, chosen = nul
   if (chosen && chosen.periodId === periodId && offered(chosen.to)) return chosen.to;
   return offered(orchestratorId) ? orchestratorId : "everyone";
 }
+// Keep a tab's manual choice separate from the displayed default. A saved
+// pick from another tab only applies when entering a channel or work session.
+export function recipientSelection(options, channel, previous, readSaved, draftTo = null) {
+  const periodId = channel.currentPeriodId ?? null;
+  const scope = JSON.stringify([channel.id, periodId]);
+  const chosen = previous?.scope === scope ? previous.chosen : readSaved();
+  const valid = chosen?.periodId === periodId && options.some((o) => o.value === chosen.to);
+  return {
+    scope,
+    chosen: valid ? chosen : null,
+    // Never reroute a draft. A departed recipient requires an explicit new pick.
+    value: draftTo != null && !options.some(o => o.value === draftTo) ? ""
+      : composerRecipient(options, { orchestratorId: channel.orchestratorId, periodId, chosen, current: draftTo }),
+  };
+}
 // The Archive menu item is offered for finished projects and ones stopped for
 // now. A channel an earlier version archived while open can still be reopened.
 export function archiveMenuItem(channel = {}) {
@@ -148,7 +163,7 @@ export function createChannelUI({
     sending = false,
     pausing = false,
     rosterKey = "",
-    recipientScope = null; // the channel and work session "Send to" was last set for
+    selection = null;
   const drafts = new Map();
   const messageEvents = new Map();
   const systemLabels = new Map();
@@ -171,7 +186,42 @@ export function createChannelUI({
     <div id="channel-actions-menu" class="channel-gear-menu" popover="auto" role="menu" aria-label="Work channel actions"><button type="button" role="menuitem" id="channel-menu-rename">Rename</button><button type="button" role="menuitem" id="channel-menu-end">End project</button><button type="button" role="menuitem" id="channel-menu-archive">Archive</button><button type="button" role="menuitem" id="channel-menu-delete" class="danger">Delete</button></div>
     <dialog id="agent-name-dialog" class="channel-dialog" aria-labelledby="agent-name-heading"><form id="agent-name-form"><h2 id="agent-name-heading">Rename agent</h2><label for="agent-name-input">First name</label><input id="agent-name-input" maxlength="40" required><p class="channel-help">The change is shared with every agent in this channel. Connected sessions receive an alert; others see it on their next channel check. Memberships and history stay intact.</p><p id="agent-name-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="agent-name-dialog">Cancel</button><button type="submit" class="primary">Rename agent</button></div></form></dialog>
     <dialog id="channel-title-dialog" class="channel-dialog" aria-labelledby="channel-title-heading"><form id="channel-title-form"><h2 id="channel-title-heading">Rename work channel</h2><label for="channel-title-input">Channel name</label><input id="channel-title-input" maxlength="160" required><p id="channel-title-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-title-dialog">Cancel</button><button type="submit" class="primary">Save name</button></div></form></dialog>
-    <dialog id="channel-create-dialog" class="channel-dialog" aria-labelledby="channel-create-heading"><form id="channel-create-form"><h2 id="channel-create-heading">New work channel</h2><p class="channel-help">Agents keep their own instructions; no persona or temperament is assigned.</p><label for="channel-create-title">Project name</label><input id="channel-create-title" maxlength="160" required placeholder="Website redesign"><label for="channel-create-brief">Project brief</label><textarea id="channel-create-brief" maxlength="12000" rows="4" placeholder="Goal, constraints, and what agents should coordinate on"></textarea><label for="channel-create-path">Project folder <small>(optional)</small></label><div class="folder-field"><input id="channel-create-path" placeholder="Absolute path, or Browse"><button type="button" id="channel-create-path-browse">Browse…</button></div><p class="channel-help">Shared context for joining agents, who keep their own permissions. An orchestrator launched here can read it, or change it, as File access in Settings allows.</p><fieldset class="setup-choices"><legend>How to start</legend><label><input type="radio" name="channel-create-path-choice" value="assemble" required><span><strong>Assemble a team now.</strong> Choose a lead and members; Council starts them when you press Start.</span></label><label><input type="radio" name="channel-create-path-choice" value="empty"><span><strong>Start an empty channel and invite agents.</strong> Invite sessions you started yourself. Launch orchestrator is still there.</span></label></fieldset><p id="channel-create-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-create-dialog">Cancel</button><button type="submit" class="primary">Create channel</button></div></form></dialog>
+    <dialog id="channel-create-dialog" class="channel-dialog" aria-labelledby="channel-create-heading">
+      <form id="channel-create-form">
+        <h2 id="channel-create-heading">New work channel</h2>
+        <div class="channel-create-fields">
+          <label for="channel-create-title">Project name</label>
+          <input id="channel-create-title" maxlength="160" required autofocus placeholder="Website redesign">
+          <fieldset class="setup-choices">
+            <legend>How do you want to start?</legend>
+            <label>
+              <input type="radio" name="channel-create-path-choice" value="assemble" required>
+              <span><strong>Assemble a team:</strong> use the UI to build your team</span>
+            </label>
+            <label>
+              <input type="radio" name="channel-create-path-choice" value="empty">
+              <span><strong>Create the channel:</strong> create an empty channel and invite your sessions</span>
+            </label>
+          </fieldset>
+          <details id="channel-create-details">
+            <summary>Project brief and folder (optional)</summary>
+            <label for="channel-create-brief">Project brief</label>
+            <textarea id="channel-create-brief" maxlength="12000" rows="3" placeholder="What should the team accomplish?"></textarea>
+            <label for="channel-create-path">Project folder</label>
+            <div class="folder-field">
+              <input id="channel-create-path" maxlength="2000" placeholder="Enter a full folder path" aria-describedby="channel-create-access">
+              <button type="button" id="channel-create-path-browse">Browse&hellip;</button>
+            </div>
+            <p class="channel-help" id="channel-create-access">Invited sessions keep their instructions and permissions. File access in Settings controls whether a new orchestrator can read or edit this folder.</p>
+          </details>
+        </div>
+        <p id="channel-create-error" role="alert" hidden></p>
+        <div class="channel-dialog-actions">
+          <button type="button" data-close="channel-create-dialog">Cancel</button>
+          <button type="submit" class="primary" id="channel-create-submit">Create channel</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="channel-access-dialog" class="channel-dialog" aria-labelledby="channel-access-heading"><h2 id="channel-access-heading">Restore existing session access</h2><p class="channel-help">Paste this into the same agent session. Its membership and task ownership stay intact. This prompt contains a local protected-file path, not a membership token.</p><textarea id="channel-access-prompt" rows="8" readonly aria-label="Session recovery prompt"></textarea><div class="channel-dialog-actions"><button type="button" data-close="channel-access-dialog">Close</button><button type="button" id="channel-access-copy" class="primary">Copy recovery prompt</button></div></dialog>
     <dialog id="channel-invite-dialog" class="channel-dialog" aria-labelledby="channel-invite-heading"><button type="button" class="channel-dialog-x" data-close="channel-invite-dialog" aria-label="Close" title="Close">\u00d7</button><h2 id="channel-invite-heading">Invite existing agents</h2><ol class="invite-steps"><li>Open the agent session you want to add, in its own app or CLI. An existing session works.</li><li>Copy the prompt below and paste it into that session.</li></ol><p id="channel-invite-error" role="alert" hidden></p><label for="channel-invite-prompt">Ready-to-paste prompt</label><textarea id="channel-invite-prompt" rows="5" readonly></textarea><p class="channel-help">The instructions link in this prompt grants channel membership. It works on this computer; remote sessions need a separately configured trusted connection. Human sees all DMs.</p><details><summary>General fallback instructions</summary><pre id="channel-invite-instructions"></pre></details><div class="channel-dialog-actions"><button type="button" data-close="channel-invite-dialog">Close</button><button id="channel-copy-prompt" class="primary" type="button">Copy prompt</button></div></dialog>
     <dialog id="channel-rename-dialog" class="channel-dialog" aria-labelledby="channel-rename-heading"><form id="channel-rename-form"><h2 id="channel-rename-heading">Edit agent identity</h2><p class="channel-help">The agent receives a rename event and its current name with its next inbox check. Its identity and existing DMs stay intact.</p><label for="channel-new-name">First name</label><input id="channel-new-name" maxlength="40" required><label for="channel-identity-engine">Platform</label><input id="channel-identity-engine" maxlength="100" required><label for="channel-identity-model">Model</label><input id="channel-identity-model" maxlength="200" placeholder="Unknown"><label for="channel-identity-effort">Thinking level</label><input id="channel-identity-effort" maxlength="100" placeholder="Unknown"><label for="channel-identity-session">Platform session name or ID <small>(optional)</small></label><input id="channel-identity-session" maxlength="200"><label for="channel-identity-roles">Roles <small>(up to two, separated by commas)</small></label><input id="channel-identity-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><p id="channel-identity-roles-help" class="channel-help">Optional. A role is a lasting part on the team, such as Front End or API Work, not a task. Roles help related work land with the agent that already has the context. The orchestrator decides whether to use them; agents don't set their own unless asked.</p><p id="channel-rename-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-rename-dialog">Cancel</button><button type="submit" class="primary">Save identity</button></div></form></dialog>
@@ -326,8 +376,17 @@ export function createChannelUI({
     $(id).textContent = text;
     $(id).hidden = !text;
   }
+  function updateCreateAction() {
+    $("channel-create-submit").textContent =
+      $("channel-create-form").elements["channel-create-path-choice"].value === "assemble"
+        ? "Create & set up team"
+        : "Create channel";
+  }
+  $("channel-create-form").addEventListener("change", updateCreateAction);
   function create() {
     $("channel-create-form").reset();
+    $("channel-create-details").open = false;
+    updateCreateAction();
     error("channel-create-error");
     $("channel-create-dialog").showModal();
   }
@@ -340,6 +399,7 @@ export function createChannelUI({
     const button =
       e.submitter ||
       $("channel-create-form").querySelector("button[type=submit]");
+    const assemble = e.currentTarget.elements["channel-create-path-choice"].value === "assemble";
     button.disabled = true;
     error("channel-create-error");
     try {
@@ -347,13 +407,12 @@ export function createChannelUI({
         title: $("channel-create-title").value,
         purpose: $("channel-create-brief").value,
         // An empty channel for invited sessions has no team setup.
-        teamSetup: document.querySelector("input[name=channel-create-path-choice]:checked")?.value === "assemble",
+        teamSetup: assemble,
         ...($("channel-create-path").value.trim()
           ? { projectPath: $("channel-create-path").value.trim() }
           : {}),
       });
       $("channel-create-dialog").close();
-      const assemble = document.querySelector("input[name=channel-create-path-choice]:checked")?.value === "assemble";
       location.hash = `channel=${result.channel.id}`;
       // The setup view opens once the new channel is the one on screen.
       if (assemble) pendingSetup = result.channel.id;
@@ -567,11 +626,12 @@ export function createChannelUI({
     $("channel-message").disabled = readOnly;
     $("channel-send").disabled = readOnly || sending;
     // Nothing to invite into an ended or archived channel, so the button goes.
-    $("channel-invite").hidden = readOnly;
+    $("channel-invite").hidden = readOnly || halted;
+    if (readOnly || halted) $("channel-invite-dialog").close();
     $("channel-edit-team").hidden = readOnly || !teamSetupShown(channel);
     $("channel-invite").disabled = readOnly || full || halted;
     if (halted) $("channel-invite").title = "Nobody can join while the project is stopping or stopped. Continue it first.";
-    $("channel-invite-welcome").hidden = !inviteWelcome({ readOnly, active, orchestratorId: channel.orchestratorId, seats: state.seats || [] });
+    $("channel-invite-welcome").hidden = !inviteWelcome({ readOnly, halted, active, orchestratorId: channel.orchestratorId, seats: state.seats || [] });
     $("channel-launch").disabled =
       readOnly || halted ||
       active.some(
@@ -588,6 +648,7 @@ export function createChannelUI({
     $("channel-setup").disabled = halted;
     $("channel-setup").title = halted ? "The project is stopped. Continue it first." : "";
     const nextRosterKey = JSON.stringify({
+      endedAt: channel.endedAt,
       archived: channel.archived,
       role: channel.orchestratorId,
       kind: state.orchestratorKind,
@@ -603,22 +664,15 @@ export function createChannelUI({
     if (nextRosterKey === rosterKey) return;
     rosterKey = nextRosterKey;
     refreshHistoryLabels();
-    const options = recipientOptions(agents, channel.orchestratorId);
-    // What this tab had selected, if it was for this channel's current work session.
-    const scope = JSON.stringify([current, channel.currentPeriodId ?? null]);
-    const mine = recipientScope === scope ? $("channel-to").value : null;
-    $("channel-to").replaceChildren(...options.map((o) => new Option(o.label, o.value)));
-    $("channel-to").value = composerRecipient(options, { orchestratorId: channel.orchestratorId, chosen: chosenRecipient(), periodId: channel.currentPeriodId, current: mine });
-    recipientScope = scope;
-    updateRecipient();
+    renderRecipients();
     const list = $("channel-agents");
     list.replaceChildren();
     const team = teamRows(rosterAgents(agents), state.seats);
-    if (!active.length)
+    if (!active.length && !halted && !readOnly)
       list.append(
         node(
           "p",
-          channel.endedAt != null ? "All memberships are closed. Connected alert helpers send a final notice where possible; other sessions learn this on their next check." : team.unstarted.length ? "No agent has joined yet. Copy the invitation into an agent session to bring it onto the project." : "This channel is empty. Copy the invitation into an agent session to bring it onto the project.",
+          team.unstarted.length ? "No agent has joined yet." : "Invite a session to get started.",
           "channel-help",
         ),
       );
@@ -885,8 +939,29 @@ export function createChannelUI({
     error("channel-rename-error");
     $("channel-rename-dialog").showModal();
   }
+  function renderRecipients() {
+    if (!state) return;
+    const { channel, agents } = state;
+    const options = recipientOptions(agents, channel.orchestratorId);
+    selection = recipientSelection(options, channel, selection, chosenRecipient, drafts.get(current)?.to);
+    const to = $("channel-to");
+    to.replaceChildren(...options.map((o) => new Option(o.label, o.value)));
+    if (!selection.value) to.prepend(new Option("Choose recipient", ""));
+    to.value = selection.value;
+    to.required = true;
+    updateRecipient();
+  }
+  $("channel-message").oninput = (event) => {
+    const text = event.target.value;
+    if (text) drafts.set(current, { text, to: drafts.get(current)?.to ?? $("channel-to").value });
+    else { drafts.delete(current); renderRecipients(); }
+  };
   function updateRecipient() {
     const to = $("channel-to");
+    if (!to.value) {
+      $("channel-dm-note").textContent = "Recipient left. Choose who should receive this draft.";
+      return;
+    }
     $("channel-dm-note").textContent =
       to.value === "everyone"
         ? "Broadcast to all agents"
@@ -899,7 +974,12 @@ export function createChannelUI({
     try { return JSON.parse(localStorage.getItem(recipientKey())); } catch { return null; }
   }
   function chooseRecipient(to) {
-    try { localStorage.setItem(recipientKey(), JSON.stringify({ to, periodId: state?.channel?.currentPeriodId ?? null })); } catch { /* storage off: the pick lasts until the list is rebuilt */ }
+    if (!to) return;
+    const draft = drafts.get(current);
+    if (draft) draft.to = to;
+    const chosen = { to, periodId: state?.channel?.currentPeriodId ?? null };
+    selection = { ...selection, chosen, value: to };
+    try { localStorage.setItem(recipientKey(), JSON.stringify(chosen)); } catch { /* This tab still remembers the pick. */ }
   }
   function refreshHistoryLabels() {
     for (const [id, event] of messageEvents) {
@@ -1058,7 +1138,7 @@ export function createChannelUI({
   }
   $("channel-composer").onsubmit = async (e) => {
     e.preventDefault();
-    if (sending || !current) return;
+    if (sending || !current || !state || !$("channel-to").value) return;
     const text = $("channel-message").value.trim();
     if (!text) return;
     const id = current,
@@ -1071,9 +1151,12 @@ export function createChannelUI({
         to,
         key: crypto.randomUUID(),
       });
-      drafts.delete(id);
+      if (drafts.get(id)?.text.trim() === text) drafts.delete(id);
       if (current === id) {
-        $("channel-message").value = "";
+        if (!drafts.has(id)) {
+          $("channel-message").value = "";
+          renderRecipients();
+        }
         await refresh();
         $("channel-messages").scrollTop = $("channel-messages").scrollHeight;
       }
@@ -1238,7 +1321,6 @@ export function createChannelUI({
   setInterval(() => void refresh(), 2500);
   return {
     async select(id) {
-      if (current) drafts.set(current, $("channel-message").value);
       current = id;
       generation++;
       cursor = 0;
@@ -1260,7 +1342,7 @@ export function createChannelUI({
       $("channel-milestone-line").hidden = true;
       $("channel-agents").replaceChildren();
       $("channel-messages").replaceChildren();
-      $("channel-message").value = drafts.get(id) || "";
+      $("channel-message").value = drafts.get(id)?.text || "";
       // A previous request may still be finishing; its generation guard discards it.
       while (loading) await new Promise((r) => setTimeout(r, 30));
       await refresh(id, generation);

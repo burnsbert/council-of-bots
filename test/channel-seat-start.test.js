@@ -12,6 +12,10 @@ const noRealTools = {
 };
 import { startServer } from "../src/server.js";
 import { claimSeat } from "../src/channel-access.js";
+import { saveSettings } from "../src/settings.js";
+
+// The prompt embeds the claim as JSON, including escaped Windows paths.
+const promptClaim = (prompt) => JSON.parse(prompt.split("\n").find((line) => line.startsWith('{"action":"claim"')));
 
 // POST seats/start and the paste-a-command panel (team-setup-contract.md
 // sections 3 and "Panel interface"). Tools and the terminal host are fakes:
@@ -79,7 +83,7 @@ test("Start reserves each seat once, reports per seat, replays a repeated reques
   assert.equal(command.data.model, "opus");
   assert.equal(command.data.folder, ada.cwd);
   assert.match(command.data.prompt, /^You are Ada/);
-  assert.ok(command.data.prompt.includes(command.data.joinFile));
+  assert.equal(promptClaim(command.data.prompt).joinFile, command.data.joinFile);
   const secret = JSON.parse(readFileSync(command.data.joinFile, "utf8")).claim;
   assert.ok(!JSON.stringify(command.data).includes(secret), "no claim secret on the page");
   const none = await call(`/seats/${ben.id}/start-command`);
@@ -122,9 +126,10 @@ test("a seat whose tool passes the checks starts in the terminal host with the l
   assert.equal(spec.executable, "/fake/claude");
   assert.equal(spec.cwd, ada.cwd);
   assert.equal(spec.env.COUNCIL_BINDING, undefined, "no bridge secret in the child");
-  assert.equal(spec.env.PATH, process.env.PATH);
+  const pathKey = process.platform === "win32" ? Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") : "PATH";
+  assert.equal(spec.env[pathKey], process.env.PATH);
   assert.deepEqual(spec.argv.slice(0, 6), ["--dangerously-skip-permissions", "--model", "opus", "--effort", "high", "--session-id"]);
-  assert.ok(spec.argv.at(-1).includes(join("session-access", "pending", result.startId + ".json")));
+  assert.equal(promptClaim(spec.argv.at(-1)).joinFile, c.launch.joinFile(result.startId));
   assert.equal(c.get("SELECT requestedNativeId FROM channel_seat_runs WHERE id=?", result.startId).requestedNativeId, spec.argv[6]);
 
   await c.launch.close?.(ada.id);
@@ -222,6 +227,7 @@ test("the Human's snapshot names the orchestrator's kind and the open team propo
 
 test("the claim reply carries the Human's instructions, and the member rereads them in self.instructions", async (t) => {
   const { c, id, call } = await fixture(t);
+  saveSettings(c.root, { projectGuidance: "Use the original controls." });
   const seat = (await call("/seats", { name: "Iris", engine: "claude", instructions: "Review every pull request for accessibility.", roles: ["Reviewer"] })).data;
   const start = (await call("/seats/start", { requestId: "i1", seatIds: [seat.id] })).data.results[0];
   const view = (await call(`/seats/${seat.id}/start-command`)).data;
@@ -230,9 +236,12 @@ test("the claim reply carries the Human's instructions, and the member rereads t
   const joined = await claimSeat({ joinFile: c.launch.joinFile(start.startId), engine: "claude", sessionName: "iris", actualCwd: seat.cwd });
   assert.match(joined.self.instructions, /Review every pull request for accessibility\./);
   assert.match(joined.self.instructions, /Reviewer/);
+  assert.equal(joined.projectGuidance, "Use the original controls.");
+  assert.match(joined.self.instructions, /projectGuidance/);
   const token = c.reissueToken(id, joined.self.id);
   assert.match((await call("", undefined, token)).data.self.instructions, /accessibility/, "still there on a later read");
   const invited = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "claude", sessionName: "zed" });
+  assert.equal(invited.projectGuidance, joined.projectGuidance);
   assert.equal((await call("", undefined, invited.token)).data.self.instructions, undefined, "an invited member has none");
 });
 

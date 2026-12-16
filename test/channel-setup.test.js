@@ -121,6 +121,7 @@ test("the invite-your-agents banner shows only for a channel with no team yet", 
   assert.equal(inviteWelcome({ ...base, active: [{ id: "a1" }] }), false, "someone joined");
   assert.equal(inviteWelcome({ ...base, active: [{ id: "o" }], orchestratorId: "o" }), true, "only the orchestrator");
   assert.equal(inviteWelcome({ ...base, readOnly: true }), false, "an ended channel");
+  assert.equal(inviteWelcome({ ...base, halted: true }), false, "a stopped or stopping channel");
 });
 
 test("Start team closes the setup window unless a member failed, and names a member whose command to show", async () => {

@@ -1,5 +1,6 @@
 export const CATEGORY_LABELS = {
   requirements: "Requirements", research: "Research", notes: "Notes", "tech-design": "Tech design", "project-plan": "Project plan", report: "Report",
+  reference: "References", image: "Images", design: "Designs",
   handoff: "Handoff", review: "Review", other: "Other",
 };
 const TEXT_TYPES = /^(text\/|application\/json)/;
@@ -27,6 +28,7 @@ export function authorLabel(file) {
 // anything unknown open as plain text.
 export function rawBlobType(contentType = "") {
   if (/html|javascript|xml|svg/i.test(contentType)) return "text/plain; charset=utf-8";
+  if (/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(contentType)) return contentType;
   if (contentType === "application/pdf" || TEXT_TYPES.test(contentType)) return contentType;
   return "text/plain; charset=utf-8";
 }
@@ -46,7 +48,7 @@ export function keyGroups(files) {
 export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, toast = () => {}, readOnly = () => false }) {
   const $ = (id) => document.getElementById(id), host = $("channel-files-board");
   let files = [], channelId = null, renderKey = "", loading = null, stale = true, loadedAt = 0;
-  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Files</h2><p class="channel-help">Notes, designs, plans, reports and handoffs the agents made for you. Files in the channel folder appear automatically.</p></div><label class="channel-task-filter">Show <select id="channel-files-filter"><option value="all">All files</option>${Object.entries(CATEGORY_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label></div><p id="channel-files-error" role="alert" hidden></p><section id="channel-files-key" class="channel-files-key" aria-labelledby="channel-files-key-heading" hidden><h3 id="channel-files-key-heading">Key documents <span class="channel-help">· the canonical references the agents read first</span></h3><div id="channel-files-key-list"></div></section><h3 id="channel-files-all-heading" class="channel-milestone-section" hidden>Other files</h3><div id="channel-files-list" aria-live="polite"></div>`;
+  host.innerHTML = `<div class="channel-task-toolbar"><div><h2>Files</h2><p class="channel-help">Key documents, references, images and designs.</p></div><label class="channel-task-filter">Show <select id="channel-files-filter"><option value="featured">Highlights</option><option value="all">All files</option>${Object.entries(CATEGORY_LABELS).map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></label></div><p id="channel-files-error" role="alert" hidden></p><section id="channel-files-key" class="channel-files-key" aria-labelledby="channel-files-key-heading" hidden><h3 id="channel-files-key-heading">Key documents <span class="channel-help">· the canonical references the agents read first</span></h3><div id="channel-files-key-list"></div></section><h3 id="channel-files-all-heading" class="channel-milestone-section" hidden>Other files</h3><div id="channel-files-list" aria-live="polite"></div>`;
   const dialog = document.createElement("dialog");
   dialog.id = "channel-file-dialog"; dialog.className = "channel-dialog channel-file-dialog";
   dialog.setAttribute("aria-labelledby", "channel-file-heading");
@@ -87,7 +89,7 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
   };
   let previewing = null;
   const error = (message) => { $("channel-files-error").textContent = message || ""; $("channel-files-error").hidden = !message; };
-  const tab = () => { $("channel-files-tab").textContent = `Files (${files.filter((f) => !f.missing).length})`; };
+  const tab = () => { $("channel-files-tab").textContent = `Files (${files.filter((f) => f.featured).length})`; };
   async function load(id) {
     if (loading?.id === id) return loading.promise;
     const promise = api(`/channels/${id}/files`).then((result) => {
@@ -176,17 +178,22 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
     const filter = $("channel-files-filter").value, locked = readOnly(state.channel);
     const key = JSON.stringify([files, filter, locked, state.researchRefreshes, state.channel.stoppedAt]);
     if (key === renderKey) return; renderKey = key;
-    const groups = keyGroups(files.filter((f) => filter === "all" || f.category === filter));
+    const matches = filter === "featured" ? files.filter((f) => f.featured)
+      : files.filter((f) => filter === "all" || f.category === filter);
+    const groups = keyGroups(matches);
     $("channel-files-key").hidden = !groups.length;
-    $("channel-files-all-heading").hidden = !groups.length;
+    const visible = matches.filter((f) => !isKey(f));
+    $("channel-files-all-heading").hidden = !groups.length || !visible.length;
     const keyList = $("channel-files-key-list"); keyList.replaceChildren();
     for (const group of groups) {
       keyList.append(node("h4", CATEGORY_LABELS[group.category] || "Other", "channel-files-key-category"));
       for (const f of group.files) keyList.append(cardFor(f, locked));
     }
-    const visible = files.filter((f) => !isKey(f) && (filter === "all" || f.category === filter));
+
     const list = $("channel-files-list"); list.replaceChildren();
-    if (!visible.length) list.append(node("p", files.length ? (groups.length ? "No other files in this category." : "No files in this category.") : "No files yet. Agents can save notes, designs, plans, reports and handoffs in the channel folder, or register files from the project folder.", "channel-help"));
+    if (!matches.length) list.append(node("p", filter === "featured"
+      ? "No highlights yet. Choose All files to see the full list."
+      : files.length ? "No files in this category." : "No files yet.", "channel-help"));
     for (const f of visible) list.append(cardFor(f, locked));
   }
   function cardFor(f, locked) {
@@ -231,7 +238,7 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
     // while the tab is closed it is fetched at most every 30 seconds, for the count.
     render(visible) {
       const id = getState()?.channel.id; if (!id) return;
-      if (id !== channelId) { files = []; renderKey = ""; stale = true; tab(); }
+      if (id !== channelId) { $("channel-files-filter").value = "featured"; files = []; renderKey = ""; stale = true; tab(); }
       if (stale || (visible && Date.now() - loadedAt > 5_000) || Date.now() - loadedAt > 30_000) load(id); else draw();
     },
     event(e) {

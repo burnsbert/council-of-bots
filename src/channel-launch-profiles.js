@@ -154,6 +154,8 @@ export function seatInstructions({ seat, channelTitle, suggestTeam, mode = "manu
     : "";
   return `You are ${seat.name}, a member of the Council of Bots work channel "${channelTitle}".${roles}${instructions}
 
+Follow the Human's projectGuidance in the join response for shared project conventions. You can reread it at readUrl/help.
+
 Now that you've joined: read the channel, act on what's there, and keep your work status current. ${mode === "terminal"
     ? "You run in a Council terminal: when something new arrives for you while you're idle, Council types a short note into your prompt with your read link. Read it then and act. Also read the channel when you finish a step and before starting a big one."
     : "Nothing wakes you when something new arrives, so don't end your turn while the project is active: read your read link (it shows only what's new) after each step, and at least every 60 seconds while you wait, and act on what's there."}${suggest}`;

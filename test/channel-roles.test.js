@@ -140,7 +140,7 @@ test("agents read about role changes, and are told how roles work and to favor t
 
   const help = readLinkHelp(c, c.agent(id, bob.id), origin);
   assert.match(help, /POST \/roles/);
-  assert.match(channelInstructions(c.channel(id), origin), /Roles are optional\. A role is a lasting part/, "the real join instructions include roles");
+  assert.match(channelInstructions(c.channel(id), origin), /readUrl\/help.*\/roles/, "the join instructions link to role guidance");
   const join = roleInstructions("http://x/api/channels/1");
   assert.match(join, /up to two roles/i);
   assert.match(join, /guidance, not strict rules/i);

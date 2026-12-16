@@ -28,6 +28,29 @@ function fixture(t, turn = async () => "# Handoff\nVerify the release.") {
   return { channels, flow, source, dir: channelFolder(root, source), sessions };
 }
 
+test("continuation context puts key references first and omits working files", (t) => {
+  const { channels, flow, source, dir } = fixture(t);
+  const add = (path, category) => {
+    writeFileSync(join(dir, path), "fixture");
+    return channels.files.register(source, null, { path, category });
+  };
+  const key = add("contract.json", "other");
+  channels.files.update(source, null, key.id, { action: "set_key" });
+  add("design.js");
+  add("draft.md", "notes");
+  add("sample.csv", "reference");
+  const image = add("mockup.png");
+  assert.equal(channels.files.raw(source, image.id).contentType, "image/png");
+  writeFileSync(join(dir, "unregistered.png"), "fixture");
+  add("layout.fig", "design");
+  writeFileSync(join(dir, "scratch.txt"), "scratch");
+  channels.end(source);
+  const paths = flow.context(source).files.map((file) => file.relPath);
+  assert.equal(paths[0], "contract.json");
+  assert.deepEqual(paths.slice(1).sort(), ["layout.fig", "mockup.png", "sample.csv"]);
+  assert.equal(channels.files.list(source).length, 7);
+});
+
 test("continuing requires an ended channel and reuses the selected document without a supervisor", async (t) => {
   const { channels, flow, source, dir, sessions } = fixture(t);
   assert.throws(() => flow.preview(source), { status: 409 });

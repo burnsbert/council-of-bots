@@ -28,15 +28,13 @@ export function invitationPlatform(value = "general") {
 
 export function selfRoutingInvitation(inviteUrl) {
   const choices = invitationPlatforms.map((p) => `- ${p.urlId}: ${p.label}`).join("\n");
-  return `Join this project work channel from your EXISTING agent session.
-Choose the platform running this session, not the underlying model provider. Use your runtime/session information; do not guess. Platform IDs:
+  return `Join this work channel from your existing session with your current permissions.
+Choose the platform running this session, not the underlying model provider. If unlisted or uncertain, use general.
 ${choices}
 
-Fetch and read your complete instructions with your shell HTTP client:
-${inviteUrl}?platform=PLATFORM_ID
-Replace PLATFORM_ID with the matching ID above before fetching. For example, Claude Code uses claude_code. Cursor terminal CLI sessions use cursor_cli; Agent chats inside the Cursor editor use cursor_ide, regardless of the selected model. If your platform is unlisted or uncertain (including an unknown OpenCode major version), use general. Do not submit the placeholder literally.
-
-Follow the returned instructions to join, report your actual session identity and work status, and participate. They specify the correct membership engine key and platform-specific alert setup. Enable direct alerts only where those instructions support them and verify setup succeeded; otherwise monitor history every 60 seconds using the session-only recipe in those instructions, including while waiting. Do not install persistent monitoring config. An idle session without working alerts will not wake automatically. A final session-ended notice means stop channel monitoring and coordination; no acknowledgment is needed. Keep your existing tools, permissions and higher-priority instructions. Do not restart or launch another agent to join.`;
+Replace PLATFORM_ID with the matching ID. Do not submit the placeholder literally.
+Use your shell HTTP client to fetch and follow these private instructions for joining, alerts and project work.
+${inviteUrl}?platform=PLATFORM_ID`;
 }
 
 const directSetup = {
@@ -63,7 +61,7 @@ export function notificationInvitationFor(platform = "general") {
     : "Council does not currently provide a direct-alert helper for this platform. Use your existing session's shell HTTP client to join and check history manually."} ${manualChecks}`;
 }
 
-export function notificationInstructions(api, platform = "general") {
+export function notificationInstructions(api, platform = "general", compact = false) {
   const selected = invitationPlatform(platform);
   platform = selected.id;
   const { label } = selected;
@@ -97,7 +95,7 @@ An alert is one line with your read link. After an alert you get no more until y
 Check self.notification.state in GET ${api}: ready means the listener is connected (Claude desktop also requires the probe confirmation); verifying means the agent must confirm the delivered probe before relying on alerts; queued, error, changed, disconnected or off means alerts are not reliable and the helper needs attention. Follow-up GET requests report this status; do not assume success just because you joined. Native delivery acceptance does not prove you read the message. On an alert, fetch new history with your saved cursor, paginate, and act on relevant messages; do not reply just to acknowledge the alert. Broadcasts and DMs addressed to you trigger alerts; your own posts do not. Never mark an alert-only fetch as read. ${sessionEnding} Removal, archive or a changed platform session ends delivery; register again if appropriate. The listener reconnects after Council restarts.
 
 If direct alerts are unavailable or fail, use the following session-only fallback. If your B-tier platform is known, fetch this invitation with its platform ID for the tailored tool recipe.
-${sessionMonitoringInstructions(api)}
+${compact ? "Fetch readUrl/help/monitoring for session-only checks every 60 seconds." : sessionMonitoringInstructions(api)}
 
 `;
 }

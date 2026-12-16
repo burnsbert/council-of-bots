@@ -132,10 +132,22 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
       label.append(radio, document.createTextNode(` ${option.key}) ${option.text}${option.recommended ? " (recommended)" : ""}`));
       controls.append(label, document.createElement("br"));
     }
-    const label = node("label", "Written answer or additional context");
+    const other = question.options.find((option) => option.text.trim().toLowerCase() === "other");
+    const label = document.createElement("label");
+    const caption = document.createTextNode(question.options.length ? "Written answer or additional context" : "");
+    label.append(caption);
     const text = document.createElement("textarea");
     text.maxLength = 8000;
-    text.rows = 2;
+    text.rows = question.options.length ? 2 : 4;
+    if (!question.options.length) {
+      text.setAttribute("aria-label", "Your answer");
+      text.placeholder = "Write your answer";
+    }
+    if (other) controls.onchange = () => {
+      const custom = form.elements.answerOption.value === other.key;
+      caption.textContent = custom ? "Your other answer (required)" : "Written answer or additional context";
+      error.textContent = "";
+    };
     label.append(text);
     const working = question.status === "orchestrator_answered";
     const submit = node("button", working ? "Submit answer" : question.answer ? "Update answer" : "Answer");
@@ -148,8 +160,9 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
       event.preventDefault();
       if (controls.disabled) return;
       const optionKey = new FormData(form).get("answerOption");
-      if (!optionKey && !text.value.trim()) {
-        error.textContent = "Choose an option or enter an answer.";
+      if ((!optionKey || optionKey === other?.key) && !text.value.trim()) {
+        error.textContent = optionKey || !question.options.length ? "Enter your answer." : "Choose an option or enter an answer.";
+        if (optionKey || !question.options.length) text.focus();
         return;
       }
       controls.disabled = true;

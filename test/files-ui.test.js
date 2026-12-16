@@ -5,6 +5,9 @@ import { rawBlobType, sizeLabel, locationLabel, authorLabel } from "../web/chann
 test("raw files never open as a type the browser would run", () => {
   assert.equal(rawBlobType("text/html; charset=utf-8"), "text/plain; charset=utf-8");
   assert.equal(rawBlobType("image/svg+xml"), "text/plain; charset=utf-8");
+  assert.equal(rawBlobType("image/png"), "image/png");
+  assert.equal(rawBlobType("image/jpeg"), "image/jpeg");
+  assert.equal(rawBlobType("image/unknown"), "text/plain; charset=utf-8");
   assert.equal(rawBlobType("application/javascript"), "text/plain; charset=utf-8");
   assert.equal(rawBlobType("application/octet-stream"), "text/plain; charset=utf-8");
   assert.equal(rawBlobType(""), "text/plain; charset=utf-8");

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { startServer } from "../src/server.js";
@@ -138,7 +138,8 @@ async function fixture(t, { on = true } = {}) {
   bg.cli = fake.cli;
   bg.stopWait = 300;
   bg.pollEvery = 20;
-  bg.attachSettle = 800;
+  // Keep the host's full exit detection window for Windows ConPTY.
+  if (process.platform !== "win32") bg.attachSettle = 800;
   // `claude attach <id>` is a harmless node script: "fail" exits at once, "ok" stays attached.
   const attachScript = join(root, "fake-attach.cjs");
   writeFileSync(attachScript, `const [mode, , id] = process.argv.slice(2);
@@ -200,6 +201,35 @@ test("a background start records the exact ID and session separately from the fo
   // The member joins with the session ID Council chose.
   await claimSeat({ joinFile: c.launch.joinFile(result.startId), engine: "claude", sessionName: row.requestedNativeId, actualCwd: ada.cwd });
   assert.equal(run(result.startId).state, "joined");
+});
+
+test("the quick wrap-up deadline closes directly assembled workers and reports unconfirmed exits", async (t) => {
+  for (const ignoreStop of [false, true]) {
+    const { c, id, ada, fake, run } = await fixture(t);
+    fake.ignoreStop = ignoreStop;
+    const start = await c.launch.startSeat(id, ada.id, "worker");
+    const row = run(start.startId);
+    await claimSeat({ joinFile: c.launch.joinFile(row.id), engine: "claude", sessionName: row.requestedNativeId, actualCwd: ada.cwd });
+    const stop = c.periods.stop(id, { periodId: row.periodId });
+    assert.equal(fake.calls.some(([cmd]) => cmd === "stop"), false);
+    c.now = () => stop.deadlineAt + 1;
+    c.periods.tick();
+    await c.terminalHost.background.closings.get(ada.id);
+    assert.deepEqual(fake.calls.filter(([cmd]) => cmd === "stop"), [["stop", row.backgroundId]]);
+    assert.equal(c.periods.operation(id).seats[0].quietState, ignoreStop ? "unknown" : "closed");
+    assert.equal(c.periods.plan(c.seats.get(id, ada.id)).plan, ignoreStop ? "unavailable" : "fresh_context");
+  }
+});
+
+test("a background start that discovers its ID after Stop shuts down before it joins", async (t) => {
+  const { c, id, ada, fake, bg, run } = await fixture(t);
+  bg.cli = async (argv, options) => {
+    if (argv[0] === "--bg") c.periods.stop(id, { periodId: c.periods.currentId(id) });
+    return fake.cli(argv, options);
+  };
+  const result = await c.launch.startSeat(id, ada.id, "late");
+  assert.equal(run(result.startId).processStatus, "exited");
+  assert.equal(c.terminalHost.owners(id).length, 0);
 });
 
 test("missing ID: --bg succeeds but Claude lists no session with Council's ID, so the seat needs attention and nothing replaces it", async (t) => {
@@ -317,9 +347,8 @@ test("attach: a fast-exiting client is attach_failed and changes nothing; a work
 
 // --- The folder guard (decision b68181ee's condition; every member's folder since COB-35, see channel-folder-guard.test.js) ---
 
-const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args],
-  { cwd, env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }).toString();
+  { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: join(cwd, ".unused-gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdio: ["ignore", "pipe", "pipe"] }).toString();
 
 test("Delete keeps a background member's folder that holds unsaved work, says where, and deletes a clean one", async (t) => {
   const { c, id, call, ada, run } = await fixture(t);

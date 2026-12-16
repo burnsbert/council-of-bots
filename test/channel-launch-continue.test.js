@@ -78,6 +78,7 @@ test("a planned seat that never started gets its first start from Continue, and 
   assert.equal(attempt().outcome, "checking", "the managed-session starter leaves it alone");
   assert.equal((await call(`/seats/${seat.id}/start-command`)).data.startId, run.id);
   const joined = await claim(run);
+  assert.match(joined.projectGuidance, /existing project/);
   assert.equal(attempt().outcome, "confirmed");
   assert.equal(attempt().confirmedMode, "fresh_context");
   assert.ok(c.get("SELECT 1 FROM channel_events WHERE channelId=? AND type='period.seat-outcome' AND json_extract(payload,'$.outcome')='confirmed' AND json_extract(payload,'$.attemptId')=?", id, attempt().id), "the confirmation is announced");

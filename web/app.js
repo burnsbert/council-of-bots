@@ -1,12 +1,34 @@
 import { createChannelUI } from "./channels.js";
 import { createFolderPicker } from "./folder-picker.js";
 import { readList } from "./markdown-lists.js";
+import { bareUrl, safeHref } from "./markdown-links.js";
 import { roundProgress } from "./round-progress.js";
 import { createReadReceipts } from "./read-receipts.js";
 import { archivedFilter, loadSearchOptions, saveSearchOption, splitArchived } from "./archived-filter.js";
 import { roomEndedBanner, roomHeaderButton, roomListStatus, roomMenuItems, roomReadOnly, roomStatusText } from "./room-lifecycle.js";
 const readReceipts = createReadReceipts();
 const $ = (id) => document.getElementById(id);
+
+// Covers dialogs created after startup too. A backdrop click targets the
+// dialog itself, as does a click in its padding. Ignore drags from inside.
+function backdropDialog(event) {
+  const dialog = event.target;
+  if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return null;
+  const { left, right, top, bottom } = dialog.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom ? dialog : null;
+}
+let backdropStart = null;
+document.addEventListener("pointerdown", (event) => {
+  backdropStart = event.button === 0 ? backdropDialog(event) : null;
+}, true);
+document.addEventListener("click", (event) => {
+  const dialog = backdropStart;
+  backdropStart = null;
+  if (!dialog || dialog !== backdropDialog(event)) return;
+  // Match Escape, including cancel handlers that protect an in-flight operation.
+  if (dialog.requestClose) dialog.requestClose();
+  else if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+}, true);
 const escapeRegExp = (text) =>
   String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const node = (tag, text, cls) => {
@@ -34,20 +56,41 @@ function agentTone(name) {
   return AGENT_TONES[Math.abs(hash) % AGENT_TONES.length];
 }
 
-function safeHref(rawUrl) {
-  const trimmed = String(rawUrl || "").trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith("/api/rooms/")) return trimmed;
-  try {
-    const u = new URL(trimmed);
-    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
-  } catch {}
-  return null;
+function appendLink(parent, raw, label = raw, fallback = raw) {
+  const href = safeHref(raw);
+  if (!href) return parent.append(document.createTextNode(fallback));
+  const link = node("a", label);
+  link.href = href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  if (href.startsWith("file:")) {
+    link.title = href;
+    link.onclick = safely(async (event) => {
+      event.preventDefault();
+      const channelId = new URLSearchParams(location.hash.slice(1)).get("channel");
+      await api("/open-chat-file", { url: href, channelId, roomId });
+    });
+  }
+  parent.append(link);
+}
+
+// Agents often put a URL in backticks or on its own line in a code block.
+function codeWithLinks(text) {
+  const code = node("code");
+  let last = 0;
+  for (const match of text.matchAll(/(?:https?|file):\/\/[^\s<>"\x60]+/gi)) {
+    const url = bareUrl(match[0]);
+    code.append(text.slice(last, match.index));
+    appendLink(code, url);
+    last = match.index + url.length;
+  }
+  code.append(text.slice(last));
+  return code;
 }
 
 function appendInlineMarkdown(parent, text) {
   const tokenRe =
-    /(`[^`\n]+`|\*\*[^*\n]+?\*\*|(?<![\p{L}\p{N}_])__(?!\s)[^_\n]+?(?<!\s)__(?![\p{L}\p{N}_])|~~[^~\n]+?~~|\*[^*\n]+?\*|(?<![\p{L}\p{N}_])_(?!\s)[^_\n]+?(?<!\s)_(?![\p{L}\p{N}_])|\[[^\]\n]+\]\(([^)\s]+)\)|https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/gu;
+    /(`[^`\n]+`|\*\*[^*\n]+?\*\*|(?<![\p{L}\p{N}_])__(?!\s)[^_\n]+?(?<!\s)__(?![\p{L}\p{N}_])|~~[^~\n]+?~~|\*[^*\n]+?\*|(?<![\p{L}\p{N}_])_(?!\s)[^_\n]+?(?<!\s)_(?![\p{L}\p{N}_])|\[[^\]\n]+\]\((?:[^()\s]|\([^()\s]*\))+\)|(?:https?|file):\/\/[^\s<>"\x60]+)/giu;
   let last = 0;
   let match;
   while ((match = tokenRe.exec(text)) !== null) {
@@ -55,7 +98,7 @@ function appendInlineMarkdown(parent, text) {
       parent.append(document.createTextNode(text.slice(last, match.index)));
     const tok = match[0];
     if (tok.startsWith("`") && tok.endsWith("`")) {
-      parent.append(node("code", tok.slice(1, -1)));
+      parent.append(codeWithLinks(tok.slice(1, -1)));
     } else if (
       (tok.startsWith("**") && tok.endsWith("**")) ||
       (tok.startsWith("__") && tok.endsWith("__"))
@@ -77,29 +120,11 @@ function appendInlineMarkdown(parent, text) {
     } else if (tok.startsWith("[")) {
       const mid = tok.indexOf("](");
       const label = tok.slice(1, mid);
-      const href = safeHref(tok.slice(mid + 2, -1));
-      if (href) {
-        const a = node("a", label);
-        a.href = href;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        parent.append(a);
-      } else {
-        parent.append(document.createTextNode(tok));
-      }
-    } else if (/^https?:\/\//.test(tok)) {
-      const href = safeHref(tok);
-      if (href) {
-        const a = node("a", tok);
-        a.href = href;
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-        parent.append(a);
-      } else {
-        parent.append(document.createTextNode(tok));
-      }
+      appendLink(parent, tok.slice(mid + 2, -1), label, tok);
     } else {
-      parent.append(document.createTextNode(tok));
+      const url = bareUrl(tok);
+      appendLink(parent, url);
+      if (url.length < tok.length) parent.append(document.createTextNode(tok.slice(url.length)));
     }
     last = match.index + tok.length;
   }
@@ -170,7 +195,7 @@ function renderMarkdown(source) {
       };
       head.append(copyBtn);
       const pre = node("pre");
-      pre.append(node("code", codeText));
+      pre.append(codeWithLinks(codeText));
       wrap.append(head, pre);
       frag.append(wrap);
       continue;
@@ -4386,12 +4411,39 @@ function fileAccessNote() {
   $("file-access-note").textContent = `${fileAccessNotes[mode]} They can always write the channel's folder, kept for the next orchestrator, for handoff files and plans.${codex} Applies from an orchestrator's next start. Agents invited to a work channel from their own sessions keep their own permissions. Conversation agents don't use this setting: they can read every file except Council's own folder (Codex agents can read that too) and change only their conversation's shared folder.`;
 }
 $("file-access").onchange = fileAccessNote;
+function guidanceEditor(id) {
+  const editor = $(id);
+  const reset = $(id + "-reset");
+  let stock = "";
+  function syncReset() {
+    reset.hidden = editor.value === stock;
+  }
+  editor.addEventListener("input", syncReset);
+  reset.onclick = () => {
+    editor.value = stock;
+    editor.focus();
+    editor.scrollTop = 0;
+    syncReset();
+  };
+  return {
+    load(override, defaultText) {
+      stock = defaultText;
+      editor.value = override || stock;
+      editor.scrollTop = 0;
+      syncReset();
+    },
+    // Leave defaults unpinned so future versions can improve them.
+    value: () => editor.value === stock ? "" : editor.value,
+  };
+}
+const projectEditor = guidanceEditor("project-guidance");
+const orchestratorEditor = guidanceEditor("orchestrator-guidance");
 $("workspace-settings").onclick = safely(async () => {
   const settings = await api("/settings");
   $("human-name").value = settings.humanName || "Human";
   $("orchestrator-name").value = settings.orchestratorName || "Orchestrator";
-  $("orchestrator-guidance").value = settings.orchestratorGuidance;
-  $("orchestrator-default").textContent = settings.defaultOrchestratorGuidance;
+  projectEditor.load(settings.projectGuidance, settings.defaultProjectGuidance);
+  orchestratorEditor.load(settings.orchestratorGuidance, settings.defaultOrchestratorGuidance);
   $("randomize-names").checked = settings.randomizeNames === true;
   $("task-prefix").value = settings.taskPrefix || "COB";
   $("file-access").value = settings.fileAccess || "project-read";
@@ -4400,11 +4452,6 @@ $("workspace-settings").onclick = safely(async () => {
   $("workspace-settings-dialog").showModal();
   $("workspace-settings-dialog").querySelector(".workspace-settings-body").scrollTop = 0;
 });
-// Fills the box with the default brief to edit. Nothing is saved until Save settings.
-$("orchestrator-guidance-copy-default").onclick = () => {
-  $("orchestrator-guidance").value = $("orchestrator-default").textContent;
-  $("orchestrator-guidance").focus();
-};
 $("workspace-settings-cancel").onclick = () =>
   $("workspace-settings-dialog").close();
 $("workspace-settings-form").onsubmit = async (event) => {
@@ -4416,7 +4463,11 @@ $("workspace-settings-form").onsubmit = async (event) => {
   try {
     await api(
       "/settings",
-      { humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value, orchestratorGuidance: $("orchestrator-guidance").value, randomizeNames: $("randomize-names").checked, taskPrefix: $("task-prefix").value, fileAccess: $("file-access").value },
+      {
+        humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value,
+        projectGuidance: projectEditor.value(), orchestratorGuidance: orchestratorEditor.value(),
+        randomizeNames: $("randomize-names").checked, taskPrefix: $("task-prefix").value, fileAccess: $("file-access").value,
+      },
       true,
       "PUT",
     );

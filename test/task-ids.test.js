@@ -257,7 +257,7 @@ test("agents are told a task has one ID, from Settings or the project's own nami
   assert.match(channelWorkGuidance, /exactly one ID/i);
   assert.match(channelWorkGuidance, /naming convention/i);
   assert.match(channelWorkGuidance, /never put an ID, step number or plan code in a title/i);
-  assert.doesNotMatch(channelWorkGuidance, /\bkey\b/);
+  assert.doesNotMatch(channelWorkGuidance, /\btask key\b|\bkey\s*:/i);
 });
 
 test("the web shows a task as its ID then its title", () => {

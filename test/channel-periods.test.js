@@ -4,8 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
+import { saveSettings } from "../src/settings.js";
+import { channelRequest } from "../src/channel-access.js";
 
-async function fixture(t, participantOptions = {}, useProjectFolder = true) {
+async function fixture(t, participantOptions = {}, useProjectFolder = true, teamSetup = true) {
   const root = mkdtempSync(join(tmpdir(), "council-periods-"));
   const app = await startServer({ root, port: 0, participantOptions });
   t.after(async () => {
@@ -13,7 +15,7 @@ async function fixture(t, participantOptions = {}, useProjectFolder = true) {
     rmSync(root, { recursive: true, force: true });
   });
   const c = app.channels,
-    id = c.create({ title: "Return", projectPath: useProjectFolder ? root : undefined }).channel.id;
+    id = c.create({ title: "Return", teamSetup, projectPath: useProjectFolder ? root : undefined }).channel.id;
   const member = (name) => c.join(id, { invite: c.channel(id).invite, name, engine: "codex", sessionName: name });
   const alice = member("Alice"),
     bob = member("Bob");
@@ -27,6 +29,53 @@ async function fixture(t, participantOptions = {}, useProjectFolder = true) {
   }
   return { root, app, c, id, alice, bob, call, periodId: alice.channel.currentPeriodId };
 }
+
+test("immediate stop skips wrap-up, ends polling, preserves tasks and rejects stale external stages", async (t) => {
+  const { app, c, id, call, periodId, alice, root } = await fixture(t);
+  const task = c.tasks.create(id, null, { title: "Build", assigneeId: alice.self.id });
+  const member = c.agent(id, alice.self.id);
+  const access = await c.access.remember(member, alice.token, app.url + "/api/channels/" + id);
+  const check = (grant) => channelRequest({ accessFile: access.accessFile, path: "/periods/check", method: "POST", body: grant });
+  const grant = alice.self.grant;
+  assert.equal((await check(grant)).active, true);
+  await assert.rejects(check({}), /no longer authorized/);
+  await call("/pause", { paused: true });
+  await assert.rejects(check(grant), /paused/);
+  await call("/pause", { paused: false });
+  assert.equal((await call("/periods/stop-now", { periodId }, alice.token)).status, 403);
+  const cursor = c.history(id).cursor;
+  const pending = call("/history?after=" + cursor + "&wait=25", undefined, alice.token);
+  const op = await call("/periods/stop-now", { periodId });
+  assert.equal(op.data.phase, "stopped");
+  assert.equal((await pending).data.stopQuerying, true);
+  assert.equal((await call("/periods/stop-now", { periodId })).data.phase, "stopped");
+  assert.deepEqual(c.history(id, null, cursor).events.map(e => e.type), ["period.stopped"]);
+  assert.equal(c.periods.grant(id, alice.self.id), null);
+  assert.equal(c.tasks.get(id, task.id).status, "assigned");
+  await assert.rejects(check(grant), /stop querying/i);
+  for (const path of ["", "/tasks", "/history?after=" + c.history(id).cursor + "&wait=1"]) {
+    const result = await call(path, undefined, alice.token);
+    assert.equal(result.data.stopQuerying, true);
+    assert.match(result.data.sessionNotice, /session has ended.*stop querying/i);
+    assert.equal((await call(path.split("?")[0])).data.stopQuerying, undefined);
+  }
+  const url = app.url + "/r/" + c.readKey(member);
+  for (const suffix of ["", "", "/help", "/help/tasks"]) {
+    const result = await (await fetch(url + suffix)).text();
+    assert.match(result, /stop querying/i);
+    assert.doesNotMatch(result, /To post or act|More unread/);
+  }
+  await call("/periods/continue", { stoppedPeriodId: periodId, requestId: "resume", seatIds: [alice.self.seatId] });
+  const next = (await call("", undefined, alice.token)).data;
+  assert.equal(next.stopQuerying, undefined);
+  await call("/periods/reconnect", { ...next.self.reconnect, actualCwd: root, nativeSessionId: "Alice" }, alice.token);
+  // A Stop dialog left open in another tab must not report success after Continue.
+  for (const path of ["/periods/stop", "/periods/stop-now"]) {
+    assert.equal((await call(path, { periodId })).status, 409);
+  }
+  await assert.rejects(check(grant), /no longer authorized/);
+  assert.equal((await check(c.periods.grant(id, alice.self.id))).active, true);
+});
 
 test("stop cuts off grants, concurrent Continue reuses one operation, and original membership reconnects once", async (t) => {
   const { c, root, id, alice, bob, call, periodId } = await fixture(t);
@@ -145,7 +194,9 @@ test("expired reconnect needs a fresh attempt; events during downtime appear onl
   assert.equal(retry.status, 200);
   const fresh = c.periods.ownAttempt(id, alice.self.id);
   assert.notEqual(fresh.attemptId, first.attemptId);
+  saveSettings(root, { projectGuidance: "Keep existing patterns" });
   const connected = (await call("/periods/reconnect", { ...fresh, ...evidence }, alice.token)).data;
+  assert.equal(connected.catchUp.projectGuidance, "Keep existing patterns");
   assert.equal(connected.catchUp.brief, "Second visit");
   assert.ok(!connected.catchUp.history.events.some((e) => e.id === privateEvent.id));
 });
@@ -180,7 +231,7 @@ test("after the session-access await an in-flight request must still hold its or
   assert.ok(!c.history(id, null).events.some((e) => e.payload.text === "obsolete"));
 });
 
-test("managed replies cannot cross Stop; explicit Continue checks the same parked process", async (t) => {
+test("in an invite-only channel managed replies cannot cross Stop and Continue checks the parked process", async (t) => {
   let starts = 0,
     release,
     began;
@@ -208,7 +259,7 @@ test("managed replies cannot cross Stop; explicit Continue checks the same parke
         return pending;
       },
     }),
-  });
+  }, true, false);
   const { app, c, id, periodId, call } = f;
   const first = await app.channelSessions.launch(id, { engine: "codex", model: "model" });
   await busy;
@@ -226,8 +277,45 @@ test("managed replies cannot cross Stop; explicit Continue checks the same parke
   assert.equal(c.channel(id).orchestratorId, first.id);
 });
 
-test("a confirmed closed managed seat starts once with fresh context and no predecessor DM access", async (t) => {
-  let starts = 0;
+test("immediate stop on an invitation channel waits for the selected lead to exit before Continue", async (t) => {
+  let stops = 0, wrapUps = 0;
+  const { promise: exiting, resolve: finishExit } = Promise.withResolvers();
+  const { app, c, id, call, periodId } = await fixture(t, {
+    catalog: { resolve: async () => ({ engine: { label: "Fixture", executable: {} }, model: { id: "model", efforts: [] } }) },
+    sessionFactory: ({ workspace }) => ({
+      start: async () => {},
+      stop: async () => { stops++; await exiting; },
+      turn: async raw => {
+        const input = JSON.parse(raw);
+        if (input.control === "wrap-up") wrapUps++;
+        if (input.control === "reconnect") return JSON.stringify({ attemptId: input.reconnect.attemptId, actualCwd: workspace });
+        return "[quiet]";
+      },
+    }),
+  }, true, false);
+  const first = await app.channelSessions.launch(id, { engine: "codex", model: "model" });
+  const intent = { stoppedPeriodId: periodId, requestId: "resume", seatIds: [c.seats.seatId(first.id)] };
+  try {
+    await call("/periods/stop-now", { periodId });
+    assert.equal(wrapUps, 0);
+    assert.equal(stops, 1);
+    const early = await call("/periods/continue", intent);
+    assert.equal(early.status, 409);
+    assert.match(early.data.error, /still closing/);
+    assert.equal(c.periods.currentId(id), null);
+  } finally {
+    finishExit();
+  }
+  await app.channelSessions.stop(first.id);
+  assert.equal(c.periods.operation(id).seats.find(s => s.agentId === first.id).quietState, "closed");
+  assert.equal((await call("/periods/continue", intent)).status, 200);
+  assert.equal(c.periods.operation(id).seats[0].outcome, "confirmed");
+  assert.ok(c.channel(id).orchestratorId);
+  assert.notEqual(c.channel(id).orchestratorId, first.id);
+});
+
+test("Stop now closes an assembled team's managed coordinator and Continue starts it once without predecessor DMs", async (t) => {
+  let starts = 0, stops = 0;
   const f = await fixture(t, {
     catalog: {
       resolve: async () => ({ engine: { label: "Fixture", executable: {} }, model: { id: "model", efforts: [] } }),
@@ -236,7 +324,7 @@ test("a confirmed closed managed seat starts once with fresh context and no pred
       start: async () => {
         starts++;
       },
-      stop: async () => {},
+      stop: async () => { stops++; },
       turn: async (raw) => {
         const input = JSON.parse(raw);
         if (input.control === "reconnect")
@@ -249,9 +337,11 @@ test("a confirmed closed managed seat starts once with fresh context and no pred
   const first = await app.channelSessions.launch(id, { engine: "codex", model: "model" });
   const seatId = c.seats.seatId(first.id);
   const dm = c.message(id, null, { text: "Private to original member", to: first.id });
-  await app.channelSessions.stop(first.id);
   await call("/periods/stop", { periodId });
+  assert.equal(stops, 0);
   await call("/periods/stop-now", { periodId });
+  assert.equal(stops, 1);
+  assert.equal(c.periods.operation(id).seats.find((s) => s.seatId === seatId).quietState, "closed");
   const intent = { requestId: "fresh", stoppedPeriodId: periodId, seatIds: [seatId] };
   await Promise.all([call("/periods/continue", intent), call("/periods/continue", intent)]);
   let row;
@@ -277,7 +367,7 @@ test("a parked listener receives the final stop notice and only its own reconnec
     sessionId: "Alice",
     after: c.history(id, null).cursor,
   });
-  const read = () => c.notifications.read(c.agent(id, agent.id), connectionId);
+  const read = () => c.notifications.read(c.agent(id, agent.id), connectionId, "http://localhost");
   const delivered = (page) =>
     c.notifications.report(agent, { connectionId, cursor: page.cursor, state: "ready", delivered: true });
   await call("/periods/stop", { periodId });
@@ -287,6 +377,9 @@ test("a parked listener receives the final stop notice and only its own reconnec
   await call("/periods/stop-now", { periodId });
   const stopped = read();
   assert.equal(stopped.alerts.at(-1).type, "period.stopped");
+  assert.ok(stopped.notice.includes(`"Return" (#${stopped.alerts.at(-1).id})`));
+  assert.doesNotMatch(stopped.notice, /curl/);
+  assert.match(stopped.notice, /stop querying/i);
   delivered(stopped);
   c.recordRead(id, agent.id, c.history(id, agent));
   await call("/messages", { text: "While stopped" });

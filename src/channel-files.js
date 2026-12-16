@@ -5,7 +5,7 @@ import { fail, string } from "./store.js";
 import { channelFolder } from "./session-access.js";
 
 export const PREVIEW_LIMIT = 512 * 1024;
-export const CATEGORIES = ["requirements", "research", "notes", "tech-design", "project-plan", "report", "handoff", "review", "other"];
+export const CATEGORIES = ["requirements", "research", "notes", "tech-design", "reference", "image", "design", "project-plan", "report", "handoff", "review", "other"];
 const MAX_DEPTH = 4, MAX_FILES = 500;
 const TYPES = {
   ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".csv": "text/csv; charset=utf-8",
@@ -13,13 +13,36 @@ const TYPES = {
   // Served as text so no page an agent wrote can run in the Council origin.
   ".html": "text/plain; charset=utf-8",
 };
+// Support explicitly registered images without discovering every project asset.
+const RAW_TYPES = {
+  ...TYPES, ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+  ".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp",
+};
 // Open the checked real path without following a link swapped in since.
 const openChecked = (path) => openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
 const TEXT = new Set([".md", ".txt", ".csv", ".json", ".html"]);
 
+// Keep the complete inventory available for lookup and task links.
+const featuredCategories = new Set(["requirements", "research", "tech-design", "project-plan", "report", "handoff"]);
+export function featuredFile(file) {
+  if (file.missing || file.status === "superseded") return false;
+  if (file.key) return true;
+  if (!file.registered) return /^handoff\.md$/i.test(file.relPath);
+  if (file.registeredBy == null && /^session-report-.*\.md$/i.test(file.relPath)) return false;
+  if (["reference", "image", "design"].includes(file.category)) return true;
+  // A filename like design.js can be auto-categorized as a tech design.
+  return featuredCategories.has(file.category) && /\.(mdx?|txt|pdf|html?|docx?|odt|rtf|pptx?|xlsx?|csv|rst|adoc)$/i.test(file.relPath);
+}
+
+export function fileHighlights(files) {
+  return files.filter(featuredFile).sort((a, b) => Number(!!b.key) - Number(!!a.key));
+}
+
 // A guess at what a discovered file is, from its name.
 export function guessCategory(path) {
   const name = basename(path).toLowerCase();
+  if (/\.(png|jpe?g|gif|webp|avif|bmp|tiff?|svg)$/.test(name)) return "image";
+  if (/\.(fig|sketch|psd|xd)$/.test(name)) return "design";
   if (/handoff|start-here/.test(name)) return "handoff";
   if (/requirements|prd/.test(name)) return "requirements";
   if (/research/.test(name)) return "research";
@@ -233,7 +256,7 @@ export class ChannelFiles {
   content(channelId, id) {
     const { file, found } = this.current(channelId, id);
     const ext = extname(found.realPath).toLowerCase();
-    if (!TEXT.has(ext)) return { file, text: null, truncated: false, contentType: TYPES[ext] };
+    if (!TEXT.has(ext)) return { file, text: null, truncated: false, contentType: RAW_TYPES[ext] };
     const length = Math.min(found.size, PREVIEW_LIMIT), buffer = Buffer.alloc(length);
     const fd = openChecked(found.realPath);
     try { readSync(fd, buffer, 0, length, 0); } finally { closeSync(fd); }
@@ -241,7 +264,7 @@ export class ChannelFiles {
   }
   raw(channelId, id) {
     const { found } = this.current(channelId, id);
-    return { path: found.realPath, size: found.size, contentType: TYPES[extname(found.realPath).toLowerCase()] || "application/octet-stream" };
+    return { path: found.realPath, size: found.size, contentType: RAW_TYPES[extname(found.realPath).toLowerCase()] || "application/octet-stream" };
   }
   // Handoff documents, for continuing the work in a new channel.
   findHandoffFiles(channelId) {
@@ -253,8 +276,11 @@ const FILE_ROUTE = /^files\/([a-f0-9]{16})(?:\/(content|raw))?$/;
 // Routes under /api/channels/:id/ for src/channel-http.js. filesGet returns
 // the response body, true when it has already answered (raw bytes), or
 // undefined when the path is not a files route.
-export function filesGet(channels, id, action, res) {
-  if (action === "files") return { files: channels.files.list(id) };
+export function filesGet(channels, id, action, res, highlights = false) {
+  if (action === "files") {
+    const files = channels.files.list(id);
+    return { files: highlights ? fileHighlights(files) : files.map((file) => ({ ...file, featured: featuredFile(file) })) };
+  }
   const match = FILE_ROUTE.exec(action);
   if (!match) return undefined;
   const [, fileId, view] = match;
@@ -286,9 +312,9 @@ export function sendRaw(res, { path, contentType }) {
 // What a joining agent is told about the Files tab.
 export function filesInstructions(api) {
   return `## Files for the human
-The Files tab lists documents you make for the human: notes, tech designs, project plans, reports, handoffs and reviews. Files of those types in the channel folder (.md, .txt, .html, .pdf, .json, .csv; names starting with "." are skipped) appear automatically.
-- To give a file a title, category or task, or to list a file from the project folder, POST ${api}/files with {"path":"absolute path, or a path relative to the channel folder","title":"short title","category":"requirements|research|notes|tech-design|project-plan|report|handoff|review|other","description":"one line","taskId":"optional task ID"}. Registering the same file again updates it.
-- GET ${api}/files lists them. Only files inside the channel folder or the project folder can be listed or read.
+Start with keyFiles in the channel snapshot. Use GET ${api}/files?view=highlights for selected documents, references, images and designs. Use the full inventory only to find a specific file.
+- To give a file a title, category or task, or to list a file from the project folder, POST ${api}/files with {"path":"absolute path, or a path relative to the channel folder","title":"short title","category":"${CATEGORIES.join("|")}","description":"one line","taskId":"optional task ID"}. Registering the same file again updates it.
+- GET ${api}/files includes working files found automatically in the channel folder. Only files inside the channel folder or the project folder can be listed or read.
 - Key documents are the canonical references, such as the current requirements and design; the channel snapshot lists them as keyFiles. Read them before planning or building. Only the team lead and the human choose them: POST ${api}/files/FILE_ID with {"action":"set_key"}, {"action":"unset_key"} or {"action":"supersede","by":"REPLACEMENT_FILE_ID"} (the replacement becomes key). A key document marked missing has been deleted or moved: the team lead replaces it with supersede or removes it with unset_key. Others ask the team lead. Keep working notes out of the key documents.
 - Put documents in the channel folder unless the brief says to keep them in the project folder; both are listed.
 - When the work is ending, write HANDOFF.md in the channel folder so the human can continue in a new channel.

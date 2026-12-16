@@ -253,6 +253,7 @@ test("the team lead is told how to shape the project, with the human as co-lead 
     assert.match(duty, /record that as a decision named "Project shape"/);
     assert.match(duty, /Run one milestone at a time/);
     assert.match(duty, /a verify task must check its "done when" and pass/);
+    assert.match(duty, /fix.*recheck/i);
     assert.match(duty, /Flag important decisions|flag them for the human's review/);
     assert.match(duty, /Keep key documents to the canonical references/);
     assert.match(teamLeadReminder(orchestrator), /flag important decisions/i);

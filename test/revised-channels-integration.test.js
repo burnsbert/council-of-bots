@@ -149,6 +149,15 @@ test("all six revised-work-channel features work together over HTTP, MCP, static
   assert.equal(fList.status, 200);
   assert.equal(fList.data.files.length, 1);
   assert.equal(fList.data.files[0].category, "tech-design");
+  assert.equal(fList.data.files[0].featured, true);
+  writeFileSync(join(folder, "scratch.json"), "{}");
+  const listPaths = async (args) => {
+    const result = await mcp.callTool({ name: "channel_files", arguments: args });
+    assert.equal(result.isError, undefined);
+    return JSON.parse(result.content[0].text).files.map((file) => file.relPath).sort();
+  };
+  assert.deepEqual(await listPaths({}), ["design-note.md"]);
+  assert.deepEqual(await listPaths({ all: true }), ["design-note.md", "scratch.json"]);
 
   // 6. Continue ended channel: human-only HTTP auth + ephemeral supervisor generation + post-commit event.
   assert.equal((await call(`/api/channels/${id}/continue-preview`, undefined, worker.data.token)).status, 403);

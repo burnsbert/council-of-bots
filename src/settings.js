@@ -89,14 +89,10 @@ export function readSettings(root) {
         settings.port > 65535)
     )
       throw new Error("port must be an integer between 0 and 65535");
-    if (
-      settings.orchestratorGuidance !== undefined &&
-      (typeof settings.orchestratorGuidance !== "string" ||
-        settings.orchestratorGuidance.length > 16000)
-    )
-      throw new Error(
-        "orchestratorGuidance must be text up to 16000 characters",
-      );
+    for (const key of ["projectGuidance", "orchestratorGuidance"]) {
+      if (settings[key] !== undefined && (typeof settings[key] !== "string" || settings[key].length > 16000))
+        throw new Error(`${key} must be text up to 16000 characters`);
+    }
     // Names customized in Settings before Name Lists are discarded.
     delete settings.channelNames;
     if (settings.nameLists !== undefined) validateNameListChoices(settings.nameLists);

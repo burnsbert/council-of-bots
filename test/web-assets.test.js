@@ -4,6 +4,18 @@ import { mkdtempSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { startServer } from "../src/server.js";
+import { bareUrl, safeHref } from "../web/markdown-links.js";
+
+test("chat links keep URL punctuation and exclude surrounding prose and unsafe targets", () => {
+  const url = "https://example.org/a_(b)?x=1&y=2#details";
+  assert.equal(bareUrl(url + ")."), url);
+  assert.equal(bareUrl("http://[::1]:8794/,"), "http://[::1]:8794/");
+  assert.equal(safeHref("HTTP://127.0.0.1:8794/"), "http://127.0.0.1:8794/");
+  assert.equal(safeHref("file:///E:/review%20files/launch.html"), "file:///E:/review%20files/launch.html");
+  for (const bad of ["javascript:alert(1)", "data:text/html,hi", "file://host/file", "file:////host/file", "https://"]) {
+    assert.equal(safeHref(bad), null);
+  }
+});
 
 // The server serves web files from a fixed list. A module the UI imports that
 // is missing from it fails to load, and the whole page stays empty.
@@ -28,10 +40,12 @@ test("every module the web UI imports is served", async (t) => {
 
 // A control the page script wires up must exist in the page, or the script
 // fails when it loads and the page stays empty.
-test("Settings has a Copy default control the script wires up", () => {
+test("both guidance editors have independent reset buttons", () => {
   const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
   const script = readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
-  assert.match(html, /id="orchestrator-guidance-copy-default"/);
-  assert.match(script, /\$\("orchestrator-guidance-copy-default"\)/);
-  assert.match(html, /id="orchestrator-guidance"/);
+  for (const id of ["project-guidance", "orchestrator-guidance"]) {
+    assert.ok(html.includes(`id="${id}-reset"`));
+    assert.ok(html.includes(`<textarea id="${id}"`));
+    assert.ok(script.includes(`guidanceEditor("${id}")`));
+  }
 });

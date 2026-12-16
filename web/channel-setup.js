@@ -51,8 +51,8 @@ export function leftMemberActions(seat, channel, readOnly) {
   return teamSetupShown(channel) ? ["edit", "remove"] : ["remove"];
 }
 
-export const inviteWelcome = ({ readOnly, active = [], orchestratorId, seats = [] }) =>
-  !readOnly && !active.some((a) => a.id !== orchestratorId) && !seats.some((s) => !s.retiredAt);
+export const inviteWelcome = ({ readOnly, halted, active = [], orchestratorId, seats = [] }) =>
+  !readOnly && !halted && !active.some((a) => a.id !== orchestratorId) && !seats.some((s) => !s.retiredAt);
 
 // Starting this one seat again is allowed when its start is a paste-a-command prompt nobody has
 // used yet: the new Start replaces that prompt. Never applied to a whole team at once.

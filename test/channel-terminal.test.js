@@ -16,6 +16,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Terminal } from "@xterm/xterm/lib/xterm.mjs";
 import { Unicode11Addon } from "@xterm/addon-unicode11/lib/addon-unicode11.mjs";
 import { startServer } from "../src/server.js";
+import { claimSeat } from "../src/channel-access.js";
 import {
   TerminalScreen,
   CHECKPOINT_BYTES,
@@ -103,7 +104,7 @@ process.stdout.on('resize',()=>process.stdout.write('Grid '+process.stdout.colum
 process.stdin.on('data',b=>{if(b.toString()==='q')process.exit(0);process.stdout.write('seen '+b);});
 `;
 
-async function fixture(t, tree = false) {
+async function fixture(t, tree = false, assembled = false) {
   const root = mkdtempSync(join(tmpdir(), "council-terminal-"));
   const cwd = join(root, "projet café partagé");
   mkdirSync(cwd);
@@ -126,7 +127,10 @@ async function fixture(t, tree = false) {
   });
   const launchId = randomUUID(),
     seatId = seat.id;
-  c.run(
+  if (assembled) {
+    c.lead.set(channelId, seatId, { leadKind: "orchestrator", version: seat.version });
+    await c.launch.reserve(channelId, seatId, { requestId: "lead", startId: launchId, mode: "terminal", suggestTeam: true });
+  } else c.run(
     "INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state) VALUES(?,?,?,?,'starting')",
     launchId,
     seatId,
@@ -336,6 +340,35 @@ test(
     );
   },
 );
+
+test("Stop with retro closes the assembled lead and its child after wrap-up and keeps invited sessions", { timeout: 20000 }, async (t) => {
+  const f = await fixture(t, true, true);
+  const { c, channelId: id, seatId, launchId } = f;
+  const lead = await claimSeat({ joinFile: c.launch.joinFile(launchId), engine: "fixture", sessionName: "lead", actualCwd: f.cwd });
+  assert.equal(c.channel(id).orchestratorId, lead.self.id);
+  const child = Number(readFileSync(f.report + ".pid", "utf8"));
+  const periodId = c.periods.currentId(id);
+  const status = () => c.periods.operation(id).seats.find((s) => s.seatId === seatId).quietState;
+  c.periods.stop(id, { periodId, retro: true });
+  assert.equal(status(), "still_stopping");
+  for (const agentId of [lead.self.id, f.member.self.id]) {
+    assert.equal(c.terminalHost.get(id, seatId).status, "running");
+    c.periods.wrapUp(id, c.agent(id, agentId), {
+      ...c.periods.grant(id, agentId), submissionId: randomUUID(), wentWell: "Saved the handoff",
+    });
+  }
+  assert.ok(c.channel(id).stoppedAt);
+  assert.throws(() => c.periods.continue(id, { requestId: "early", stoppedPeriodId: periodId, seatIds: [seatId] }), /still closing/);
+  await until(() => status() === "closed");
+  assert.throws(() => process.kill(child, 0), { code: "ESRCH" });
+  assert.equal(c.terminalHost.owners(id).length, 0);
+  assert.ok(c.agent(id, lead.self.id).leftAt);
+  assert.equal(c.agent(id, f.member.self.id).leftAt, null);
+  assert.equal(c.periods.operation(id).seats.find((s) => s.agentId === f.member.self.id).quietState, "externally_controlled");
+  assert.equal(c.periods.plan(c.seats.get(id, seatId)).plan, "fresh_context");
+  assert.equal(c.channel(id).leadSeatId, seatId);
+  assert.ok(existsSync(f.cwd));
+});
 
 for (const action of ["end", "archive", "remove", "shutdown", "delete"]) {
   test(

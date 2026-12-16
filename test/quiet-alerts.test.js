@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { Channels, channelInstructions } from "../src/channels.js";
+import { Channels, channelInstructions, channelReference } from "../src/channels.js";
 import { startServer } from "../src/server.js";
 import { READ_BUDGET, alertNotice, readLinkHelp, readUnread } from "../src/channel-read-link.js";
 import { replyAddressing } from "../src/channel-names.js";
@@ -257,26 +257,19 @@ test("the team lead is reminded on every read and gets the full duty in help", (
   assert.doesNotMatch(teamLeadDuty(false), /Weigh what the agents recommend/, "that is the orchestrator's authority");
   assert.doesNotMatch(teamLeadDuty(true), /defer to the human/i);
   assert.doesNotMatch(teamLeadReminder(true), /defer/i);
-  // The four questions orchestrators keep in mind are part of the default guidance, which the human can override.
-  for (const question of [/do I have the team I need/i, /overcomplicating or over-engineering/i, /reconsider any assumptions/i, /learn more about, through research or testing/i]) {
-    assert.match(defaultOrchestratorGuidance, question);
-    assert.doesNotMatch(teamLeadDuty(true), question, "the fixed duty does not repeat them");
-  }
-  assert.match(defaultOrchestratorGuidance, /ask the human/i, "a missing skill goes to the human");
-  // It also guards against endless nitpicking: real issues get fixed, minor quibbles do not, and the project keeps moving.
-  assert.match(defaultOrchestratorGuidance, /keep the project moving forward/i);
-  assert.match(defaultOrchestratorGuidance, /never-ending iterations of smaller and smaller nitpicks/i);
-  assert.match(defaultOrchestratorGuidance, /not minor quibbles or nitpicks, should be fixed/i);
-  assert.match(defaultOrchestratorGuidance, /draw a line/i);
-  assert.doesNotMatch(teamLeadDuty(true), /nitpick/i, "this is part of the overridable default, not the fixed duty");
+  for (const principle of [/research or testing/i, /small changes simple/i, /missing skills/i, /revisit assumptions/i,
+    /independent review/i, /actually running/i, /simulated tests, live use and visual review/i, /fix and recheck/i, /stop when only matters of taste remain/i])
+    assert.match(defaultOrchestratorGuidance, principle);
+  assert.doesNotMatch(teamLeadDuty(true), /matters of taste/i, "this is part of the overridable default, not the fixed duty");
 
   // Everyone who joins is told how the role works, in the join instructions.
-  const join = channelInstructions(channels.channel(id), origin);
+  assert.match(channelInstructions(channels.channel(id), origin), /readUrl\/help.*\/roles/);
+  const join = channelReference("roles", origin);
   assert.match(join, /one team lead: the orchestrator, or when there is no orchestrator the oldest agent in the channel/);
   assert.match(join, /teamLeadId/);
-  assert.match(join, /the orchestrator decides alone/i);
+  assert.match(join, /the orchestrator decides agreements alone/i);
   assert.match(join, /at least half of the other agents/i);
-  assert.match(join, /progress/i);
+  assert.match(join, /verify task/i);
   assert.match(join, /impasse/i);
   assert.match(join, /decision list/i);
   assert.match(join, /decrees? (stay|remain)/i);
@@ -639,6 +632,9 @@ test("members of an ended work session can still read it through the link", asyn
   const text = await response.text();
   assert.match(text, /the human -> everyone: Thanks, all\n/);
   assert.match(text, /the human ended this work session\. Stop monitoring this channel; no reply needed\.\n/);
-  assert.match(text, /\nThis work session has ended; posting is closed\.\n$/);
+  assert.match(text, /^This work session has ended\. Stop querying/);
+  assert.match(await (await fetch(url)).text(), /Stop querying/);
+  const history = await fetch(app.url + "/api/channels/" + c.id + "/history?after=" + app.channels.history(c.id).cursor, { headers: { Authorization: "Bearer " + joined.token } });
+  assert.equal((await history.json()).stopQuerying, true);
   assert.doesNotMatch(text, /To post or act|unknown/, "nothing to post or report once the session has ended");
 });

@@ -5,6 +5,7 @@ import {
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { fileHighlights } from "./channel-files.js";
 import { AgentSession } from "./adapters.js";
 import { channelFolder, pathInside } from "./session-access.js";
 import { fail, string } from "./store.js";
@@ -72,7 +73,7 @@ export class ChannelContinue {
         .map(({ id, current }) => ({ id, title: current?.title, text: current?.text?.slice(0, 2000) })),
       questions: (c.questions?.list(id) ?? []).slice(-40).map(({ id, title, prompt, status, answer }) =>
         ({ id, title, prompt: prompt.slice(0, 1000), status, answer: answer && [answer.optionText, answer.text].filter(Boolean).join(" ").slice(0, 1000) })),
-      files: (c.files?.list(id) ?? []).slice(0, 80).map(({ title, category, relPath }) => ({ title, category, relPath })),
+      files: fileHighlights(c.files?.list(id) ?? []).slice(0, 80).map(({ title, category, relPath }) => ({ title, category, relPath })),
       milestones: (c.milestones?.list(id) ?? []).slice(0, 40).map(({ id, title, outcome, status, tasks, lastVerify }) =>
         ({ id, title, outcome: outcome.slice(0, 1000), status, tasks, lastVerify })),
       recentMessages,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fail } from "./store.js";
-import { alertNotice } from "./channel-read-link.js";
+import { channelAlert } from "./channel-read-link.js";
 import { candidateAlertSql, isCandidateAlertType, isLeadOnlyType } from "./channel-event-types.js";
 
 export const notificationEngines = [
@@ -474,7 +474,7 @@ export class ChannelNotifications {
       hasMore: false,
       alerts,
       ...(alerts.length && origin
-        ? { notice: alertNotice(channel.title, alerts.at(-1).id, `${origin}/r/${this.channels.readKey(member)}`) }
+        ? { notice: channelAlert(channel, alerts.at(-1).id, `${origin}/r/${this.channels.readKey(member)}`) }
         : {}),
     };
   }

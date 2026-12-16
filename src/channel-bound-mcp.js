@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { questionFormatGuidance } from "./channel-question-guidance.js";
+import { fileGuidance } from "./channel-file-guidance.js";
 import { isSupportedChannelPath } from "./channel-access.js";
 import { packageVersion } from "./version.js";
 
@@ -298,7 +300,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_question_create",
     description:
-      "Ask the human a question in the Q&A tab. Give lettered options and mark one recommended. List blocksTaskIds only for work that truly cannot go on without the answer, and keep working on everything else; where it is easy to undo, assume the recommended answer meanwhile. Set requiresHuman for hard stops only (deploys or anything outside the repo that can't be undone, money, credentials or access, changing the project's goal): nobody may give a working answer to those.",
+      `Ask the human a question in the Q&A tab. ${questionFormatGuidance} Set requiresHuman for hard stops only (deploys or anything outside the repo that can't be undone, money, credentials or access, changing the project's goal): nobody may give a working answer to those.`,
     schema: {
       requiresHuman: z.boolean().optional(),
       title: z.string(),
@@ -347,15 +349,15 @@ export const channelToolDefinitions = [
   {
     name: "channel_files",
     description:
-      "List human-facing files registered or discovered in this channel's Files tab.",
-    schema: {},
-    action: "/files",
+      "List current highlights, key documents first. Request all files only to locate a specific item outside the highlights.",
+    schema: { all: z.boolean().optional() },
+    action: ({ all }) => all ? "/files" : "/files?view=highlights",
     method: "GET",
   },
   {
     name: "channel_file_register",
     description:
-      "Register a new human-facing file (requirements, research, notes, tech-design, project-plan, report, handoff, review, other) in the Files tab.",
+      `${fileGuidance} Use category reference, image or design for those materials. Routine notes and uncategorized files appear only under All files unless marked key.`,
     schema: {
       path: z.string(),
       title: z.string().optional(),
@@ -365,6 +367,9 @@ export const channelToolDefinitions = [
           "research",
           "notes",
           "tech-design",
+          "reference",
+          "image",
+          "design",
           "project-plan",
           "report",
           "handoff",

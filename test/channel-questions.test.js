@@ -22,6 +22,23 @@ function setup(t) {
   return { c, id, asker, other, ask, update, questions, advance: (ms) => { now += ms; } };
 }
 
+test("questions accept written answers, simple choices, and Other with an explanation", (t) => {
+  const { ask, update } = setup(t);
+  const open = ask({ prompt: "What should the budget cover?", options: undefined });
+  assert.deepEqual(open.options, []);
+  assert.throws(() => update(open, null, "answer", {}), /Enter your answer/);
+  const written = update(open, null, "answer", { text: "Travel and lodging" });
+  assert.equal(written.answer.optionKey, null);
+  assert.equal(written.answer.text, "Travel and lodging");
+  const options = [{ key: "a", text: "Travel" }, { key: "b", text: "Other" }];
+  assert.equal(update(ask({ options }), null, "answer", { optionKey: "a" }).answer.optionText, "Travel");
+  const custom = ask({ options });
+  assert.throws(() => update(custom, null, "answer", { optionKey: "b" }), /Enter your answer/);
+  const answered = update(custom, null, "answer", { optionKey: "b", text: "Meals" });
+  assert.equal(answered.answer.optionKey, "b");
+  assert.equal(answered.answer.text, "Meals");
+});
+
 test("only the current orchestrator may give a working answer at ten minutes; human has final authority", (t) => {
   const { c, id, asker, other, ask, update, advance } = setup(t);
   const q = ask();

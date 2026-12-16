@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
@@ -9,6 +10,7 @@ import {
   orchestratorGuidance,
 } from "../src/orchestrator.js";
 import { saveSettings, readSettings } from "../src/settings.js";
+import { defaultProjectGuidance, projectGuidance } from "../src/project-guidance.js";
 
 async function fixture(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), "council-settings-test-"));
@@ -42,6 +44,31 @@ async function fixture(t, options = {}) {
   };
   return { app, root, call, cleanup };
 }
+test("chat file links open local review files only from the browser and within the conversation", async (t) => {
+  const opened = [];
+  const { app, root, call } = await fixture(t, { open: async (url) => opened.push(url) });
+  const projectPath = mkdtempSync(join(root, "sample project "));
+  const channelId = app.channels.create({ title: "Design", projectPath }).channel.id;
+  const roomId = app.store.create({ title: "Design discussion" }).room.id;
+  const file = (folder, name) => {
+    const path = join(folder, name);
+    writeFileSync(path, "test");
+    return pathToFileURL(path).href;
+  };
+  const url = file(projectPath, "mockup (1).html") + "?view=full#top";
+  const roomUrl = file(app.store.roomDir(roomId), "notes.md");
+  const open = (body, token) => call("/open-chat-file", body, token).then(r => r.status);
+  assert.equal(await open({ channelId, url }, ""), 401);
+  assert.equal(await open({ channelId, url }), 200);
+  assert.equal(await open({ roomId, url: roomUrl }), 200);
+  assert.equal(await open({ channelId, url: roomUrl }), 403);
+  assert.equal(await open({ roomId, url }), 403);
+  assert.equal(await open({ channelId, url: file(projectPath, "script.cmd") }), 400);
+  assert.equal(await open({ channelId, url: "file://remote/share/test.html" }), 400);
+  assert.equal(await open({ channelId, url: "javascript:alert(1)" }), 400);
+  assert.deepEqual(opened, [url, roomUrl]);
+});
+
 const waitFor = async (fn) => {
   for (let i = 0; i < 150; i++) {
     if (await fn()) return;
@@ -92,6 +119,36 @@ test("restart requires human authorization and inactive rooms, channels, and set
   assert.equal(restarted.port, Number(new URL(app.url).port));
 });
 
+test("project guidance replaces the stock brief for every member and resets independently", async (t) => {
+  const { app, root, call } = await fixture(t);
+  const settings = (await call("/settings")).data;
+  assert.equal(settings.defaultProjectGuidance, defaultProjectGuidance);
+  assert.match(defaultProjectGuidance, /open a similar one first/);
+  assert.match(defaultProjectGuidance, /rendered interface/);
+  const { channel } = app.channels.create({ title: "Work" });
+  const joinMember = (name) => app.channels.join(channel.id, { engine: "fixture", name, invite: app.channels.channel(channel.id).invite });
+  assert.equal(joinMember("Morgan").projectGuidance, defaultProjectGuidance);
+  const put = (body) => call("/settings", body, undefined, "PUT");
+  const custom = "Reuse our existing views.";
+  const saved = await put({ projectGuidance: "  " + custom, orchestratorGuidance: "Lead only" });
+  assert.equal(saved.data.projectGuidance, custom);
+  const member = joinMember("Ada");
+  assert.equal(member.projectGuidance, custom);
+  assert.ok(!JSON.stringify(member).includes("Lead only"));
+  for (const value of [true, "x".repeat(16001)]) {
+    assert.equal((await put({ projectGuidance: value })).status, 400);
+    assert.equal(projectGuidance(root), custom);
+  }
+  await put({ projectGuidance: defaultProjectGuidance.replaceAll("\n", "\r\n") });
+  assert.equal(readSettings(root).projectGuidance, "");
+  assert.equal(orchestratorGuidance(root), "Lead only");
+  await put({ projectGuidance: custom, orchestratorGuidance: defaultOrchestratorGuidance });
+  assert.equal(readSettings(root).orchestratorGuidance, "");
+  assert.equal(projectGuidance(root), custom);
+  await put({ projectGuidance: "  " });
+  assert.equal(projectGuidance(root), defaultProjectGuidance);
+});
+
 test("orchestrator settings persist, preserve unrelated settings, and blank restores default without persona", async (t) => {
   const configs = [];
   const { app, root, call } = await fixture(t, {
@@ -123,6 +180,7 @@ test("orchestrator settings persist, preserve unrelated settings, and blank rest
     });
   const first = await launch();
   assert.ok(configs[0].instructions.includes(defaultOrchestratorGuidance));
+  assert.ok(configs[0].instructions.includes(defaultProjectGuidance));
   assert.equal(configs[0].persona, undefined);
   assert.equal(configs[0].temperament, undefined);
   await app.channelSessions.stop(first.id);
@@ -130,7 +188,7 @@ test("orchestrator settings persist, preserve unrelated settings, and blank rest
     (
       await call(
         "/settings",
-        { orchestratorGuidance: "  Coordinate release milestones.  " },
+        { orchestratorGuidance: "  Coordinate release milestones.  ", projectGuidance: "Shared project standards" },
         undefined,
         "PUT",
       )
@@ -157,6 +215,8 @@ test("orchestrator settings persist, preserve unrelated settings, and blank rest
   app.channels.leave(channel.channel.id, external.self.id);
   const second = await launch();
   assert.ok(configs[1].instructions.includes("Coordinate release milestones."));
+  assert.ok(configs[1].instructions.includes("Shared project standards"));
+  assert.ok(!configs[1].instructions.includes(defaultProjectGuidance));
   assert.ok(!configs[1].instructions.includes(defaultOrchestratorGuidance));
   assert.ok(
     configs[1].instructions.includes("no assigned persona or temperament"),

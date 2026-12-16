@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { startServer } from "../src/server.js";
 import { readChannelAccess } from "../src/channel-access.js";
+import { saveSettings } from "../src/settings.js";
 import { registerChannelTools } from "../src/channel-bound-mcp.js";
 
 test("council-of-bots mcp exposes typed work-channel tools via accessFile alongside room tools without leaking tokens or static guidance", async (t) => {
@@ -144,6 +145,7 @@ test("council-of-bots mcp exposes typed work-channel tools via accessFile alongs
   assert.equal(taskList.tasks.length, 1);
   const accepted = await invoke("channel_task_update", { taskId: createdTask.id, version: createdTask.version, action: "accept" });
   assert.equal(accepted.status, "in_progress");
+  assert.equal(accepted.reviewGuidance, undefined);
   const completed = await invoke("channel_task_update", {
     taskId: createdTask.id,
     version: accepted.version,
@@ -188,6 +190,27 @@ test("council-of-bots mcp exposes typed work-channel tools via accessFile alongs
   assert.equal(startedMilestone.status, "active");
   const review = await invoke("channel_task_create", { title: "Review the wiring", kind: "review", covers: ["STAI-7"], milestoneId: "M-1" });
   assert.deepEqual([review.kind, review.covers, review.milestoneId], ["review", ["STAI-7"], "M-1"]);
+  // Review guidance goes to the agent taking the check, never into the task log.
+  assert.equal(review.reviewGuidance, undefined);
+  const checking = await invoke("channel_task_update", { taskId: review.id, version: review.version, action: "accept" });
+  assert.match(checking.reviewGuidance, /original request/);
+  assert.match(checking.reviewGuidance, /rendered interface/);
+  assert.match(checking.reviewGuidance, /default settings/);
+  assert.match(checking.reviewGuidance, /answers for the user.*still unverified/);
+  assert.match(checking.reviewGuidance, /anything you bypassed/);
+  const verify = await invoke("channel_task_create", { title: "Verify the result", kind: "verify", assigneeId: bob.self.id });
+  const owner = app.channels.agent(channel.id, bob.self.id);
+  const started = app.channels.tasks.update(channel.id, verify.id, owner, { action: "accept", version: verify.version });
+  const offered = app.channels.tasks.update(channel.id, verify.id, owner, {
+    action: "handoff", version: started.version, to: alice.self.id, note: "Check the integrated build",
+  });
+  const takeover = await invoke("channel_task_update", { taskId: verify.id, version: offered.version, action: "accept_handoff" });
+  assert.equal(takeover.reviewGuidance, checking.reviewGuidance);
+  saveSettings(root, { projectGuidance: "Review against our shared design system." });
+  const customReview = await invoke("channel_task_create", { title: "Review styling", kind: "review" });
+  const customCheck = await invoke("channel_task_update", { taskId: customReview.id, version: customReview.version, action: "accept" });
+  assert.equal(customCheck.reviewGuidance, "Review against our shared design system.");
+  assert.ok(!(await invoke("channel_tasks")).tasks.some((task) => task.reviewGuidance));
   const flagged = await invoke("channel_decision_create", { title: "Use stdio", text: "Run MCP over stdio.", reason: "Simplest" });
   const flag = await invoke("channel_decision_update", { decisionId: flagged.id, version: flagged.version, action: "flag", reason: "Picks the transport" });
   assert.equal(flag.review.flaggedBy, alice.self.id);
@@ -202,6 +225,7 @@ test("council-of-bots mcp exposes typed work-channel tools via accessFile alongs
   assert.equal(history.textEncoding, undefined);
   assert.equal(history.workGuidance, undefined);
   assert.equal(history.questionGuidance, undefined);
+  assert.ok(!history.events.some((event) => event.payload?.task?.reviewGuidance));
   assert.equal(app.channels.history(channel.id).events.find((e) => e.id === humanMsg.id).seenBy[0].id, alice.self.id);
   assert.ok(app.channels.agent(channel.id, alice.self.id).readThrough >= humanMsg.id);
 

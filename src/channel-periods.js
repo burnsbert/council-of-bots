@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fail, string } from "./store.js";
 import { retroFields, retroRequest } from "./channel-session-report.js";
+import { projectGuidance } from "./project-guidance.js";
 
 const STOP_WINDOW = 180000,
   // Stop / With Retro: wrap-up notes plus a retrospective take longer.
@@ -11,6 +12,12 @@ const STOP_WINDOW = 180000,
 const noteFields = ["finished", "inProgress", "nextStep", "files", "blockers"];
 const text = (value, label, max = 8000) => (value == null || value === "" ? "" : string(value, label, max));
 const asId = (value, label) => string(value, label, 100);
+const stoppedNotice = "This work session has ended for now. Stop work and stop querying this channel. Wait for a Continue alert or a human reconnect request.";
+export function sessionNotice(channel) {
+  if (channel.endedAt != null) return "This work session has ended. Stop querying this channel and cancel monitoring. No reply needed.";
+  if (channel.stoppedAt != null) return stoppedNotice;
+  return null;
+}
 function sameDirectory(reported, expected) {
   if (typeof reported !== "string" || !isAbsolute(reported) || !expected) return false;
   try {
@@ -126,6 +133,7 @@ export class ChannelPeriods {
     const c = this.channels,
       ch = c.writable(id),
       grant = this.grant(id, agentId);
+    if (ch.stoppedAt != null) fail(409, sessionNotice(ch), { code: "period_stopped" });
     const missing = input.periodId === undefined && input.grantVersion === undefined;
     const valid =
       grant &&
@@ -178,6 +186,18 @@ export class ChannelPeriods {
   notes(periodId) {
     return this.channels.all("SELECT * FROM channel_stop_notes WHERE periodId=? ORDER BY rowid", periodId);
   }
+  // A terminal member uses the same membership protocol as an invited agent.
+  // Use the actual launch for this member, even if the seat is later reused.
+  quietState(note) {
+    if (!this.channels.terminalHost) return note.quietState;
+    const run = this.channels.get(`SELECT processStatus FROM channel_seat_runs
+      WHERE seatId=? AND agentId=? AND mode IN ('terminal','claude_bg') ORDER BY rowid DESC LIMIT 1`,
+      note.seatId, note.agentId);
+    if (!run) return note.quietState;
+    if (run.processStatus === "exited") return "closed";
+    if (["starting", "running", "closing"].includes(run.processStatus)) return "still_stopping";
+    return "unknown";
+  }
   stopOperation(stop) {
     return {
       kind: "stop",
@@ -188,22 +208,24 @@ export class ChannelPeriods {
       seats: this.notes(stop.periodId).map((n) => ({
         seatId: n.seatId,
         agentId: n.agentId,
-        quietState: n.quietState,
+        quietState: this.quietState(n),
         noteStatus: n.savedAt == null ? (stop.closedAt == null ? "waiting" : "missing")
           : stop.closedAt == null && !this.noteDone(stop, n) ? "retro_waiting" : "saved",
       })),
     };
   }
-  stop(id, body) {
+  stop(id, body, immediate = false) {
     const c = this.channels;
     return c.atomic(() => {
       const ch = c.writable(id),
         periodId = asId(body.periodId, "Period ID"),
         previous = this.lastStop(id);
-      if (previous?.periodId === periodId) return this.stopOperation(previous);
+      if (previous?.periodId === periodId && (ch.stoppingAt != null || ch.stoppedAt != null))
+        return immediate ? this.closeStop(id, { periodId }) : this.stopOperation(previous);
       if (periodId !== this.currentId(id) || ch.stoppedAt != null)
         fail(409, "Refresh the channel before stopping this period");
-      const now = c.now(), retro = body.retro === true, deadlineAt = now + (retro ? RETRO_WINDOW : STOP_WINDOW);
+      const now = c.now(), retro = !immediate && body.retro === true;
+      const deadlineAt = immediate ? now : now + (retro ? RETRO_WINDOW : STOP_WINDOW);
       c.run("INSERT INTO channel_stops(periodId,deadlineAt,retro) VALUES(?,?,?)", periodId, deadlineAt, retro ? 1 : 0);
       c.run(
         `INSERT INTO channel_stop_notes(periodId,seatId,agentId,quietState)
@@ -212,6 +234,8 @@ export class ChannelPeriods {
         periodId,
       );
       c.run("UPDATE channels SET stoppingAt=? WHERE id=?", now, id);
+      // Never enqueue a wrap-up turn for an immediate stop, even transiently.
+      if (immediate) return this.closeStop(id, { periodId }, true);
       c.event(
         id,
         "period.stopping",
@@ -266,7 +290,7 @@ export class ChannelPeriods {
       return { savedAt };
     });
   }
-  closeStop(id, body) {
+  closeStop(id, body, immediate = false) {
     const c = this.channels;
     return c.atomic(() => {
       const ch = c.writable(id),
@@ -306,7 +330,8 @@ export class ChannelPeriods {
         "period.stopped",
         {
           periodId: stop.periodId,
-          text: "The project is stopped. Park channel work and manual polling until the Human continues.",
+          ...(immediate ? { immediate: true } : {}),
+          text: stoppedNotice,
         },
         "human",
       );
@@ -385,7 +410,14 @@ export class ChannelPeriods {
     let plan = "manual_reconnect",
       outcome = "needs_attention",
       reason = "Reconnect in the original member session.";
-    if (agent && agent.leftAt == null) {
+    const hosted = ["terminal", "claude_bg"].includes(seat.hostKind);
+    const live = hosted && c.get("SELECT 1 FROM channel_seat_runs WHERE seatId=? AND processStatus IN ('starting','running','closing','unknown')", seat.id);
+    if (live) {
+      plan = "unavailable";
+      outcome = "offline";
+      reason = seat.hostKind === "claude_bg" ? "Its Claude background session may still be running. Close it or confirm it's gone, then retry this seat."
+        : "Its terminal may still be running. Close it or confirm its exit, then retry this seat.";
+    } else if (agent && agent.leftAt == null) {
       const exact = agent.managed || c.notifications.status(agent).state === "ready";
       plan = exact ? "check_open" : "manual_reconnect";
       outcome = exact ? "checking" : "needs_attention";
@@ -395,15 +427,11 @@ export class ChannelPeriods {
       outcome = "checking";
       reason = "Starting the saved managed profile with project context.";
     } else if (["terminal", "manual", "planned", "claude_bg"].includes(seat.hostKind)) {
-      // Council-started seats (team-setup-contract.md section 8): with no member left,
-      // Council starts the seat again, unless its old terminal may still be running.
-      const live = c.get("SELECT 1 FROM channel_seat_runs WHERE seatId=? AND processStatus IN ('starting','running','closing','unknown')", seat.id);
-      plan = live ? "unavailable" : "fresh_context";
-      outcome = live ? "offline" : "checking";
-      reason = live ? (seat.hostKind === "claude_bg" ? "Its Claude background session may still be running. Close it or confirm it's gone, then retry this seat."
-        : "Its terminal may still be running. Close it or confirm its exit, then retry this seat.")
-        : seat.hostKind === "manual" ? "Council makes a new join file and prompt to paste for this seat."
-          : "Council starts this seat again with the catch-up.";
+      // Council can start the saved seat again once its old process has exited.
+      plan = "fresh_context";
+      outcome = "checking";
+      reason = seat.hostKind === "manual" ? "Council makes a new join file and prompt to paste for this seat."
+        : "Council starts this seat again with the catch-up.";
     } else if (!agent || agent.leftAt != null) {
       plan = "unavailable";
       outcome = "offline";
@@ -500,6 +528,10 @@ export class ChannelPeriods {
         fail(409, "Refresh the current stopped project");
       const seats = body.seatIds.map((seatId) => c.seats.get(id, seatId));
       if (seats.some((s) => s.retiredAt != null)) fail(409, "A selected seat was retired");
+      // Stop now also shuts down a managed lead launched in an invitation channel.
+      // Don't open a new period with that seat offline while its exit is pending.
+      if (this.notes(predecessor).some((n) => body.seatIds.includes(n.seatId) && this.quietState(n) === "still_stopping"))
+        fail(409, "Council is still closing the selected sessions. Wait for them to close and try Continue again.");
       const periodId = this.open(id, c.now());
       c.run("UPDATE channel_periods SET focus=? WHERE id=?", focus, periodId);
       c.run("INSERT INTO channel_continues VALUES(?,?,?,?)", periodId, predecessor, requestId, selected);
@@ -719,6 +751,7 @@ export class ChannelPeriods {
     const throughEventId = c.get("SELECT COALESCE(MAX(id),0) AS n FROM channel_events WHERE channelId=?", id).n;
     return {
       brief: ch.purpose,
+      projectGuidance: projectGuidance(c.root),
       focus: c.get("SELECT focus FROM channel_periods WHERE id=?", periodId).focus,
       decisions: c.decisions.list(id).filter((d) => d.status === "active"),
       questions: c.questions.list(id).filter((q) => q.status === "unanswered"),

@@ -1902,34 +1902,18 @@
           <option value="all-write">Read and write, full file system</option>
         </select>
         <p id="file-access-note" class="channel-help" aria-live="polite"></p>
-        <label for="orchestrator-guidance">Orchestrator guidance</label>
-        <p id="orchestrator-guidance-help" class="channel-help">
-          Override the default coordination brief. Leave blank to use the
-          default. Applies to newly launched or assigned orchestrators; existing
-          sessions keep their current instructions. Work-channel agents have no
-          assigned persona or temperament. If you wrote your own brief earlier,
-          it won't pick up changes to the default.
-          <button
-            id="orchestrator-guidance-copy-default"
-            class="text-button"
-            type="button"
-          >
-            Copy default
-          </button>
-          fills the box with the current default to edit; nothing is saved
-          until you choose Save settings.
-        </p>
-        <textarea
-          id="orchestrator-guidance"
-          rows="8"
-          maxlength="16000"
-          aria-describedby="orchestrator-guidance-help"
-          placeholder="Leave blank to use the default guidance"
-        ></textarea>
-        <details>
-          <summary>Default orchestrator guidance</summary>
-          <p id="orchestrator-default" class="channel-help"></p>
-        </details>
+        <div class="guidance-heading">
+          <label for="project-guidance">Project guidance</label>
+          <button id="project-guidance-reset" class="text-button" type="button" aria-controls="project-guidance" aria-label="Return project guidance to default" hidden>Return to default</button>
+        </div>
+        <p id="project-guidance-help" class="channel-help">For all work-channel agents when they join or reconnect. Include conventions you want every project to follow.</p>
+        <textarea id="project-guidance" rows="9" maxlength="16000" aria-describedby="project-guidance-help" placeholder="Save blank to use the default"></textarea>
+        <div class="guidance-heading">
+          <label for="orchestrator-guidance">Orchestrator guidance</label>
+          <button id="orchestrator-guidance-reset" class="text-button" type="button" aria-controls="orchestrator-guidance" aria-label="Return orchestrator guidance to default" hidden>Return to default</button>
+        </div>
+        <p id="orchestrator-guidance-help" class="channel-help">Extra instructions for newly launched or assigned orchestrators.</p>
+        <textarea id="orchestrator-guidance" rows="9" maxlength="16000" aria-describedby="orchestrator-guidance-help" placeholder="Save blank to use the default"></textarea>
         <label class="checkbox-row" for="randomize-names">
           <input id="randomize-names" type="checkbox" aria-describedby="randomize-names-help">
           Pick agent names at random

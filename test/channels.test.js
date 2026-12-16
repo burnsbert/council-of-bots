@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { archiveMenuItem, channelIdentityDetails, composerRecipient, endMenuItem, endedBanner, parseRoleList, pauseControl, recipientOptions, validateRoles } from "../web/channels.js";
+import { archiveMenuItem, channelIdentityDetails, composerRecipient, endMenuItem, endedBanner, parseRoleList, pauseControl, recipientOptions, recipientSelection, validateRoles } from "../web/channels.js";
 import { engineNames } from "../src/engines.js";
 import { describeEvent } from "../src/channel-read-link.js";
 import { Channels } from "../src/channels.js";
@@ -93,6 +93,22 @@ test("deleting during managed discovery prevents a late launch from recreating t
   assert.equal(started, 0); assert.equal(f.app.channelSessions.live.size, 0);
 });
 
+test("the brief invitation links to private, topic-specific help without marking messages read", async (t) => {
+  const f = await fixture(t), id = await f.create();
+  const { data } = await f.call(`/api/channels/${id}/invite?platform=codex`);
+  assert.ok(data.instructions.length < 9000);
+  assert.doesNotMatch(data.instructions, /## Shared tasks|## Milestones|## Shared decisions/);
+  const agent = await f.joinAgent(id, "Alice");
+  await f.call(`/api/channels/${id}/messages`, { text: "Unread" });
+  for (const topic of ["tasks", "roles", "decisions", "milestones", "files", "questions", "periods", "monitoring"]) {
+    const response = await fetch(agent.readUrl + "/help/" + topic);
+    assert.equal(response.status, 200, topic);
+    const help = await response.text();
+    assert.ok(help.length > 200 && !help.includes(agent.token));
+  }
+  assert.match(await (await fetch(agent.readUrl)).text(), /Unread/);
+});
+
 test("one invitation prompt routes every supported platform ID to tailored instructions", async (t) => {
   const f = await fixture(t), id = await f.create();
   const path = `/api/channels/${id}/invite`;
@@ -113,6 +129,9 @@ test("one invitation prompt routes every supported platform ID to tailored instr
     assert.equal(response.status, 200);
     const { instructions, prompt, url } = response.data;
     assert.ok(prompt.includes(url));
+    assert.doesNotMatch(prompt, /## Working agreement|one primary work branch|channel_question_create/);
+    assert.match(instructions, /one primary work branch/);
+    assert.match(instructions, /channel_question_create/);
     const linked = await fetch(url);
     assert.equal(linked.status, 200);
     assert.equal(await linked.text(), instructions);
@@ -417,7 +436,10 @@ test("channel transport preserves Unicode and literal question marks, and reject
   else assert.equal(agent.textEncoding, undefined);
   assert.match(agent.workGuidance, /Read the shared task list/);
   assert.match(agent.questionGuidance, /Q&A tab/);
-  assert.match(agent.questionGuidance, /lettered options \(a, b, c…\) and always mark one as recommended/);
+  assert.match(agent.questionGuidance, /open-ended questions.*omit options/);
+  assert.match(agent.questionGuidance, /lettered options.*clear alternatives/);
+  assert.match(agent.questionGuidance, /'Other' only when a custom answer would help/);
+  assert.match(agent.questionGuidance, /recommended only when/);
   const original = "Applied Bailey’s notes — café 👀. Ready?";
   const sent = await f.call(`/api/channels/${id}/messages`, { text: original }, agent.token);
   assert.equal(sent.data.payload.text, original);
@@ -1256,14 +1278,15 @@ test("every channel agent is told to share one work branch and keep at most one 
   const { channelWorkGuidance, channelInstructions } = await import("../src/channels.js");
   assert.match(channelWorkGuidance, /one primary work branch/);
   assert.match(channelWorkGuidance, /the orchestrator picks one, records it in the decision list and tells the human/);
-  assert.match(channelWorkGuidance, /With no orchestrator, ask the human in Q&A which branch it is, with your recommendation, and record the answer in the decision list/);
+  assert.match(channelWorkGuidance, /With no orchestrator, ask the human in Q&A and record the answer/);
   // Only hard stops wait for the human.
   assert.match(channelWorkGuidance, /Don't wait on the human except for hard stops/);
   for (const stop of [/deploying, publishing, deleting data, pushing anywhere except the work branch/, /money, credentials or access/, /changing the project's goal/]) assert.match(channelWorkGuidance, stop);
-  assert.match(channelWorkGuidance, /you may have one temporary branch and\/or worktree of your own at a time/);
-  assert.match(channelWorkGuidance, /Work each task to completion there, merge it into the work branch so the rest of the team can see it, then delete the temporary branch and worktree/);
+  assert.match(channelWorkGuidance, /at most one temporary branch and worktree per agent/);
+  assert.match(channelWorkGuidance, /Merge finished work into the work branch, then remove your temporary branch and worktree/);
   const join = channelInstructions({ id: "c1", title: "T", invite: "i", purpose: "" }, "http://127.0.0.1:1", "claude", "");
-  assert.ok(join.includes(channelWorkGuidance), "agents joining get it");
+  assert.match(join, /workGuidance.*in the join response/);
+  assert.ok(!join.includes(channelWorkGuidance), "the working agreement is sent once");
 });
 
 test("a channel deletes cleanly with or without the old project summary table", (t) => {
@@ -1370,6 +1393,33 @@ test("only the orchestrator gets the orchestrator guidance in its snapshot", asy
   assert.ok(c.snapshot(id, c.agent(id, alice.self.id)).channel.orchestratorGuidance);
   assert.equal(c.snapshot(id, c.agent(id, bob.self.id)).channel.orchestratorGuidance, undefined);
   assert.ok(c.snapshot(id).channel.orchestratorGuidance, "the Human's view keeps it");
+});
+
+test("Send to follows the orchestrator as the roster changes unless the Human made a choice", () => {
+  const channel = { id: "c", currentPeriodId: "p1" };
+  const agents = [{ id: "a", name: "Alice" }];
+  let selection = null, saved = null;
+  function refresh(orchestratorId, draftTo) {
+    channel.orchestratorId = orchestratorId;
+    selection = recipientSelection(recipientOptions(agents, orchestratorId), channel, selection, () => saved, draftTo);
+    return selection.value;
+  }
+  assert.equal(refresh(null), "everyone");
+  assert.equal(refresh("a"), "a", "existing agent appointed");
+  assert.equal(refresh("b"), "everyone", "waiting for the new agent to join");
+  agents.push({ id: "b", name: "Orchestrator" });
+  assert.equal(refresh("b"), "b", "orchestrator joined");
+  assert.equal(refresh("a", "b"), "b", "a DM draft stays with its original recipient");
+  assert.equal(refresh("a"), "a", "previous orchestrator is still present");
+  saved = { periodId: "p1", to: "everyone" };
+  assert.equal(refresh("a"), "a", "another tab cannot redirect this draft");
+  selection.chosen = saved;
+  assert.equal(refresh("b"), "everyone", "explicit broadcast stays selected");
+  channel.currentPeriodId = "p2";
+  assert.equal(refresh("b"), "b", "new work session restores the default");
+  agents[1].leftAt = 1;
+  assert.equal(refresh("a", "b"), "", "a departed recipient never turns a draft into a broadcast or a DM to a replacement");
+  assert.equal(refresh("b"), "everyone");
 });
 
 test("the Human's messages go to the orchestrator by default; a recipient the Human picks stays for that work session", () => {

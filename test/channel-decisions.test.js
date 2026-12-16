@@ -342,9 +342,9 @@ test("with no orchestrator, the lead's and the others' agreements need no review
 test("orchestrator guidance and the decision instructions ask for an adversarial review before agreeing", async () => {
   const { defaultOrchestratorGuidance } = await import("../src/orchestrator.js");
   const { decisionInstructions } = await import("../src/channel-decisions.js");
-  assert.match(defaultOrchestratorGuidance, /proposes a decision, don't agree by default/);
-  assert.match(defaultOrchestratorGuidance, /what is wrong or risky, which alternatives were skipped and what is untested/);
-  assert.match(defaultOrchestratorGuidance, /Don't get around this by putting another agent's wording into a direct revision/);
+  assert.match(defaultOrchestratorGuidance, /Challenge proposals before agreeing/);
+  assert.match(defaultOrchestratorGuidance, /evidence, risks, alternatives and untested assumptions/);
+  assert.match(defaultOrchestratorGuidance, /Never bypass review by rewriting a proposal/);
   const text = decisionInstructions("API");
   assert.match(text, /review it adversarially before you agree/);
   assert.match(text, /"review":"What you checked, what risk remains and any conditions"/);

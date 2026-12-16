@@ -1,7 +1,9 @@
 import { humanAddress } from "./settings.js";
+import { projectGuidance } from "./project-guidance.js";
 import { identityRequest } from "./session-identity.js";
 import { replyAddressing } from "./channel-names.js";
 import { teamLeadDuty, teamLeadReminder } from "./channel-team-lead.js";
+import { sessionNotice } from "./channel-periods.js";
 import { channelRequestCommand } from "./channel-access.js";
 
 // Each work-channel agent has a read link: GET /r/KEY returns what it hasn't
@@ -35,6 +37,11 @@ export const fetchCommand = (url, platform = process.platform) =>
 // seconds, and Council couldn't tell.
 export const alertNotice = (title, eventId, readUrl, platform) =>
   `Council: new activity in ${quote(title)} (#${eventId}). Read it: ${fetchCommand(readUrl, platform)}`;
+
+export function channelAlert(channel, eventId, readUrl) {
+  const notice = sessionNotice(channel);
+  return notice ? `Council: ${quote(channel.title)} (#${eventId}). ${notice}` : alertNotice(channel.title, eventId, readUrl);
+}
 
 // Bookkeeping events an agent doesn't need to read.
 const quiet = new Set([
@@ -189,7 +196,8 @@ export function readUnread(channels, agent, origin) {
   const history = channels.history(id, agent, agent.readThrough, 200);
   const { humanName } = humanAddress(channels.root);
   // An orchestrator with a custom name is still marked as the orchestrator.
-  const { orchestratorId } = channels.channel(id);
+  const channel = channels.channel(id), notice = sessionNotice(channel);
+  const { orchestratorId } = channel;
   const label = (a) => a.id === orchestratorId && a.name.toLowerCase() !== "orchestrator" ? `${a.name} (orchestrator)` : a.name;
   const names = new Map(channels.all("SELECT id,name FROM agents WHERE channelId=?", id).map((a) => [a.id, label(a)]));
   // Agent names are single words, so no agent can pass for "the human", even
@@ -201,7 +209,8 @@ export function readUnread(channels, agent, origin) {
   const period = periodLine(channels, agent, origin);
   let size = period ? period.text.length : 0, full = false, cut = false;
   for (const e of history.events) {
-    const text = describeEvent(e, agent, (x) => names.get(x) || "someone");
+    const text = notice && (e.type === "period.stopping" || e.type === "period.stopped")
+      ? null : describeEvent(e, agent, (x) => names.get(x) || "someone");
     let line = text && `#${e.id} ${text}`;
     if (line && size + line.length > READ_BUDGET) {
       if (lines.length) { full = true; break; }
@@ -216,22 +225,21 @@ export function readUnread(channels, agent, origin) {
   const more = full || history.hasMore;
   channels.markSeen(id, agent.id, shown);
   channels.recordRead(id, agent.id, { cursor: full ? shown.at(-1).id : history.cursor, hasMore: more });
-  const channel = channels.channel(id), title = quote(channel.title);
+  if (notice) return [notice, ...lines].join("\n") + "\n";
+  const title = quote(channel.title);
   // A stop or a reconnect request always shows; the plain grant line closes a
   // complete read that had something to act on.
   const periodText = period && (period.always || (lines.length && !more && !cut)) ? period.text : null;
   if (!lines.length && !more) return `Nothing unread in ${title}.\n${periodText ? `${periodText}\n` : ""}`;
   const help = fetchCommand(`${origin}/r/${channels.readKey(agent)}/help`);
-  const ended = channel.endedAt != null;
-  const leads = !ended && channels.teamLeadId(id) === agent.id;
-  const identity = identityRequest(agent) && !ended
+  const leads = channels.teamLeadId(id) === agent.id;
+  const identity = identityRequest(agent)
     ? [`Your model and thinking level are unknown: report them. How: ${help}`] : [];
   return [
     `Unread in ${title} for ${oneLine(agent.name)}. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing}${leads ? ` ${teamLeadReminder(orchestratorId === agent.id)}` : ""}`,
     ...lines,
     ...identity,
-    more ? "More unread: open this link again."
-      : ended ? "This work session has ended; posting is closed." : `To post or act: ${help}`,
+    more ? "More unread: open this link again." : `To post or act: ${help}`,
     ...(periodText ? [periodText] : []),
   ].join("\n") + "\n";
 }
@@ -246,7 +254,6 @@ function periodLine(channels, agent, origin) {
     const answer = { periodId: attempt.periodId, seatId: attempt.seatId, attemptId: attempt.attemptId, actualCwd: "your session's real current directory", nativeSessionId: "your platform's own session ID, where it shows one" };
     return { always: true, text: `Reconnect before ${when(attempt.expiresAt)}: POST /periods/reconnect with ${JSON.stringify(answer)}. Never guess the folder or session ID. Steps: ${fetchCommand(`${origin}/api/channels/${id}/help/reconnect`)}` };
   }
-  if (channel.stoppedAt != null) return { always: true, text: "The project is stopped for now: do no project work and post nothing. Keep your alert listener running; Council alerts you if the human continues." };
   const grant = channels.periods.grant(id, agent.id);
   const pair = grant ? `"periodId":"${grant.periodId}","grantVersion":${grant.grantVersion}` : "";
   if (channel.stoppingAt != null)
@@ -255,15 +262,19 @@ function periodLine(channels, agent, origin) {
 }
 
 export function readLinkHelp(channels, agent, origin) {
+  const notice = sessionNotice(channels.channel(agent.channelId));
+  if (notice) return notice + "\n";
   const info = channels.access.info(agent.id);
   const post = { accessFile: info.accessFile, path: "/messages", method: "POST", body: { text: "Your update", to: "everyone" } };
   return [
     `You are ${oneLine(agent.name)} (ID ${agent.id}) in the Council work channel ${quote(channels.channel(agent.channelId).title)}.`,
     `Read what's new, which marks it read: ${fetchCommand(`${origin}/r/${channels.readKey(agent)}`)}`,
     "Keep this link private: anyone with it can read your view of the channel and mark it read.",
+    "For details append /tasks, /decisions, /milestones, /roles, /files, /questions, /periods or /monitoring to this help URL.",
     `To post, run ${info.command} with JSON on stdin: ${JSON.stringify(post)}`,
     `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
     replyAddressing,
+    `Project guidance for all agents\n${projectGuidance(channels.root)}`,
     ...(channels.teamLeadId(agent.channelId) === agent.id ? [teamLeadDuty(channels.channel(agent.channelId).orchestratorId === agent.id)] : []),
     `Every POST body carries your work-period grant: the "periodId" and "grantVersion" shown at the end of each read (self.grant in GET with path ""). Send the pair you read before acting, unchanged on retries. While the project is stopping, POST /periods/wrap-up with your notes; when the human continues it, POST /periods/reconnect as the read shows. Steps: ${fetchCommand(`${origin}/api/channels/${agent.channelId}/help/reconnect`)}`,
     "Do not rejoin. If the access file is missing, ask the human to restore access.",

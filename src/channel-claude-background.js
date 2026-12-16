@@ -159,6 +159,10 @@ export class ChannelClaudeBackground extends ChannelTerminalHost {
     c.run(`UPDATE channel_seat_runs SET processStatus='running',backgroundId=?,backgroundSessionId=?,backgroundCwd=?,backgroundState=?,reason=? WHERE id=?`,
       e.id, e.sessionId, typeof e.cwd === "string" ? e.cwd : null, typeof e.state === "string" ? e.state : null,
       outcome.keptSessionId ? null : "Claude didn't keep the session ID Council chose; Council follows the one it printed", launchId);
+    // Stop may have closed the period while --bg was still finding its ID.
+    // Only now can Council name that exact session to stop it.
+    if (!c.get("SELECT 1 FROM channel_seat_runs WHERE id=? AND periodId=?", launchId, c.periods.currentId(channelId)))
+      return this.close(channelId, seatId, launchId);
     return this.get(channelId, seatId);
   }
   // Re-read Claude's lists for a recorded session. A failed read changes nothing.

@@ -6,10 +6,13 @@ import { readLinkHelp, readUnread } from "./channel-read-link.js";
 import { startNotificationHelper } from "./notification-client.js";
 import { notificationEngine } from "./channel-notifications.js";
 import { fileAccess, humanAddress, taskPrefix } from "./settings.js";
-import { channelInstructions, channelQuestionGuidance, channelWorkGuidance } from "./channels.js";
+import { channelInstructions, channelReference } from "./channels.js";
 import { identityRequest } from "./session-identity.js";
 import { channelFolder } from "./session-access.js";
 import { filesGet, filesPost, filesReadable } from "./channel-files.js";
+import { CHECK_KINDS } from "./channel-tasks.js";
+import { sessionNotice } from "./channel-periods.js";
+import { projectGuidance, defaultProjectGuidance, defaultReviewGuidance } from "./project-guidance.js";
 import { mkdirSync } from "node:fs";
 
 // The channel's folder, made here too for channels from before it existed.
@@ -18,7 +21,7 @@ const sharedFolder = (root, id) => {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   return folder;
 };
-import { notificationInvitationFor, invitationPlatform, invitationPlatforms, selfRoutingInvitation } from "./notification-instructions.js";
+import { invitationPlatform, invitationPlatforms, selfRoutingInvitation } from "./notification-instructions.js";
 
 // These mutations are synchronous. Auth, grant, sidecar identity, service writes and
 // events share one transaction after all asynchronous request setup has finished.
@@ -32,7 +35,13 @@ function ordinaryPost(channels, id, agent, action, body) {
   else if (action === "tasks") result = channels.tasks.create(id, agent, body);
   else if (action === "milestones") result = channels.milestones.create(id, agent, body);
   else if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) result = channels.milestones.update(id, action.split("/")[1], agent, body);
-  else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) result = channels.tasks.update(id, action.split("/")[1], agent, body);
+  else if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) {
+    result = channels.tasks.update(id, action.split("/")[1], agent, body);
+    if (agent && CHECK_KINDS.has(result.kind) && (body.action === "accept" || body.action === "accept_handoff")) {
+      const guidance = projectGuidance(channels.root);
+      return { ...result, reviewGuidance: guidance === defaultProjectGuidance ? defaultReviewGuidance : guidance };
+    }
+  }
   else if (/^messages\/[1-9][0-9]*\/ack$/.test(action)) result = channels.tasks.acknowledge(id, agent, Number(action.split("/")[1]), body);
   else if (action === "messages") result = channels.message(id, agent, body);
   else if (action === "identity") {
@@ -75,7 +84,7 @@ export async function channelHttp({
       invitation[1],
     );
     if (!c) fail(404, "Invitation not found");
-    if (c.endedAt != null) fail(409, "This work session has ended");
+    if (sessionNotice(c)) fail(409, sessionNotice(c));
     if (c.archived) fail(409, "Channel is archived");
     const platform = invitationPlatform(url.searchParams.get("platform") ?? "general").id;
     res.writeHead(200, {
@@ -85,13 +94,15 @@ export async function channelHttp({
     res.end(channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions, taskPrefix(channels.root), sharedFolder(channels.root, c.id)));
     return true;
   }
-  const readLink = path.match(/^\/r\/([A-Za-z0-9_-]{16})(\/help)?$/);
+  const readLink = path.match(/^\/r\/([A-Za-z0-9_-]{16})(\/help(?:\/([a-z]+))?)?$/);
   if (readLink && req.method === "GET") {
     // Like the API: reading marks things read, so no requests from web pages.
     const fetchSite = req.headers["sec-fetch-site"];
     if (fetchSite && !["same-origin", "none"].includes(fetchSite)) fail(403, "Cross-site requests are not allowed");
     const reader = channels.reader(readLink[1]);
-    const text = readLink[2] ? readLinkHelp(channels, reader, origin) : readUnread(channels, reader, origin);
+    const text = readLink[3]
+      ? sessionNotice(channels.channel(reader.channelId)) || channelReference(readLink[3], `${origin}/api/channels/${reader.channelId}`, taskPrefix(channels.root))
+      : readLink[2] ? readLinkHelp(channels, reader, origin) : readUnread(channels, reader, origin);
     res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Referrer-Policy": "no-referrer" });
     res.end(text);
     return true;
@@ -155,11 +166,19 @@ export async function channelHttp({
   const allowEnded = (req.method === "GET" && (["", "history", "notifications", "tasks", "decisions", "questions", "milestones", "periods"].includes(action) || /^milestones\/M-[0-9]{1,6}$/i.test(action) || /^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action) || /^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action) || /^decisions\/[a-f0-9-]{36}$/.test(action) || filesReadable(action))) ||
     (req.method === "POST" && action === "notifications/report");
   const agent = isHuman ? null : channels.auth(id, token, { allowEnded });
-  const sessionAccess = agent && !agent.managed ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
+  const sessionAccess = agent && !agent.managed && !sessionNotice(channels.channel(id))
+    ? await channels.access.remember(agent, token, `${origin}/api/channels/${id}`) : null;
   const human = () => {
     if (!isHuman) fail(403, "Only the human can manage this channel");
   };
   if (req.method === "GET") {
+    // Keep authorized history readable. Check again at delivery for pending long polls.
+    // Passive alert helpers must remain available to deliver a future Continue.
+    const readNotice = () => agent && action !== "notifications" && sessionNotice(channels.channel(id));
+    const reply = (data) => {
+      const notice = readNotice();
+      json(res, 200, notice ? { stopQuerying: true, sessionNotice: notice, ...data } : data);
+    };
     if (!action) {
       const snapshot = channels.snapshot(id, agent);
       if (isBrowser) snapshot.terminalAvailability = terminalHost.available();
@@ -176,56 +195,58 @@ export async function channelHttp({
         seat.terminal = terminalHost.browserSummary(id, seat.id);
         if (seat.hostKind === "invited" && seat.cwdOwner === "council") seat.folderObservation = channels.periods.folderObservation(seat);
       }
-      json(res, 200, { ...snapshot, ...(url.searchParams.get("catchUp") === "1" && agent && channels.periods.grant(id,agent.id) ?
+      if (readNotice()) delete snapshot.identityRequest;
+      reply({ ...snapshot, ...(url.searchParams.get("catchUp") === "1" && agent && channels.periods.grant(id,agent.id) ?
         { catchUp:channels.periods.catchUp(id,agent,channels.periods.currentId(id)) } : {}), ...(sessionAccess ? { sessionAccess, accessInstructions: accessInstructions(sessionAccess), readUrl: `${origin}/r/${channels.readKey(agent)}` } : {}) });
       return true;
     }
-    if (action === "team/proposals") { json(res, 200, { proposals: channels.proposals.list(id) }); return true; }
-    if (action === "research/refresh") { json(res, 200, { refreshes: channels.research.list(id) }); return true; }
+    if (action === "team/proposals") { reply({ proposals: channels.proposals.list(id) }); return true; }
+    if (action === "research/refresh") { reply({ refreshes: channels.research.list(id) }); return true; }
     if (action === "seats/start-preview") {
       human();
-      json(res, 200, await channels.launch.preview(id, String(url.searchParams.get("seatIds") || "").split(",").filter(Boolean).slice(0, 50)));
+      reply(await channels.launch.preview(id, String(url.searchParams.get("seatIds") || "").split(",").filter(Boolean).slice(0, 50)));
       return true;
     }
-    if (/^seats\/[a-f0-9-]{36}\/start-command$/i.test(action)) { human(); json(res, 200, channels.launch.startCommand(id, action.split("/")[1])); return true; }
-    if (action === "decisions") { json(res, 200, { decisions: channels.decisions.list(id) }); return true; }
-    if (action === "questions") { json(res, 200, { questions: channels.questions.list(id) }); return true; }
-    if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) { json(res, 200, channels.questions.get(id, action.split("/")[1])); return true; }
+    if (/^seats\/[a-f0-9-]{36}\/start-command$/i.test(action)) { human(); reply(channels.launch.startCommand(id, action.split("/")[1])); return true; }
+    if (action === "decisions") { reply({ decisions: channels.decisions.list(id) }); return true; }
+    if (action === "questions") { reply({ questions: channels.questions.list(id) }); return true; }
+    if (/^questions\/[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(action)) { reply(channels.questions.get(id, action.split("/")[1])); return true; }
     if (action === "periods/return") {
       human();
-      json(res, 200, projectReturn(channels, id, url.searchParams.get("afterEventId"), url.searchParams.get("throughEventId")));
+      reply(projectReturn(channels, id, url.searchParams.get("afterEventId"), url.searchParams.get("throughEventId")));
       return true;
     }
-    if (action === "periods") { json(res, 200, { periods: channels.periods.list(id) }); return true; }
+    if (action === "periods") { reply({ periods: channels.periods.list(id) }); return true; }
     if (action === "seats/preview") {
       human();
-      json(res, 200, channels.seats.preview(id, url.searchParams.get("seatId") ?? undefined, url.searchParams.get("requestedCwd") ?? ""));
+      reply(channels.seats.preview(id, url.searchParams.get("seatId") ?? undefined, url.searchParams.get("requestedCwd") ?? ""));
       return true;
     }
     if (action === "continue-preview") {
       human();
       if (!continuation) fail(501, "Channel continuation is not available");
-      json(res, 200, continuation.preview(id));
+      reply(continuation.preview(id));
       return true;
     }
-    const extra = filesGet(channels, id, action, res);
+    const extra = filesGet(channels, id, action, res, url.searchParams.get("view") === "highlights");
     if (extra === true) return true;
-    if (extra !== undefined) { json(res, 200, extra); return true; }
-    if (/^decisions\/[a-f0-9-]{36}$/.test(action)) { json(res, 200, channels.decisions.view(id, action.split("/")[1])); return true; }
-    if (action === "tasks") { json(res, 200, { tasks: channels.tasks.list(id) }); return true; }
-    if (action === "milestones") { json(res, 200, { milestones: channels.milestones.list(id) }); return true; }
-    if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) { json(res, 200, channels.milestones.view(id, action.split("/")[1])); return true; }
-    if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) { json(res, 200, channels.tasks.get(id, action.split("/")[1])); return true; }
+    if (extra !== undefined) { reply(extra); return true; }
+    if (/^decisions\/[a-f0-9-]{36}$/.test(action)) { reply(channels.decisions.view(id, action.split("/")[1])); return true; }
+    if (action === "tasks") { reply({ tasks: channels.tasks.list(id) }); return true; }
+    if (action === "milestones") { reply({ milestones: channels.milestones.list(id) }); return true; }
+    if (/^milestones\/M-[0-9]{1,6}$/i.test(action)) { reply(channels.milestones.view(id, action.split("/")[1])); return true; }
+    if (/^tasks\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(action)) { reply(channels.tasks.get(id, action.split("/")[1])); return true; }
     if (action === "invite") {
       human();
-      const platform = invitationPlatform(url.searchParams.get("platform") ?? "general").id;
+      const { id: platform, label } = invitationPlatform(url.searchParams.get("platform") ?? "general");
       const c = channels.channel(id),
         inviteUrl = `${origin}/join-channel/${c.invite}${platform === "general" ? "" : `?platform=${platform}`}`;
-      json(res, 200, {
+      reply({
         platform,
         platforms: invitationPlatforms,
         url: inviteUrl,
-        prompt: platform === "general" ? `${selfRoutingInvitation(inviteUrl)}\n\n${channelQuestionGuidance}\n\n${channelWorkGuidance}` : `Join this project work channel from your current session.\nComplete agent instructions: ${inviteUrl}\nFetch and read the complete instructions at that URL with your shell HTTP client, then follow them to join and participate. Keep your current work status updated. ${notificationInvitationFor(platform)} Read new messages and act on relevant directions. ${channelQuestionGuidance}\n\n${channelWorkGuidance} Continue using your existing project tools and permissions.`,
+        prompt: platform === "general" ? selfRoutingInvitation(inviteUrl)
+          : `These instructions are for ${label}. Join from this existing session with your current permissions. Use your shell HTTP client to fetch and follow the private instructions for joining, alerts and project work.\n${inviteUrl}`,
         instructions: channelInstructions(c, origin, platform, humanAddress(channels.root).humanAddressInstructions, taskPrefix(channels.root), sharedFolder(channels.root, c.id)),
       });
       return true;
@@ -255,8 +276,8 @@ export async function channelHttp({
         return history;
       };
       const history = read();
-      if ((alerts ? history.ended || history.alerts.length || history.hasMore : history.events.length) || agent?.endedAt || !wait) {
-        json(res, 200, deliver(history));
+      if ((alerts ? history.ended || history.alerts.length || history.hasMore : history.events.length || readNotice()) || agent?.endedAt || !wait) {
+        reply(deliver(history));
         return true;
       }
       await new Promise((resolve) => {
@@ -275,7 +296,7 @@ export async function channelHttp({
           cleanup();
           try {
             if (agent) channels.auth(id, token, { allowEnded });
-            json(res, 200, deliver(read()));
+            reply(deliver(read()));
           } catch (e) {
             json(res, e.status || 500, { error: e.message });
           }
@@ -370,14 +391,21 @@ export async function channelHttp({
     }
     if (action.startsWith("periods/")) {
       let result;
-      if (action === "periods/wrap-up" || action === "periods/reconnect") {
+      if (action === "periods/check") {
+        if (!agent) fail(403, "Use the original session membership");
+        // A runner must keep its original grant. Never authorize stale work after Continue.
+        const ch = channels.channel(id);
+        if (ch.pausedAt != null || !channels.periods.enabled(id, agent.id, body))
+          fail(409, sessionNotice(ch) || "Work paused, stopping or no longer authorized. Do not start the next stage.");
+        result = { active: true };
+      } else if (action === "periods/wrap-up" || action === "periods/reconnect") {
         if (!agent) fail(403, "Use the original session membership");
         result = action.endsWith("wrap-up") ? channels.periods.wrapUp(id, agent, body) : channels.periods.reconnect(id, agent, body);
       } else {
         human();
         if (action === "periods/clear-folder") result = channels.periods.clearFolder(id, body);
         else if (action === "periods/stop") result = channels.periods.stop(id, body);
-        else if (action === "periods/stop-now") result = channels.periods.closeStop(id, body);
+        else if (action === "periods/stop-now") result = channels.periods.stop(id, body, true);
         else if (action === "periods/continue") result = channels.periods.continue(id, body);
         else if (action === "periods/retry-seat") result = channels.periods.retry(id, body);
         else fail(404, "Unknown period operation");

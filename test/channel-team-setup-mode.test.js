@@ -17,8 +17,11 @@ const noRealTools = {
 // started teams itself: no team setup, no Add member, no terminals.
 test("a channel records whether it uses Council's team setup; older channels get it only if Council started members there", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "council-setup-mode-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   let app = await startServer({ root, port: 0, participantOptions: noRealTools });
+  t.after(async () => {
+    await app.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const post = async (path, body) => (await fetch(app.url + "/api" + path, { method: "POST", headers: { Authorization: "Bearer " + app.control, "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
   const invited = (await post("/channels", { title: "Invite only", teamSetup: false })).channel;
   const assembled = (await post("/channels", { title: "Team", teamSetup: true })).channel;
@@ -32,7 +35,6 @@ test("a channel records whether it uses Council's team setup; older channels get
   db.exec("ALTER TABLE channels DROP COLUMN teamSetup");
   db.close();
   app = await startServer({ root, port: 0, participantOptions: noRealTools });
-  t.after(() => app.close());
   const mode = (id) => app.channels.channel(id).teamSetup;
   assert.deepEqual([mode(invited.id), mode(assembled.id), mode(plain.id)], [0, 0, 1], "only the channel with a member Council set up keeps team setup");
 });

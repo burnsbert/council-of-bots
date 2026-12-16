@@ -1,4 +1,4 @@
-import { alertNotice } from "./channel-read-link.js";
+import { channelAlert } from "./channel-read-link.js";
 import { candidateAlertSql } from "./channel-event-types.js";
 
 // A member Council runs in its terminal hears nothing once its turn ends: an idle
@@ -113,7 +113,7 @@ export class TerminalWake {
     if (!fresh && !repeat) return "rang";
     if (!readyForInput(lines, member.engine, run.screen)) return "screen";
     const readUrl = `${c.origin?.() ?? ""}/r/${c.readKey(member)}`;
-    run.child.write(alertNotice(channel.title, target, readUrl));
+    run.child.write(channelAlert(channel, target, readUrl));
     this.later(() => { if (!run.finished && !run.childEnded) run.child.write("\r"); });
     run.wake = { through: target, at: now, tries: fresh ? 1 : last.tries + 1 };
     return `woke #${target}`;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { readLinkHelp, readUnread } from "../src/channel-read-link.js";
 import { Channels } from "../src/channels.js";
 import { startServer } from "../src/server.js";
 
@@ -126,9 +127,13 @@ test("HTTP task lifecycle survives restart and retains read-only access after se
     const res = await fetch(app.url + `/api/channels/${channel.id}` + suffix, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
     return { status: res.status, data: await res.json() };
   };
+  assert.equal((await call("/orchestration-only", { enabled: true })).status, 403);
+  assert.equal((await call("/orchestration-only", { enabled: "true" }, app.control)).status, 400);
+  assert.equal((await call("/orchestration-only", { enabled: true }, app.control)).data.channel.orchestrationOnly, true);
   const task = (await call("/tasks", { title: "Check integration", assigneeId: member.self.id })).data;
   assert.equal((await call(`/tasks/${task.id}`, { version: 1, action: "accept" })).status, 200);
   await app.close(); app = await startServer({ root, port: 0, personasDir: join(root, "personas") });
+  assert.equal(app.channels.channel(channel.id).orchestrationOnly, true);
   assert.equal((await call("/tasks")).data.tasks[0].status, "in_progress");
   assert.equal((await call(`/tasks/${task.id}`)).data.version, 2);
   assert.equal((await call("/tasks", undefined, "invalid")).status, 401);
@@ -143,6 +148,46 @@ test("HTTP task lifecycle survives restart and retains read-only access after se
 // declines for someone else, and only the human reopens finished work.
 const actAs = (c, id) => (task, agent, action, extra = {}) =>
   c.tasks.update(id, task.id, agent, { version: c.tasks.get(id, task.id).version, action, ...extra });
+
+test("orchestration only follows the role and preserves delegation without allowing task ownership", (t) => {
+  const { c, id, alice, bob } = fixture(t);
+  const act = actAs(c, id);
+  assert.equal(c.orchestrator(id, alice.id).channel.orchestrationOnly, false);
+  const brief = c.channel(id).orchestratorGuidance;
+  const old = c.tasks.create(id, alice, { title: "Existing work" });
+  act(old, alice, "accept");
+  const pending = c.tasks.create(id, bob, { title: "Pending" });
+  act(pending, bob, "accept");
+  act(pending, bob, "handoff", { to: alice.id, note: "Take over" });
+  c.setOrchestrationOnly(id, true);
+  assert.match(c.snapshot(id, alice).channel.orchestratorGuidance, /Delegate all work/);
+  assert.match(readUnread(c, alice, "http://localhost"), /Delegate all work/);
+  assert.match(readLinkHelp(c, alice, "http://localhost"), /Delegate all work/);
+  assert.doesNotMatch(readLinkHelp(c, bob, "http://localhost"), /Delegate all work/);
+  assert.throws(() => act(pending, alice, "accept_handoff"), status(403));
+  act(pending, alice, "decline_handoff", { note: "Delegating" });
+  assert.throws(() => act(pending, bob, "handoff", { to: alice.id, note: "Retry" }), status(403));
+  assert.throws(() => act(old, alice, "complete", { evidence: "Built", delivery: "implemented" }), status(403));
+  act(old, alice, "assign", { assigneeId: bob.id, note: "Delegate" });
+  act(old, bob, "accept");
+  assert.throws(() => act(old, alice, "complete", { evidence: "Built", delivery: "implemented" }), status(403));
+  act(old, bob, "complete", { evidence: "Built", delivery: "implemented" });
+  for (const kind of [null, "research", "requirements", "design", "build", "review", "verify"]) {
+    const task = c.tasks.create(id, alice, { title: "Delegate", kind });
+    assert.throws(() => act(task, alice, "accept"), status(403));
+    assert.throws(() => act(task, alice, "assign", { assigneeId: alice.id }), status(403));
+    assert.throws(() => c.tasks.create(id, null, { title: "Assign", kind, assigneeId: alice.id }), status(403));
+    assert.equal(act(task, alice, "assign", { assigneeId: bob.id }).version, 2);
+  }
+  c.setOrchestrationOnly(id, false);
+  assert.equal(c.channel(id).orchestratorGuidance, brief);
+  act(c.tasks.create(id, alice, { title: "Allowed again" }), alice, "accept");
+  c.setOrchestrationOnly(id, true);
+  c.orchestrator(id, bob.id);
+  const next = c.tasks.create(id, bob, { title: "New lead" });
+  assert.throws(() => act(next, bob, "accept"), status(403));
+  act(next, alice, "accept");
+});
 
 test("the orchestrator, as team lead, controls every task but cannot accept or decline for an agent, or reopen finished work", (t) => {
   const { c, id, alice, bob, charlie } = fixture(t);

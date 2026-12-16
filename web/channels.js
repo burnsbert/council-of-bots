@@ -180,7 +180,9 @@ export function createChannelUI({
     <p id="channel-ended-banner" class="channel-ended-banner" role="status" hidden></p>
     <p id="channel-pause-banner" class="channel-pause-banner" role="status" hidden>Paused. Agents were asked to reach a stopping point and wait. Unpause to tell them to continue.</p>
     <section id="channel-invite-welcome" class="channel-invite-welcome" hidden aria-labelledby="channel-invite-welcome-heading"><div><div class="eyebrow">BUILD YOUR PROJECT TEAM</div><h2 id="channel-invite-welcome-heading">Bring your agents into this channel</h2><p>Open or create the agent sessions you want to work with in their own apps or CLIs, then paste the invitation prompt into each one.</p><p class="channel-help">Use agents you already have open, or start new sessions in your preferred frameworks. Each agent joins from its own session and keeps its existing tools.</p></div><button type="button" id="channel-invite-welcome-button" class="primary">Invite existing agents</button></section>
-    <div class="channel-layout"><div class="channel-feed"><nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-milestones-tab" aria-pressed="false">Milestones (0)</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button></nav><section id="channel-milestone-board" hidden aria-label="Milestones"></section><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><section id="channel-human-questions" class="channel-human-questions" aria-label="Questions waiting for your answer" hidden></section><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div><div class="channel-team-tools"><button type="button" id="channel-setup">Set up team</button><button type="button" id="channel-launch">Launch orchestrator</button><button type="button" id="channel-edit-team">Edit team</button><button type="button" id="channel-work-history">Work history</button></div><div id="channel-agents"></div></aside></div>`;
+    <div class="channel-layout"><div class="channel-feed"><nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-milestones-tab" aria-pressed="false">Milestones (0)</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button></nav><section id="channel-milestone-board" hidden aria-label="Milestones"></section><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><section id="channel-human-questions" class="channel-human-questions" aria-label="Questions waiting for your answer" hidden></section><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div>
+      <label class="channel-delegation"><input type="checkbox" id="channel-orchestration-only"><span>Orchestration only<small>The orchestrator must delegate all tasks, including research, implementation and testing.</small></span></label>
+      <div class="channel-team-tools"><button type="button" id="channel-setup">Set up team</button><button type="button" id="channel-launch">Launch orchestrator</button><button type="button" id="channel-edit-team">Edit team</button><button type="button" id="channel-work-history">Work history</button></div><div id="channel-agents"></div></aside></div>`;
   const dialogs = document.createElement("div");
   dialogs.innerHTML = `
     <div id="channel-actions-menu" class="channel-gear-menu" popover="auto" role="menu" aria-label="Work channel actions"><button type="button" role="menuitem" id="channel-menu-rename">Rename</button><button type="button" role="menuitem" id="channel-menu-end">End project</button><button type="button" role="menuitem" id="channel-menu-archive">Archive</button><button type="button" role="menuitem" id="channel-menu-delete" class="danger">Delete</button></div>
@@ -632,6 +634,8 @@ export function createChannelUI({
     $("channel-invite").disabled = readOnly || full || halted;
     if (halted) $("channel-invite").title = "Nobody can join while the project is stopping or stopped. Continue it first.";
     $("channel-invite-welcome").hidden = !inviteWelcome({ readOnly, halted, active, orchestratorId: channel.orchestratorId, seats: state.seats || [] });
+    $("channel-orchestration-only").checked = !!channel.orchestrationOnly;
+    $("channel-orchestration-only").disabled = readOnly;
     $("channel-launch").disabled =
       readOnly || halted ||
       active.some(
@@ -1106,6 +1110,7 @@ export function createChannelUI({
         "agent.roles": () =>
           p.roles.length ? `${memberLabel()} roles: ${p.roles.join(", ")}` : `${memberLabel()} has no roles`,
         "agent.left": () => `${memberLabel()} left the channel.`,
+        "channel.orchestration-only": () => p.enabled ? "Orchestration only enabled. The orchestrator must delegate all tasks." : "Orchestration only disabled.",
         "channel.orchestrator": () =>
           p.name
             ? `${memberLabel()} is now the orchestrator.`
@@ -1275,6 +1280,19 @@ export function createChannelUI({
   }
   $("channel-launch-engine").onchange = renderModels;
   $("channel-launch-model").onchange = renderEfforts;
+  $("channel-orchestration-only").onchange = safely(async (event) => {
+    const toggle = event.target, id = current;
+    toggle.disabled = true;
+    try {
+      await api(`/channels/${id}/orchestration-only`, { enabled: toggle.checked });
+      if (current === id) await refresh();
+    } finally {
+      if (current === id) {
+        toggle.checked = !!state.channel.orchestrationOnly;
+        toggle.disabled = channelReadOnly(state.channel);
+      }
+    }
+  });
   $("channel-launch").onclick = safely(async () => {
     $("channel-launch-form").reset();
     error("channel-launch-error");

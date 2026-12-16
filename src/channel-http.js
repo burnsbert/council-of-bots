@@ -497,6 +497,9 @@ export async function channelHttp({
       result = channels.leave(id, agent.id);
       const leavingTerminal = terminalHost.get(id, leavingSeat);
       if (leavingTerminal) await terminalHost.close(id, leavingSeat, leavingTerminal.launchId);
+    } else if (action === "orchestration-only") {
+      human();
+      result = channels.setOrchestrationOnly(id, body.enabled);
     } else if (action === "orchestrator") {
       human();
       result = channels.orchestrator(id, body.agentId);

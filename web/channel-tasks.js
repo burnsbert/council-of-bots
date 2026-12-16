@@ -85,7 +85,7 @@ export function createTaskUI({ api, node, getState, getView, refresh, showView, 
     $("channel-task-milestone").value = task?.milestoneId || "";
     $("channel-task-milestone-group").hidden = !schedulable.length;
     $("channel-task-covers").value = (task?.covers || []).join(", ");
-    $("channel-task-assignee").replaceChildren(new Option("Unassigned", ""), new Option("Human", "human"), ...state.agents.filter((a) => !a.leftAt).map((a) => new Option(a.name, a.id)));
+    $("channel-task-assignee").replaceChildren(new Option("Unassigned", ""), new Option("Human", "human"), ...state.agents.filter((a) => !a.leftAt && !(state.channel.orchestrationOnly && a.id === state.channel.orchestratorId)).map((a) => new Option(a.name, a.id)));
     $("channel-task-assignee").value = task?.assigneeId || "";
     const actions = [];
     if (task) {

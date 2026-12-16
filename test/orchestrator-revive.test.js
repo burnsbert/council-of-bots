@@ -53,6 +53,23 @@ function fixture(t) {
   return { channels, sessions, launched, models, id, member };
 }
 
+test("managed orchestrators get the restriction at launch and wake for both mode changes", async (t) => {
+  const { channels, sessions, launched, id } = fixture(t);
+  channels.setOrchestrationOnly(id, true);
+  await sessions.launch(id, { engine: "claude", model: "opus", effort: "high" });
+  const { config, turns } = launched[0];
+  assert.match(config.instructions, /Delegate all work/);
+  await until(() => turns.length > 0);
+  assert.match(turns[0].channel.orchestratorGuidance, /Do not claim, perform or complete/);
+  channels.setOrchestrationOnly(id, false);
+  await until(() => turns.at(-1).channel.orchestrationOnly === false);
+  assert.equal(turns.at(-1).channel.orchestratorGuidance, undefined);
+  assert.match(JSON.stringify(turns.at(-1).history), /may take tasks again/);
+  channels.setOrchestrationOnly(id, true);
+  await until(() => turns.at(-1).channel.orchestrationOnly === true);
+  assert.match(turns.at(-1).channel.orchestratorGuidance, /Delegate all work/);
+});
+
 test("a launched orchestrator is told it is the team lead", async (t) => {
   const { sessions, launched, id } = fixture(t);
   await sessions.launch(id, { engine: "claude", model: "opus", effort: "high" });

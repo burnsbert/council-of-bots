@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { retroRequest } from "./channel-session-report.js";
 import { fail } from "./store.js";
 import { channelQuestionGuidance } from "./channels.js";
+import { delegationRule } from "./orchestrator.js";
 import { teamLeadDuty } from "./channel-team-lead.js";
 import { wakesOrchestrator } from "./channel-event-types.js";
 import { accessInstructions, channelFolder, sessionAccess } from "./session-access.js";
@@ -308,6 +309,7 @@ export class ChannelSessions {
       const snapshot = this.channels.snapshot(p.channelId, self);
       // This managed session already received its role guidance at startup.
       delete snapshot.channel.orchestratorGuidance;
+      if (snapshot.channel.orchestrationOnly) snapshot.channel.orchestratorGuidance = delegationRule;
       const reply = await p.session.turn(
         JSON.stringify({
           task: history.events.some((e) => e.id <= p.contextThrough)

@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID, createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { join, isAbsolute } from "node:path";
 import { fail, secret, string } from "./store.js";
-import { orchestratorGuidance } from "./orchestrator.js";
+import { delegationRule, orchestratorGuidance } from "./orchestrator.js";
 import { projectGuidance } from "./project-guidance.js";
 import { ReadReceipts } from "./read-receipts.js";
 import { ChannelSeats } from "./channel-seats.js";
@@ -146,6 +146,8 @@ export class Channels extends EventEmitter {
         this.db.exec("ALTER TABLE agents ADD COLUMN roles TEXT NOT NULL DEFAULT '[]'");
       if (!this.all("PRAGMA table_info(channels)").some((c) => c.name === "endedAt"))
         this.db.exec("ALTER TABLE channels ADD COLUMN endedAt INTEGER");
+      if (!this.all("PRAGMA table_info(channels)").some((c) => c.name === "orchestrationOnly"))
+        this.db.exec("ALTER TABLE channels ADD COLUMN orchestrationOnly INTEGER NOT NULL DEFAULT 0");
       if (!this.all("PRAGMA table_info(channels)").some((c) => c.name === "pausedAt"))
         this.db.exec("ALTER TABLE channels ADD COLUMN pausedAt INTEGER");
       if (
@@ -254,10 +256,13 @@ export class Channels extends EventEmitter {
     return this.db.prepare(sql).run(...args);
   }
   channel(id) {
-    return (
-      this.get("SELECT * FROM channels WHERE id=?", id) ||
-      fail(404, "Channel not found")
-    );
+    const channel = this.get("SELECT * FROM channels WHERE id=?", id);
+    if (!channel) fail(404, "Channel not found");
+    channel.orchestrationOnly = !!channel.orchestrationOnly;
+    // Keep the saved brief intact when the human switches modes.
+    if (channel.orchestrationOnly && channel.orchestratorId)
+      channel.orchestratorGuidance += "\n\n" + delegationRule;
+    return channel;
   }
   writable(id) {
     const c = this.channel(id);
@@ -846,6 +851,17 @@ export class Channels extends EventEmitter {
       instruction: `${a.name} is now ${name}. Every agent should use the new name when addressing this member. If this is your membership, adopt ${name} immediately. The membership token and ID are unchanged.`,
     });
     return this.publicAgent(this.agent(id, agentId));
+  }
+  setOrchestrationOnly(id, enabled) {
+    const channel = this.writable(id);
+    if (typeof enabled !== "boolean") fail(400, "enabled must be a boolean");
+    if (channel.orchestrationOnly !== enabled) {
+      this.run("UPDATE channels SET orchestrationOnly=? WHERE id=?", Number(enabled), id);
+      this.event(id, "channel.orchestration-only", {
+        enabled, instruction: enabled ? delegationRule : "Orchestration only is off. The orchestrator may take tasks again.",
+      });
+    }
+    return this.snapshot(id);
   }
   orchestrator(id, agentId) {
     this.writable(id);

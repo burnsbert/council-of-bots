@@ -91,6 +91,8 @@ export class ChannelResearch {
       if (!seatId) fail(400, "Choose the member who refreshes it");
       const seat = c.seats.get(channelId, seatId);
       if (seat.retiredAt != null) refuse(409, "retired_seat", `${seat.name} was removed`);
+      if (ch.orchestrationOnly && seat.leadKind === "orchestrator")
+        fail(403, "Orchestration only is on. Choose another member to refresh research.");
       const stopped = ch.stoppedAt != null;
       let periodId, assigneeId = null;
       if (stopped) {
@@ -133,6 +135,8 @@ export class ChannelResearch {
         const task = c.tasks.get(channelId, op.taskId);
         const bound = c.get("SELECT agentId FROM channel_period_bindings WHERE periodId=? AND seatId=? AND revokedAt IS NULL", periodId, seatId);
         if (!bound || task.assigneeId || task.status !== "open") continue;
+        const channel = c.channel(channelId);
+        if (channel.orchestrationOnly && channel.orchestratorId === bound.agentId) continue;
         c.tasks.update(channelId, op.taskId, null, { action: "assign", version: task.version, assigneeId: bound.agentId });
       }
     });

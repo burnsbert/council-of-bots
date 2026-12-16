@@ -96,12 +96,18 @@ export class ChannelTasks {
     if (current.leftAt != null) fail(403, "This membership has ended");
     return current.id;
   }
+  requireWorker(channelId, id) {
+    const channel = this.channels.channel(channelId);
+    if (channel.orchestrationOnly && channel.orchestratorId === id)
+      fail(403, "Orchestration only is on. Delegate this task to another member.");
+  }
   assignee(channelId, id) {
     if (id == null || id === "") return null;
     if (typeof id !== "string") fail(400, "Assignee must be a channel member ID or human");
     if (id === "human") return id;
     const member = this.channels.agent(channelId, id);
     if (member.leftAt != null) fail(400, "Choose an active channel member");
+    this.requireWorker(channelId, member.id);
     return member.id;
   }
   // By its ID (COB-7), in any letter case.
@@ -195,6 +201,9 @@ export class ChannelTasks {
     const ownerOrManager = () => { if (!manager && !owner) fail(403, "Only the task owner, the team lead or the human can do this"); };
     let before = null;
     if (terminal.has(task.status) && action !== "reopen") fail(409, "Reopen this task before changing it");
+    // Existing assignments can still be delegated after a promotion or mode change.
+    if (["accept", "accept_handoff", "complete"].includes(action) || (owner && action === "resume"))
+      this.requireWorker(channelId, actorId);
     switch (action) {
       case "edit":
         if (!manager && !owner && task.createdBy !== actorId) fail(403, "Only the creator, owner, team lead or human can edit a task");

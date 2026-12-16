@@ -64,7 +64,7 @@ export function createFilesUI({ api, node, getState, renderMarkdown, fetchRaw, t
   const refreshError = (message) => { $("channel-refresh-error").textContent = message || ""; $("channel-refresh-error").hidden = !message; };
   $("channel-refresh-close").onclick = $("channel-refresh-cancel").onclick = () => refreshDialog.close();
   function openRefresh(f) {
-    const state = getState(), seats = (state.seats || []).filter((s) => s.retiredAt == null);
+    const state = getState(), seats = (state.seats || []).filter((s) => s.retiredAt == null && !(state.channel.orchestrationOnly && s.leadKind === "orchestrator"));
     refreshing = { file: f, requestId: crypto.randomUUID() };
     $("channel-refresh-what").textContent = `Recheck ${f.title} and write a new dated report that leads with what changed.`;
     $("channel-refresh-seat").replaceChildren(...seats.map((s) => new Option(s.id === state.channel.leadSeatId ? `${s.name} (lead)` : s.name, s.id, false, s.id === state.channel.leadSeatId)));

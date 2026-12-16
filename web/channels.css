@@ -355,6 +355,16 @@
   font-size: 11px;
   color: var(--faint);
 }
+.channel-delegation {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  margin-bottom: 14px;
+  cursor: pointer;
+}
+.channel-delegation input { flex: none; width: 16px; height: 16px; margin: 1px 0; }
+.channel-delegation small { display: block; color: var(--muted); line-height: 1.5; margin-top: 3px; }
 #channel-orchestrator {
   font-size: 12px;
   line-height: 1.6;

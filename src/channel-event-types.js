@@ -5,7 +5,7 @@
 // Every event whose type starts with one of these is coordination work.
 export const COORDINATION_PREFIXES = ["task.", "decision.", "question.", "milestone."];
 // Channel notices that concern every member.
-const NOTICES = ["agent.renamed", "human.address-changed"];
+const NOTICES = ["channel.orchestration-only", "agent.renamed", "human.address-changed"];
 // What an agent's alert helper looks at; relevance rules then narrow it down.
 // The Human asking the lead seat for a team proposal, addressed to that member alone.
 const TARGETED = ["team.suggestion-requested"];

@@ -49,6 +49,15 @@ async function fixture(t) {
   return { app, c, id, call, write, earlier, member, asMember, task, refreshes, folder };
 }
 
+test("research refresh cannot assign the orchestration-only lead", async (t) => {
+  const { c, id, call, earlier, member } = await fixture(t);
+  c.orchestrator(id, member.self.id);
+  c.setOrchestrationOnly(id, true);
+  const response = await call("/research/refresh", { requestId: "restricted", fileId: earlier.id });
+  assert.equal(response.status, 403);
+  assert.deepEqual(c.tasks.list(id), []);
+});
+
 test("a refresh assigns one research task with a dated output; a repeated press does nothing twice", async (t) => {
   const { c, id, call, earlier, member, task, refreshes } = await fixture(t);
   const seatId = member.self.seatId;

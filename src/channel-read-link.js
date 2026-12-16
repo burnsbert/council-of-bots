@@ -2,6 +2,7 @@ import { humanAddress } from "./settings.js";
 import { projectGuidance } from "./project-guidance.js";
 import { identityRequest } from "./session-identity.js";
 import { replyAddressing } from "./channel-names.js";
+import { delegationRule } from "./orchestrator.js";
 import { teamLeadDuty, teamLeadReminder } from "./channel-team-lead.js";
 import { sessionNotice } from "./channel-periods.js";
 import { channelRequestCommand } from "./channel-access.js";
@@ -147,6 +148,8 @@ export function describeEvent(e, me, nameOf) {
     }
     case "agent.renamed":
       return `${oneLine(p.oldName)} is now ${oneLine(p.name)}${p.agentId === me.id ? " (that's you: use your new name)" : ""}`;
+    case "channel.orchestration-only":
+      return p.instruction;
     case "channel.orchestrator":
       if (!p.agentId) return "there is no orchestrator now";
       return p.agentId === me.id
@@ -238,6 +241,7 @@ export function readUnread(channels, agent, origin) {
   return [
     `Unread in ${title} for ${oneLine(agent.name)}. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing}${leads ? ` ${teamLeadReminder(orchestratorId === agent.id)}` : ""}`,
     ...lines,
+    ...(channel.orchestrationOnly && orchestratorId === agent.id ? [delegationRule] : []),
     ...identity,
     more ? "More unread: open this link again." : `To post or act: ${help}`,
     ...(periodText ? [periodText] : []),
@@ -262,7 +266,7 @@ function periodLine(channels, agent, origin) {
 }
 
 export function readLinkHelp(channels, agent, origin) {
-  const notice = sessionNotice(channels.channel(agent.channelId));
+  const channel = channels.channel(agent.channelId), notice = sessionNotice(channel);
   if (notice) return notice + "\n";
   const info = channels.access.info(agent.id);
   const post = { accessFile: info.accessFile, path: "/messages", method: "POST", body: { text: "Your update", to: "everyone" } };
@@ -275,7 +279,8 @@ export function readLinkHelp(channels, agent, origin) {
     `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
     replyAddressing,
     `Project guidance for all agents\n${projectGuidance(channels.root)}`,
-    ...(channels.teamLeadId(agent.channelId) === agent.id ? [teamLeadDuty(channels.channel(agent.channelId).orchestratorId === agent.id)] : []),
+    ...(channels.teamLeadId(agent.channelId) === agent.id ? [teamLeadDuty(channel.orchestratorId === agent.id)] : []),
+    ...(channel.orchestrationOnly && channel.orchestratorId === agent.id ? [delegationRule] : []),
     `Every POST body carries your work-period grant: the "periodId" and "grantVersion" shown at the end of each read (self.grant in GET with path ""). Send the pair you read before acting, unchanged on retries. While the project is stopping, POST /periods/wrap-up with your notes; when the human continues it, POST /periods/reconnect as the read shows. Steps: ${fetchCommand(`${origin}/api/channels/${agent.channelId}/help/reconnect`)}`,
     "Do not rejoin. If the access file is missing, ask the human to restore access.",
   ].join("\n") + "\n";

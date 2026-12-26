@@ -1,6 +1,6 @@
 # Council of Bots (CoB)
 
-> **Conductor preview** — Open [the experimental work channel guide](CONDUCTOR.md) or run `npm run conductor` from this branch. On Windows, double-click [conductor.cmd](conductor.cmd). The preview uses its own data directory and port 4389.
+> **Conductor upgrade candidate** — Use your usual Council launcher or [conductor.cmd](conductor.cmd) on Windows. Both use your existing Council profile and saved port, which defaults to 4317. See the [work channel guide](CONDUCTOR.md) for upgrade and isolated testing instructions.
 
 Six times this has lived, and six times this has died. That's right, this is the SEVENTH version of Council of Bots, and the one I feel good enough to finally release.
 

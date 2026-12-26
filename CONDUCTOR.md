@@ -4,7 +4,7 @@ A project can outlast any one agent session. Conductor keeps the decisions, assi
 
 ## Try it
 
-Open [Conductor](http://127.0.0.1:4389/) if it is running. Otherwise double-click [conductor.cmd](conductor.cmd) on Windows or run `npm run conductor` from this checkout. A fresh checkout needs Node 22.13 or later and `npm ci --ignore-scripts`. The Windows launcher prefers the bundled runtime when available.
+Open [Council of Bots](http://127.0.0.1:4317/) if it is running on the default port. Otherwise use your usual Council launcher, double-click [conductor.cmd](conductor.cmd) on Windows or run `npm run conductor` from this checkout. All use the same profile and saved port. A fresh checkout needs Node 22.13 or later and `npm ci --ignore-scripts`. The Windows launcher prefers the bundled runtime when available.
 
 **Start with a trusted folder.** Hosted CLI agents use your signed-in accounts, consume quota and skip interactive approvals. They can change files outside the project. Hosted Codex runs without its sandbox. Choose **Invite** to bring in an existing session under its own permissions. Keep invitation prompts, read links and access files private. Humans can see all channel DMs.
 
@@ -151,11 +151,17 @@ Example plan fragment, with real member IDs and the current grant fields to be s
 }
 ```
 
-## Running alongside an installation
+## Upgrading an installation
 
-Use the Conductor launcher for this branch. It selects `~/.council-conductor`, a separate persona directory and loopback port 4389. The usual Council launcher and installed MCP registrations keep their existing configuration. Set `COUNCIL_CONDUCTOR_HOME` or `COUNCIL_CONDUCTOR_PORT` before launch to override those defaults. Use the invitation and helper issued by the correct server. Do not point both versions at the same data directory.
+The standard launcher and `npm run conductor` use Council’s port selection. `COUNCIL_PORT` or legacy `CONVERSO_PORT` overrides the saved port in `settings.json`. The fallback is 4317. Your channels, conversations and personas stay in the usual Council profile, including legacy `~/.converso` installations and custom data directories.
 
-Use `npm run conductor -- status`, `npm run conductor -- start` (no browser), `npm run conductor -- restart` or `npm run conductor -- stop`. Check for active work first. A running server serves the frontend it started with.
+Use `npm run conductor -- status` to find the running address. Launching reuses a running server, including an older build. Before upgrading, finish or suspend active work, stop the old server and back up the data directory. Run `npm run conductor -- start` from this checkout to start without opening a browser. Refresh any open tabs.
+
+## Isolated testing and earlier preview projects
+
+Run `conductor.cmd --preview` or `npm run conductor -- --preview` to open the earlier preview profile in `~/.council-conductor` on port 4389. Its projects and personas stay separate. Use `npm run conductor -- --preview status` or `npm run conductor -- --preview stop` to manage that server.
+
+The preview-specific variables `COUNCIL_CONDUCTOR_HOME` and `COUNCIL_CONDUCTOR_PORT` also select a separate profile. Set them only for isolated runs. Without `--preview`, a custom home uses Council’s normal port selection unless you supply a port. Use different ports and data directories for simultaneous servers.
 
 ## What informed this version
 

@@ -5,23 +5,11 @@ import { uncoveredChanges } from "./work-coverage.js";
 const optionalText = (value, label, max) => value == null || value === "" ? "" : string(value, label, max);
 const finished = (task) => task.status === "completed" || task.status === "cancelled";
 
-// A new pass may refresh stale coverage. Failed checks need a deliberate
-// recheck of the original task, even if another test covers the same code.
+// Two tests can cover the same build and answer different questions. Refresh
+// the original check via recheck so its evidence, dependencies and holds follow it.
 export function outstandingChecks(tasks) {
-  const checked = tasks.filter((t) => t.status === "completed" && t.outcome);
-  const key = (t) => JSON.stringify([t.milestoneId, t.kind, [...(t.covers ?? [])].sort()]);
-  const passes = new Map();
-  for (const t of checked) {
-    if (t.outcome !== "pass" || !t.covers?.length || t.readiness.state === "stale") continue;
-    const old = passes.get(key(t));
-    if (!old || compareResults(t, old) > 0) passes.set(key(t), t);
-  }
-  return checked.filter((t) => {
-    if (t.outcome === "fail") return true;
-    if (t.readiness.state !== "stale") return false;
-    const newer = passes.get(key(t));
-    return !newer || compareResults(newer, t) <= 0;
-  });
+  return tasks.filter(t => t.status === "completed" && t.outcome &&
+    (t.outcome === "fail" || t.readiness.state === "stale"));
 }
 // The event each action writes, as milestone.<name>.
 const EVENT = {
@@ -73,7 +61,8 @@ export class ChannelMilestones {
       .sort((a, b) => compareResults(b, a))[0];
     const blockers = [
       ...mine.filter((t) => !finished(t)).map((t) => ({ id: t.id, reason: "unfinished" })),
-      ...outstandingChecks(mine).map((t) => ({ id: t.id, reason: t.outcome === "fail" ? "failed" : "stale" })),
+      ...outstandingChecks(mine).map(t => ({ id: t.id, reason: t.readiness.approvals?.length
+        ? "on hold for " + t.readiness.approvals.join(", ") : t.outcome === "fail" ? "failed" : "stale" })),
       ...uncoveredChanges(mine).map(t => ({ id: t.id, reason: "unverified" })),
       ...mine.filter((t) => t.status === "completed" && !t.outcome && t.readiness.state === "stale")
         .map((t) => ({ id: t.id, reason: "stale" })),

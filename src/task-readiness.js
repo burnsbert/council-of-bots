@@ -1,7 +1,6 @@
 import { fail, string } from "./store.js";
-import { resourceKey } from "./work-control.js";
+import { holdsReservation, resourceKey } from "./work-control.js";
 
-const holding = (task) => ["in_progress", "blocked", "handoff_pending"].includes(task.status);
 const inputs = (task) => [...new Set([...(task.dependsOn || []), ...(task.covers || [])])];
 // Draft reviews may start early. Verification must always wait for its subjects,
 // including older tasks which explicitly recorded an empty dependency list.
@@ -74,7 +73,7 @@ export class TaskPlan {
       this.tasks.set(task.id, task);
       // Keep a result's order on reopen so this counter never goes backwards.
       this.order = Math.max(this.order, task.resultOrder || 0);
-      if (holding(task)) for (const scope of task.writeScopes || []) {
+      if (holdsReservation(task)) for (const scope of task.writeScopes || []) {
         const keys = prefixes(scope);
         index(this.exact, keys.pop(), task.id, scope);
         for (const key of keys) index(this.below, key, task.id, scope);
@@ -143,7 +142,7 @@ export class TaskPlan {
   }
 
   readiness(task, was = task.id) {
-    const current = holding(task);
+    const current = holdsReservation(task);
     const r = {
       state: task.status, reasons: [], waitingOn: [], conflicts: [],
       holdsScopes: current && !!task.writeScopes?.length,
@@ -158,7 +157,7 @@ export class TaskPlan {
       if (this.stale.has(task.id)) {
         r.state = "stale";
         r.waitingOn = [...this.stale.get(task.id)];
-        r.reasons.push(`Recheck ${r.waitingOn.join(", ")}. The recorded evidence no longer covers the current work.`);
+        if (!approvals) r.reasons.push(`Recheck ${r.waitingOn.join(", ")}. The recorded evidence no longer covers the current work.`);
       } else if (task.outcome === "fail") {
         r.state = "failed";
         r.reasons.push("The check failed. Fix the reported problem and run a focused recheck.");
@@ -197,9 +196,12 @@ export class TaskPlan {
   // particular another task taking a scope need not change this task's version.
   guard(task, action, was) {
     const previous = this.tasks.get(was);
-    const editing = action === "edit" && holding(task);
+    const editing = action === "edit" && holdsReservation(task);
     const changedInputs = editing && [...prerequisites(previous)].sort().join() !== [...prerequisites(task)].sort().join();
     const starting = ["accept", "accept_handoff", "resume"].includes(action) || changedInputs;
+    if (task.scopesReleased && action === "complete")
+      fail(409, "Resume this task to reclaim its scopes before completing it.");
+    if (starting || action === "assign" || action === "cancel") delete task.scopesReleased;
     if (action === "edit" || action === "created" || action === "recheck") this.assertAcyclic(task, was);
     if (starting && prerequisites(task).length) task.startedAfter = this.order;
     if (starting || action === "complete" || editing) {
@@ -208,7 +210,7 @@ export class TaskPlan {
       if (check.conflicts.length || ((!editing || changedInputs) && (check.waitingOn.length || check.approvals)))
         fail(409, check.reasons.join(" "), { readiness: check });
     }
-    if (!holding(task) || !prerequisites(task).length) delete task.startedAfter;
+    if (!holdsReservation(task) || !prerequisites(task).length) delete task.startedAfter;
     if (action === "complete") task.resultOrder = this.order + 1;
   }
 
@@ -222,7 +224,7 @@ export class TaskPlan {
       const old = previous.tasks.get(task.id);
       if (!old) continue;
       const before = previous.readiness(old), after = this.readiness(task);
-      if (before.state === after.state && (!holding(task) || before.reasons.join() === after.reasons.join())) continue;
+      if (before.state === after.state && (!holdsReservation(task) || before.reasons.join() === after.reasons.join())) continue;
       for (const id of [task.assigneeId, task.handoff?.to]) {
         if (id && id !== actorId && id !== "human") recipients.add(id);
       }

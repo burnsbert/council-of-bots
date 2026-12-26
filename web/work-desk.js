@@ -69,7 +69,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     draft.title = "Draft a direct message for you to review before sending";
     return draft;
   }
-  const review = workReview({ api, node, button, heading, action, getState, refresh, openTool, toast, askLead });
+  const review = workReview({ api, node, button, heading, action, getState, refresh, openTool, toast, askLead, answer });
   const methodUI = workMethodUI({ api, refresh, review, node, button, line, note, link, choose, askLead, batch });
 
   function choose(next) {
@@ -125,7 +125,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     if (c.endedAt && !c.archived) buttons.append(button("Continue in new channel", click("channel-continue")));
   }
 
-  function answer(q, id) {
+  function answer(q, id, reload) {
     const fields = [];
     if (q.options.length) fields.push(["optionKey","Choose an option", q.answer?.optionKey || "", { optional: true, choices: [["","Write your own answer"], ...q.options.map((o) => [o.key, `${o.key} · ${o.text}`])] }]);
     fields.push(["text", q.options.length ? "Answer or extra context" : "Answer", q.answer?.text || "", { optional: !!q.options.length, rows: 4, max: 8000 }]);
@@ -134,6 +134,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     review.edit(q.title, q.prompt, fields, "Send answer", async (data) => {
       await api(`/channels/${id}/questions/${q.id}`, { action: "answer", version: q.version, text: data.text, optionKey: data.optionKey || null, allowWork: data.permission === "allow" });
       await refresh();
+      reload?.();
     });
   }
 
@@ -166,7 +167,8 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     const card = node("article", undefined, "wd-task");
     const status = taskState(t);
     const title = node("strong", t.title);
-    const flag = node("span", labels[status] || taskStatusLabels[t.status], `wd-state is-${status}`);
+    const held = t.readiness?.approvals?.length;
+    const flag = node("span", held ? "On hold" : labels[status] || taskStatusLabels[t.status], `wd-state is-${status}`);
     const top = line(title, flag);
     if (select && !["cancelled"].includes(t.status) && !["review", "verify"].includes(t.kind)) {
       const check = node("input");
@@ -194,7 +196,9 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     if (scopes.length) card.append(node("div", `${t.readiness?.holdsScopes ? "Holds" : "Scope"} · ${scopes.join(", ")}`, "wd-code"));
     if (t.dependsOn?.length) card.append(note(`Requires ${t.dependsOn.join(", ")}`));
     if (t.readiness?.reasons?.length) card.append(node("p", t.readiness.reasons.join(" "), "wd-reason"));
-    if (blocked(t)) {
+    if (held && phase(c) === "Open") {
+      card.append(review.hold(t, c.id));
+    } else if (blocked(t)) {
       if (t.outcome && closed(t) && phase(c) === "Open")
         card.append(review.recheck(t, c.id));
       const draft = askLead("Draft a follow-up", `Please check ${t.id} against the latest changes. If the issue is still open, identify its owner and the smallest test that would confirm the fix. Reuse relevant evidence before scheduling new runs.`);
@@ -294,7 +298,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     if (state.currentPeriod?.focus) goal.append(node("p", "Session focus · " + state.currentPeriod.focus));
     goal.append(node("p", c.purpose || "No brief yet."));
     if (milestone) goal.append(note(`${milestone.id} · ${milestone.title} · ${milestone.outcome}`));
-    if (run) goal.append(link("Edit brief", () => review.edit("Edit project brief", "The project brief is shared with all members.", [
+    if (run) goal.append(link("Edit brief", () => review.edit("Edit project brief", "Saving a change alerts the team to reread the goal and constraints.", [
       ["purpose", "Goal and constraints", c.purpose, { rows: 7, max: 12000 }],
     ], "Save brief", async (body) => { await api(`/channels/${c.id}/brief`, body); await refresh(); })));
     panel.append(goal);

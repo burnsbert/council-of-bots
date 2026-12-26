@@ -1170,6 +1170,8 @@ export function createChannelUI({
       const descriptions = {
         "human.address-changed": () => `Agents should now address you as ${p.humanName}.`,
         "channel.created": () => "Channel created.",
+        "channel.brief": () => "The human updated the project brief.",
+        "work.ready": () => `Shared reservation cleared for ${p.taskIds.join(", ")}${p.more ? " and " + p.more + " more" : ""}. Check the plan for current availability.`,
         "rotation.configured": () => `Session rotation changed to ${p.mode}.`,
         "rotation.requested": () => `Requested a handoff from ${historicalLabel(e.recipientId)}.`,
         "rotation.parked": () => `${historicalLabel(e.authorId)} saved a handoff and parked.`,

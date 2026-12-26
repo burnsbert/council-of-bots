@@ -1,7 +1,7 @@
 import { fail, string } from "./store.js";
 import { taskPrefix } from "./settings.js";
 import { TaskPlan, writeScopes } from "./task-readiness.js";
-import { checks, workspaceClaims } from "./work-control.js";
+import { checks, holdsReservation, workspaceClaims, workspacePeers } from "./work-control.js";
 import { memberName } from "./channel-names.js";
 
 const terminal = new Set(["completed", "cancelled"]);
@@ -130,6 +130,62 @@ export class ChannelTasks {
     if (!tasks.some(t => t.writeScopes?.length)) return [];
     return workspaceClaims(this.channels, channelId, tasks.some(t => t.writeScopes?.some(s => s.startsWith("@"))));
   }
+  // Continue runs under the period transaction. A stopped task can lose any
+  // part of its reservation. Reacquire the entire set together on acceptance.
+  reconcileReservations(channelId) {
+    const tasks = this.rows(channelId).filter(t => holdsReservation(t) && t.writeScopes?.length);
+    const external = this.externalClaims(channelId, tasks);
+    if (!external.length) return;
+    const plan = new TaskPlan([], [], [], external);
+    for (const task of tasks) {
+      if (!plan.conflicts(task).length) continue;
+      const note = "Another channel claimed part of this scope while stopped. Review the current work before reclaiming it.";
+      if (task.status === "in_progress") {
+        task.status = "assigned";
+        task.acceptedAt = task.acceptedBy = null;
+      } else {
+        // Keep the owner's blocker or outstanding offer. Declining the offer
+        // must never put a formerly active task back to work without a guard.
+        task.scopesReleased = true;
+        if (task.handoff?.previousStatus === "in_progress") {
+          task.handoff.previousStatus = "blocked";
+          task.blocker = note;
+        }
+      }
+      task.version++;
+      task.updatedAt = this.channels.now();
+      this.commit(task, "park", "human", note);
+    }
+  }
+  // Called after removing claims, inside the same transaction. Only a task
+  // that overlapped the old claim and can now proceed needs an alert. The
+  // caller publishes the returned local events after its transaction commits.
+  releaseEvents(channel, scopes) {
+    if (!scopes.length) return [];
+    const c = this.channels, events = [];
+    const released = new TaskPlan([], [], [], scopes);
+    for (const peer of workspacePeers(c, channel)) {
+      if (peer.stoppingAt != null || peer.pausedAt != null) continue;
+      // Avoid building full plans for unrelated work in large checkouts.
+      const candidates = c.all(`SELECT id,json_extract(data,'$.writeScopes') AS scopes FROM channel_tasks
+        WHERE channelId=? AND json_extract(data,'$.status') NOT IN ('completed','cancelled')
+        AND json_array_length(data,'$.writeScopes')>0`, peer.id);
+      const waiting = new Set(candidates.filter(t => released.conflicts({ writeScopes: JSON.parse(t.scopes) }).length)
+        .map(t => t.id));
+      if (!waiting.size) continue;
+      const ready = this.list(peer.id).filter(t => waiting.has(t.id) &&
+        (["ready", "handoff", "active"].includes(t.readiness.state) ||
+          (t.scopesReleased && t.readiness.state === "blocked")));
+      if (!ready.length) continue;
+      const recipients = new Set(ready.flatMap(t => [t.assigneeId, t.handoff?.to]));
+      events.push(c.event(peer.id, "work.ready", {
+        taskIds: ready.slice(0, 16).map(t => t.id),
+        ...(ready.length > 16 ? { more: ready.length - 16 } : {}),
+        notifyAgentIds: [...recipients].filter(id => id && id !== "human" && c.periods.grant(peer.id, id)),
+      }, null, null, false));
+    }
+    return events;
+  }
   get(channelId, id) {
     const task = this.raw(channelId, id);
     const related = task.dependsOn?.length || task.writeScopes?.length || task.covers?.length;
@@ -196,7 +252,7 @@ export class ChannelTasks {
     c.db.exec("SAVEPOINT channel_tasks_change");
     try {
       const affected = ["complete", "reopen", "recheck", "edit", "cancel"].includes(action) ||
-        (["accept", "assign"].includes(action) && task.writeScopes?.length);
+        (["accept", "assign", "resume", "accept_handoff"].includes(action) && task.writeScopes?.length);
       const related = affected || task.dependsOn?.length || task.writeScopes?.length || task.covers?.length;
       const rows = related ? this.rows(task.channelId) : [];
       const runs = this.runningChecks(task.channelId, [...rows, task]);
@@ -221,6 +277,15 @@ export class ChannelTasks {
       else if (c.run("UPDATE channel_tasks SET id=?,version=?,data=? WHERE channelId=? AND id=? AND version=?", task.id, task.version, JSON.stringify(task), task.channelId, was, task.version - 1).changes !== 1)
         fail(409, "Task changed; refresh it before trying again");
       events.push(c.event(task.channelId, "task." + action, payload, actorId, null, false));
+      const old = previous.tasks.get(was);
+      if (old?.writeScopes?.length && holdsReservation(old) && action !== "park") {
+        const kept = new Set(holdsReservation(task) ? task.writeScopes : []);
+        const released = old.writeScopes.filter(scope => !kept.has(scope));
+        if (released.length) {
+          const channel = c.channel(task.channelId);
+          if (channel.stoppedAt == null) events.push(...this.releaseEvents(channel, released));
+        }
+      }
       c.db.exec("RELEASE channel_tasks_change");
     } catch (error) { c.db.exec("ROLLBACK TO channel_tasks_change; RELEASE channel_tasks_change"); throw error; }
     // A plan can contain multiple writes. Never wake a reader on a task
@@ -420,8 +485,9 @@ export class ChannelTasks {
       case "reopen":
         if (action === "recheck") {
           if (!manager) fail(403, "Only the lead or human can request a recheck");
-          if (!CHECK_KINDS.has(task.kind) || task.status !== "completed" ||
-              !["failed", "stale"].includes(this.get(channelId, was).readiness.state))
+          const readiness = this.get(channelId, was).readiness;
+          if (readiness.approvals?.length) fail(409, readiness.reasons[0]);
+          if (!CHECK_KINDS.has(task.kind) || task.status !== "completed" || !["failed", "stale"].includes(readiness.state))
             fail(409, "Only failed or outdated reviews and verifications can be rechecked.");
           task.rechecking = { previous: task.outcome, evidence: task.evidence, requestedBy: actorId, note };
           // A recheck may add the repair to its scope, never discard the original subjects.
@@ -474,8 +540,8 @@ export function taskInstructions(api, prefix = "COB") {
   return `## Shared tasks, acknowledgment and handoff
 GET ${api}/tasks for the shared task list (also in the channel snapshot). Tasks are visible to every member; never copy a DM or secret into a task. Reference only broadcast messages with sourceMessageId.
 POST ${api}/tasks with {"title":"Concrete deliverable","description":"Scope, owned files, dependencies and acceptance checks","assigneeId":"MEMBER_ID_OR_human"}. Omit assigneeId for unassigned work. Assignment requests responsibility; it does not imply acceptance.
-On create or edit, declare prerequisites in "dependsOn":["${prefix}-7"] and exclusive "writeScopes":["src/login","@ios-simulator"]. Use relative files or directories, . for all files, or @names for shared resources. Reservations apply only to declared work in this channel. Accept a ready task before writing. Blocked and pending handoffs keep their scopes. Coordinate a release before editing scopes or reassigning. Check readiness.reasons for conflicts or changed inputs. Recheck changed inputs and resume before completing. Replace either list with [] to clear it.
-For expensive checks, batch related work in one verify task. Put its IDs in both covers and dependsOn to wait for completion. Run focused checks first and reuse current evidence. Failed or stale results cannot unlock dependent work. Ask for a reopen or create a replacement check and update its dependents.
+On create or edit, declare prerequisites in "dependsOn":["${prefix}-7"] and exclusive "writeScopes":["src/login","@ios-simulator"]. Use relative files or directories, . for all files, or @names for shared resources. Channels sharing a project folder check reservations together. Accept a ready task before writing. Blockers and handoffs normally keep their scopes. After Continue check readiness.holdsScopes and reclaim released scopes by accepting the assignment or handoff, or resuming blocked work. Coordinate a release before editing scopes or reassigning. Check readiness.reasons for conflicts or changed inputs. Recheck changed inputs and resume before completing. Replace either list with [] to clear it.
+For expensive checks, batch related work in one verify task. Put its IDs in both covers and dependsOn to wait for completion. Run focused checks first and reuse current evidence. For failed or stale results, ask the lead to request a recheck on the original task. A separate pass cannot clear it. Respect human holds.
 Every task has exactly one ID, unique in this channel, such as ${prefix}-7: the prefix the human set in Settings, a dash and a number. Leave "id" out and the server gives the task the next number. If this project has its own naming convention for tasks, pass "id" to follow it, for example "id":"STAI-123" for a ticket that already has that ID. An ID is 1 to 40 letters, digits, dots, dashes or underscores. Never put an ID, step number or plan code in a title; the title says what the work is. Anyone who may edit a task may change a task's ID with action edit and "id" when the situation calls for it, such as to match the project's naming or to take a code out of a title. Use task IDs when you talk about tasks in messages.
 GET ${api}/tasks/TASK_ID for its current version. POST to that URL with {"version":CURRENT_VERSION,"action":"accept"} to explicitly accept your assignment or claim an open task. Only the assignee can accept. A read receipt or message acknowledgment never accepts a task. Use action decline with note if you cannot take an assignment.
 The team lead (see Team lead below) controls the whole task list; everyone else keeps to their own tasks and tells the team lead about duplicates or stale tasks.

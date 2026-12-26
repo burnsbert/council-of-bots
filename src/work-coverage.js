@@ -5,8 +5,8 @@ export function uncoveredChanges(tasks, planning = false) {
   const index = new Map(tasks.map(t => [t.id, t]));
   const covered = new Set();
   for (const t of tasks) {
-    if (t.kind !== "verify" || t.status === "cancelled" || t.readiness.state === "stale") continue;
-    if (!planning && (t.status !== "completed" || t.outcome !== "pass")) continue;
+    if (t.kind !== "verify" || t.status === "cancelled") continue;
+    if (!planning && (t.status !== "completed" || t.outcome !== "pass" || t.readiness.state === "stale")) continue;
     for (const id of t.covers ?? []) {
       if ((index.get(id)?.milestoneId ?? null) === (t.milestoneId ?? null)) covered.add(id);
     }

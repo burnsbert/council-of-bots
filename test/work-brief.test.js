@@ -492,6 +492,65 @@ test("stopping a project releases files but its simulator reservation lasts unti
   reserve();
 });
 
+test("Continue preserves the incumbent and requires fresh acceptance only for returning scopes that were taken", t => {
+  const { c, id, root, member, add, update, reopen } = fixture(t);
+  const owner = member("Alice").self;
+  const periodId = owner.grant.periodId;
+  for (const [task, scope] of [["Export", "app"], ["Manual", "docs"]]) {
+    add(task, { assigneeId: owner.id, writeScopes: [scope] });
+    update(task, owner, "accept");
+  }
+  c.periods.stop(id, { periodId }, true);
+  const other = c.create({ title: "Private", projectPath: root }).channel.id;
+  c.tasks.create(other, null, { title: "Private work", id: "Other", writeScopes: ["app/io.js"] });
+  c.tasks.update(other, "Other", null, { version: 1, action: "accept" });
+  const request = { stoppedPeriodId: periodId, requestId: "return", seatIds: [] };
+  c.periods.continue(id, request);
+  c.periods.continue(id, request);
+  const task = c.tasks.get(id, "Export");
+  assert.equal(task.version, 3);
+  assert.equal(task.status, "assigned");
+  assert.equal(task.assigneeId, owner.id);
+  assert.equal(task.readiness.state, "waiting");
+  assert.equal(task.readiness.holdsScopes, false);
+  assert.equal(c.tasks.get(id, "Manual").readiness.holdsScopes, true);
+  assert.equal(c.tasks.get(other, "Other").readiness.state, "active");
+  assert.doesNotMatch(JSON.stringify(c.history(id, null)), /app\/io\.js|Private work/);
+  const again = reopen();
+  assert.throws(() => update("Export", null, "complete", { delivery: "implemented", evidence: "Done" }), { status: 409 });
+  again.tasks.update(other, "Other", null, { version: 2, action: "complete", delivery: "implemented", evidence: "Done" });
+  assert.equal(again.tasks.get(id, "Export").readiness.state, "ready");
+  assert.equal(again.tasks.get(id, "Export").readiness.holdsScopes, false);
+  update("Export", null, "assign", { assigneeId: "human", note: "Taking over" });
+  assert.equal(update("Export", null, "accept").readiness.holdsScopes, true);
+});
+
+test("a returning blocker or handoff keeps its context without reserving another channel's device", t => {
+  const { c, id, root, member, add, update } = fixture(t);
+  const owner = member("Alice").self;
+  add("Run", { writeScopes: ["@xcode-sim"] });
+  update("Run", owner, "accept");
+  update("Run", owner, "block", { note: "Wait for sample" });
+  update("Run", owner, "handoff", { note: "Use dataset B", to: "human" });
+  const periodId = owner.grant.periodId;
+  c.periods.stop(id, { periodId }, true);
+  const other = c.create({ title: "Elsewhere", projectPath: root }).channel.id;
+  const run = { action: "start", name: "Smoke", revision: "abc", resource: "iOS Simulator" };
+  const { runId } = recordCheck(c, other, null, run);
+  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: "return", seatIds: [] });
+  const offer = c.tasks.get(id, "Run");
+  assert.equal(offer.handoff.note, "Use dataset B");
+  assert.equal(offer.readiness.holdsScopes, false);
+  assert.throws(() => update("Run", null, "accept_handoff"), { status: 409 });
+  const blocked = update("Run", null, "decline_handoff", { note: "Keep with Alice" });
+  assert.equal(blocked.blocker, "Wait for sample");
+  assert.equal(blocked.readiness.holdsScopes, false);
+  recordCheck(c, other, null, { action: "finish", runId, outcome: "pass", evidence: "OK" });
+  assert.throws(() => update("Run", null, "complete", { delivery: "implemented", evidence: "Done" }), { status: 409 });
+  assert.equal(update("Run", null, "resume").readiness.holdsScopes, true);
+  assert.throws(() => recordCheck(c, other, null, run), /Another work channel/);
+});
+
 test("verification waits for every covered change despite edits, and prefers a separate high-effort reviewer", t => {
   const { c, id, member, add, update } = fixture(t);
   const lead = member("Alice").self, author = member("Ben").self, qa = member("Claire").self;

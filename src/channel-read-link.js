@@ -89,6 +89,8 @@ export function describeEvent(e, me, nameOf) {
     return line;
   }
   if (e.type === "work.checkpoint") return `Handoff updated by ${who(e.authorId)}. Read /work-brief.`;
+  if (e.type === "channel.brief") return "The human updated the project brief. Read /work-brief and check the full goal and constraints in channel.purpose before continuing.";
+  if (e.type === "work.ready") return `A shared reservation cleared for ${p.taskIds.join(", ")}${p.more ? " and " + p.more + " more" : ""}. Recheck /tasks and confirm ownership before working.`;
   if (e.type === "work.method") return `Working plan updated by ${who(e.authorId)}. Read memory.method in /work-brief before choosing your next check.`;
   if (e.type === "work.check-start") return `${who(e.authorId)} reserved ${quote(p.resource)} for ${quote(p.name)} (#${e.id}).`;
   if (e.type === "work.check-end") return `Check #${p.runId}: ${oneLine(p.outcome)}. Evidence in /checks.`;

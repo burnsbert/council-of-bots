@@ -3,7 +3,7 @@ import { showHandoffs } from "./work-rotation.js";
 const duration = (ms) => ms < 60000 ? "<1 min" : ms < 3600000 ? `${Math.floor(ms / 60000)} min` : `${Math.floor(ms / 3600000)}h ${Math.floor(ms / 60000) % 60}m`;
 const stamp = (ms) => new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-export function workReview({ api, node, button, action, heading, getState, toast, openTool, refresh, askLead }) {
+export function workReview({ api, node, button, action, heading, getState, toast, openTool, refresh, askLead, answer }) {
   const dialog = node("dialog", undefined, "channel-dialog work-modal");
   document.body.append(dialog);
   let epoch = 0, watching = null;
@@ -232,6 +232,11 @@ export function workReview({ api, node, button, action, heading, getState, toast
     target.append(note(info.basis));
   }
 
+  function hold(task, id, reload) {
+    const q = getState().questions.find(q => task.readiness.approvals.includes(q.id));
+    return q ? button("Review " + q.id, () => answer(q, id, reload)) : button("Review hold", () => openTool("questions"));
+  }
+
   function recheck(task, id, reload) {
     return button("Request recheck…", () => edit("Recheck " + task.id,
       "This keeps the earlier evidence and all original subjects. Add any repairs to verify in the same pass. The team must accept the check again.",
@@ -309,12 +314,14 @@ export function workReview({ api, node, button, action, heading, getState, toast
     const needsAttention = t => ["failed", "stale"].includes(t.readiness?.state);
     qa.reverse().sort((a,b) => Number(needsAttention(b)) - Number(needsAttention(a)));
     for (const task of qa.slice(0, 25)) {
+      const held = task.readiness?.approvals?.length;
       const status = task.readiness?.state === "stale" ? "outdated" : task.outcome || task.status.replaceAll("_", " ");
       const card = node("article", undefined, "work-receipt");
-      card.append(line(node("strong", `${task.id} · ${task.title}`), node("b", status, `work-${status}`)), note(`${task.kind} · ${task.covers?.join(", ") || "No target recorded"}`));
+      card.append(line(node("strong", `${task.id} · ${task.title}`), node("b", held ? "on hold" : status, `work-${status}`)), note(`${task.kind} · ${task.covers?.join(", ") || "No target recorded"}`));
       if (task.evidence) card.append(node("p", task.evidence));
       if (task.rechecking) card.append(note("Recheck · " + task.rechecking.note), note("Earlier evidence · " + task.rechecking.evidence));
-      if (canStart && needsAttention(task)) card.append(recheck(task, id, reload));
+      if (canStart && held) card.append(hold(task, id, reload));
+      else if (canStart && needsAttention(task)) card.append(recheck(task, id, reload));
       target.append(card);
     }
     if (qa.length > 25) target.append(note("Showing 25 of " + qa.length + " checks. Open the task list for all results."));
@@ -354,7 +361,7 @@ export function workReview({ api, node, button, action, heading, getState, toast
     const { tab, through, button } = watching;
     const relevant = (e) => {
       if (e.id <= through) return false;
-      if (tab === "checks") return /^(work\.(check-|method)|task\.)/.test(e.type);
+      if (tab === "checks") return /^(work\.(check-|method)|task\.|question\.|channel\.brief)/.test(e.type);
       if (e.type === "message") return tab === "insights" || (!e.recipientId && e.authorId === "human");
       return /^(task|work|period|milestone|question|decision|file|channel|rotation)\./.test(e.type) || ["agent.joined", "agent.left", "agent.renamed"].includes(e.type);
     };
@@ -363,5 +370,5 @@ export function workReview({ api, node, button, action, heading, getState, toast
     button.classList.add("primary");
     watching = null;
   }
-  return { render, edit, recheck, changed, reset() { ++epoch; watching = null; if (dialog.open) dialog.close(); } };
+  return { render, edit, recheck, hold, changed, reset() { ++epoch; watching = null; if (dialog.open) dialog.close(); } };
 }

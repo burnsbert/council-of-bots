@@ -5,6 +5,7 @@ import { fail, string } from "./store.js";
 import { retroFields, retroRequest } from "./channel-session-report.js";
 import { projectGuidance } from "./project-guidance.js";
 import { methodFor, projectMemory } from "./work-method.js";
+import { holdsReservation } from "./work-control.js";
 
 const STOP_WINDOW = 180000,
   // Stop / With Retro: wrap-up notes plus a retrospective take longer.
@@ -365,6 +366,8 @@ export class ChannelPeriods {
         stop.periodId,
       );
       c.run("UPDATE channels SET stoppingAt=NULL,stoppedAt=?,pausedAt=NULL WHERE id=?", at, id);
+      const released = tasks.filter(holdsReservation).flatMap(t => t.writeScopes ?? []);
+      for (const event of c.tasks.releaseEvents(ch, released)) c.emit("event", event);
       // The report never holds up the stop: a failed write leaves the stop closed, without one.
       if (stop.retro) try { c.reports.write(id, stop.periodId); } catch (error) { console.error(`Session report for ${id} failed: ${error.message}`); }
       return this.stopOperation({ ...stop, closedAt: at });
@@ -546,6 +549,7 @@ export class ChannelPeriods {
         { periodId, stoppedPeriodId: predecessor, focus, seatIds: body.seatIds },
         "human",
       );
+      c.tasks.reconcileReservations(id);
       for (const seat of seats) this.startAttempt(id, periodId, seat, requestId);
       return this.continueOperation(periodId);
     });

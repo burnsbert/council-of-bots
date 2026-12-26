@@ -43,7 +43,7 @@ const launchedEffort = (seat) =>
 import { ChannelLead } from "./channel-lead.js";
 import { ChannelTeamProposals } from "./channel-team-proposals.js";
 import { ChannelResearch } from "./channel-research.js";
-import { workMethod } from "./work-control.js";
+import { holdsReservation, workMethod } from "./work-control.js";
 import { periodInstructions } from "./channel-period-guidance.js";
 
 const hash = (value) =>
@@ -1222,9 +1222,10 @@ export class Channels extends EventEmitter {
     return this.snapshot(id);
   }
   end(id) {
-    if (this.channel(id).endedAt != null) return this.snapshot(id);
+    const channel = this.channel(id);
+    if (channel.endedAt != null) return this.snapshot(id);
     const endedAt = this.now();
-    let event;
+    let event, releases = [];
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.run("UPDATE channels SET endedAt=?,stoppingAt=NULL,stoppedAt=NULL,orchestratorId=NULL,orchestratorGuidance='' WHERE id=?", endedAt, id);
@@ -1236,12 +1237,17 @@ export class Channels extends EventEmitter {
         text: "The human ended this work session. Stop monitoring and coordinating in this channel. No reply or acknowledgment is needed. Your independent session remains under its existing instructions; this does not end unrelated work.",
       }, "human", null, false);
       this.run("UPDATE channel_periods SET endedAt=? WHERE channelId=? AND endedAt IS NULL", endedAt, id);
+      if (channel.projectPath && channel.stoppedAt == null && !channel.archived) {
+        const scopes = this.tasks.rows(id).filter(holdsReservation).flatMap(t => t.writeScopes ?? []);
+        releases = this.tasks.releaseEvents(channel, scopes);
+      }
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
     this.emit("event", event);
+    for (const release of releases) this.emit("event", release);
     return this.snapshot(id);
   }
   close() {

@@ -532,8 +532,12 @@ export async function channelHttp({
     if (action === "brief") {
       human(); channels.writable(id);
       if (typeof body.purpose !== "string" || body.purpose.length > 12000) fail(400, "Brief must be text of at most 12000 characters");
-      channels.run("UPDATE channels SET purpose=? WHERE id=?", body.purpose, id);
-      channels.event(id,"channel.brief",{title:"Project brief"}, "human");
+      channels.atomic(() => {
+        const saved = channels.run("UPDATE channels SET purpose=? WHERE id=? AND purpose<>?", body.purpose, id, body.purpose);
+        if (saved.changes) channels.event(id, "channel.brief", {
+          title: "Project brief", instruction: "Read the updated goal and constraints in channel.purpose and reconcile the plan before continuing.",
+        }, "human");
+      });
       result = channels.snapshot(id);
     } else if (action === "restore-access") {
       human(); channels.writable(id);

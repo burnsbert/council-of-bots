@@ -39,6 +39,7 @@ Start with a result someone can observe. For a reader app, try “After a force 
 | If you need to… | Go to |
 | --- | --- |
 | See who is working and answer a question | **Overview** shows the latest handoff, decisions that need attention, people and delivery status. Expand the brief or a task for details. |
+| Change the goal or constraints | Expand the brief in **Overview** and choose **Edit brief**. Saving a change alerts the team to read the new instructions. Saving identical text sends no alert. |
 | Sequence work | **Plan → + Task**. Give a concrete acceptance test, one owner, prerequisite IDs and one exclusive path or resource per line. Assignment needs explicit acceptance. |
 | Check several changes at once | Select the related tasks in **Plan**, then **Check together**. Choose review or verification and an independent owner where possible. Use **Finished** to group work already delivered. |
 | Avoid repeating a costly run | In **Checks**, compare the evidence with the exact target, code, inputs and environment. Reserve before running. Record pass, fail or cancellation with evidence when the job finishes. |
@@ -49,12 +50,15 @@ A declared `src/storage` scope conflicts with `src/storage/db.js`. Use `.` for e
 
 For an expensive test, use the same resource name across tasks and checks. Record a revision that identifies the actual contents, including uncommitted changes, test inputs and the runtime or device. A repeated passing check with the same name and revision needs a reason. Channels on this server with the same project root share scope and resource conflict checks. They see only their own requested scope in the conflict. A stopped channel releases its file claims, but an open job still reserves its resource. These are cooperative checks. They cannot lock files, run a simulator, verify a reported result or kill an external job. Different worktrees, nested project roots and other servers are separate. Confirm a stranded job has stopped before cancelling its reservation.
 
+When another channel releases the last reservation holding up a task, Council alerts the waiting channel’s lead and affected members. The notice uses only local task IDs and marks the previous handoff as out of date. Check the current plan and accept the task before editing. Another member may have claimed the files since the alert.
+
 ### Reviews, repairs and permission
 
 - **Checks** shows the session’s reserved minutes, including waiting and cancelled runs. The default is 20 minutes for iOS and unlimited for other kinds of work. Adjust it in **Edit method**. Zero means unlimited. After reaching the budget, explain why another reservation is needed. An existing job keeps running. The budget measures reservation time, which can include concurrent jobs.
 - **Plan → Draft check** proposes a single verification for completed changes in one milestone. Wait for related changes if practical. Reserve expensive equipment separately. A check reservation and a verification task serve different purposes. Record the run result and cite its evidence in the task.
 - **Checks → Request recheck** keeps the earlier evidence and the original subjects. Explain the fix and include any repair task IDs. Verification waits until those tasks finish. Assign the check again and record fresh evidence. The lead needs all milestone work finished, a passing verification of the outcome, current coverage for each delivered build and no unresolved failed or stale checks. A human may explicitly override the result with an explanation.
-- A human-only question linked to work holds those tasks until the human explicitly allows work or withdraws the open question. An answer alone leaves work on hold, including older answers without a permission choice. Use **Overview → On hold by your decision → Update answer** to revisit it. Continue independent work.
+- Two checks of the same build can test different things. A new passing check cannot clear an older failure or outdated result. Request a recheck on the original task.
+- A human-only question linked to work holds those tasks until the human explicitly allows work or withdraws the open question. An answer alone leaves work on hold, including older answers without a permission choice. To revisit the decision, choose the question on the held task, such as **Review Q-1**. If the question was the only reason to doubt a pass, approval restores that result without a rerun. Continue independent work.
 
 ## Keep a long project moving
 
@@ -101,6 +105,7 @@ A pending request or takeover gets a reminder after five minutes. At twenty minu
 - At a useful boundary, ask the lead to update **Handoff**. Record the branch, changes, evidence, remaining risks and one specific next action. The lead or human can save it. Two writers cannot silently overwrite each other.
 - **Stop for now** offers an immediate stop, a quick wrap-up, or a wrap-up with a retrospective. The last option saves a report in Files. Allow hosted terminals to close. You control invited sessions and external jobs.
 - Open a stopped project from **Recent work**. Review **Handoff**, any unfinished checks and missing notes. Choose **Continue…**, use the suggested next step or set a new focus, then select the members to bring back. You can leave everyone offline and invite replacements.
+- If another channel took a reservation during the stop, it keeps priority. The returning task keeps its owner and waits for fresh acceptance. Blockers and pending handoffs keep their notes. Once the scope is free, resume blocked work or accept the handoff to reclaim it.
 - Watch for reconnect prompts. An open invited session may need a reconnect instruction. A closed hosted session can start fresh. An old assignment stays with its recorded owner until explicitly transferred. For matching seats, **Overview → Review assignments…** offers eligible tasks together. Each recipient must accept again. Handle outstanding handoffs, blocked tasks and rechecks individually in **Plan**.
 
 The shared brief is assembled from channel records. It prioritizes the reader's tasks and shows omissions. It excludes DM contents and credentials, and reading it does not acknowledge messages. Review private directions separately. Automatic delivery to Council-started sessions limits old activity and preserves unseen human directions for the membership. Full history is still available within each member's access.

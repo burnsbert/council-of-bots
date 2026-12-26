@@ -160,7 +160,7 @@ test("a replacement cannot silently invalidate work in progress, even at the sam
   assert.equal(complete("App", checker).readiness.state, "completed");
 });
 
-test("failed and stale checks block dependents and milestone completion until a current pass", (t) => {
+test("failed and stale checks block dependents and milestones until the original concern is rechecked", (t) => {
   const { c, id, lead, checker, writer, make, get, act, accept, complete, reopen } = fixture(t);
   c.orchestrator(id, lead.id);
   const m = c.milestones.create(id, null, { title: "Publish", outcome: "Install works" });
@@ -183,12 +183,41 @@ test("failed and stale checks block dependents and milestone completion until a 
   assert.throws(finish, { status: 409, message: /stale/ });
   make("NewVerify", { kind: "verify", milestoneId: m.id, covers: ["Build"] });
   accept("NewVerify", checker); complete("NewVerify", checker, { outcome: "pass" });
+  assert.throws(finish, { status: 409, message: /Verify is stale/ });
+  act("Verify", lead, "recheck", { note: "Recheck daylight saving after the build changed" });
+  accept("Verify", checker); complete("Verify", checker, { outcome: "pass" });
   assert.equal(finish().status, "done");
   assert.equal(get("Ship").readiness.state, "stale", "new evidence does not rewrite an earlier delivery");
   make("Correction", { dependsOn: ["Ship"] });
   assert.throws(() => accept("Correction"), { status: 409, message: /fresh evidence/ });
   act("Correction", lead, "edit", { dependsOn: ["NewVerify"] });
   assert.equal(get("Correction").readiness.state, "ready");
+});
+
+test("a later pass on the same build cannot overrule a human hold on a different check", (t) => {
+  const { c, id, lead, checker, make, get, act, accept, complete } = fixture(t);
+  c.orchestrator(id, lead.id);
+  const m = c.milestones.create(id, lead, { title: "Ship", outcome: "Drafts survive a restart" });
+  const active = c.milestones.update(id, m.id, lead, { action: "start", version: m.version });
+  const finish = () => c.milestones.update(id, m.id, lead, { action: "complete", evidence: "Tested", version: active.version });
+  make("Editor", { kind: "build", milestoneId: m.id });
+  accept("Editor"); complete("Editor");
+  const check = key => {
+    make(key, { kind: "verify", covers: ["Editor"], milestoneId: m.id });
+    accept(key, checker); complete(key, checker, { outcome: "pass", evidence: key });
+  };
+  check("Restore");
+  const q = c.questions.create(id, lead, { title: "Recovery", prompt: "Is this restore test sufficient?",
+    requiresHuman: true, blocksTaskIds: ["Restore"] });
+  check("Font");
+  assert.throws(finish, { status: 409, message: /Restore.*Q-1/ });
+  const hold = c.questions.update(id, q.id, null, { version: q.version, action: "answer", text: "Do not rely on it", allowWork: false });
+  assert.deepEqual(get("Restore").readiness.approvals, [q.id]);
+  assert.doesNotMatch(get("Restore").readiness.reasons.join(" "), /Recheck Q-/);
+  assert.throws(() => act("Restore", lead, "recheck", { note: "Run it again" }), { status: 409, message: /Q-1/ });
+  assert.throws(finish, { status: 409, message: /Restore.*Q-1/ });
+  c.questions.update(id, q.id, null, { version: hold.version, action: "answer", text: "I checked the evidence", allowWork: true });
+  assert.equal(finish().completedWithoutVerify, false);
 });
 
 test("failed event publication rolls back a reservation change and rename together", (t) => {

@@ -4,12 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startServer } from "../src/server.js";
+import { wakesOrchestrator } from "../src/channel-event-types.js";
+import { describeEvent } from "../src/channel-read-link.js";
+import { recordCheck } from "../src/work-control.js";
 
 const unused = () => assert.fail("Work controls should not launch or discover providers");
 const reservation = { action: "start", resource: "Simulator", name: "Smoke test", revision: "abc + iOS 18" };
 const note = { after: 0, summary: "The app opens offline", next: "Check account switching" };
 
-async function fixture(t) {
+async function fixture(t, participantOptions = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "council-control-")));
   const projectPath = join(base, "project");
   mkdirSync(projectPath);
@@ -17,7 +20,7 @@ async function fixture(t) {
   async function open() {
     app = await startServer({
       root: join(base, "data"), port: 0,
-      participantOptions: { catalog: { list: unused, public: unused, resolve: unused }, sessionFactory: unused },
+      participantOptions: { catalog: { list: unused, public: unused, resolve: unused }, sessionFactory: unused, ...participantOptions },
     });
     app.channels.identityResolver = { resolve: () => ({}) };
   }
@@ -47,10 +50,72 @@ async function fixture(t) {
   const lead = member("Aya"), worker = member("Ben");
   c.orchestrator(id, lead.id);
   return {
-    c, id, projectPath, lead, worker, member, human: client(), anonymous: client(null),
+    c, id, projectPath, lead, worker, member, human: client(), anonymous: client(null), sessions: app.channelSessions,
     async restart() { await app.close(); await open(); },
   };
 }
+
+function watch(c, id, member) {
+  const agent = c.agent(id, member.id);
+  const { connectionId } = c.notifications.register(agent, {
+    engine: "codex", sessionId: agent.sessionName, after: c.history(id, agent).cursor,
+  });
+  return async () => (await member.call("/notifications?connection=" + connectionId)).alerts.map(a => a.id);
+}
+
+test("changing the human brief wakes an idle team once and points each member to current instructions", async t => {
+  const { c, id, lead, worker, human } = await fixture(t);
+  await lead.call("/checkpoint", note);
+  const alerts = [watch(c, id, lead), watch(c, id, worker)];
+  const purpose = "Stop publishing. Review the private drafts locally.";
+  await human("/brief", { purpose });
+  const event = c.history(id, null).events.at(-1);
+  assert.equal(event.type, "channel.brief");
+  assert.equal(wakesOrchestrator(event, lead.id), true);
+  assert.match(describeEvent(event, worker, () => "Human"), /work-brief/);
+  assert.ok(!JSON.stringify(event.payload).includes(purpose));
+  assert.deepEqual(await Promise.all(alerts.map(read => read())), [[event.id], [event.id]]);
+  const brief = await lead.call("/work-brief");
+  assert.equal(brief.checkpoint.current, false);
+  assert.ok(brief.text.includes(purpose));
+  await Promise.all([lead.call("/history"), worker.call("/history")]);
+  await human("/brief", { purpose });
+  assert.deepEqual(await Promise.all(alerts.map(read => read())), [[], []]);
+});
+
+test("a managed orchestrator gets a fresh turn for a brief edit and another when a peer ends", async t => {
+  const turns = [];
+  const { c, id, projectPath, human, sessions } = await fixture(t, {
+    catalog: { list: unused, public: unused, resolve: async () => ({
+      engine: { label: "Claude Code", executable: {} }, model: { id: "test", efforts: [] },
+    }) },
+    sessionFactory: () => ({ start: async () => {}, stop: async () => {}, turn: async prompt => {
+      turns.push(JSON.parse(prompt));
+      return "[quiet]";
+    } }),
+  });
+  const other = c.create({ title: "Other project", projectPath }).channel.id;
+  c.tasks.create(other, null, { title: "Private change", id: "Private", writeScopes: ["src"] });
+  c.tasks.update(other, "Private", null, { version: 1, action: "accept" });
+  await human("/tasks", { title: "Update parser", id: "Parser", writeScopes: ["src/parser"] });
+  const manager = await sessions.launch(id, { engine: "claude", model: "test" });
+  async function settled(n) {
+    for (let i = 0; i < 100 && (turns.length < n || sessions.live.get(manager.id)?.busy); i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(turns.length, n);
+    return turns.at(-1);
+  }
+  await settled(1);
+  const purpose = "Keep all records on this machine";
+  await human("/brief", { purpose });
+  const updated = await settled(2);
+  assert.ok(updated.history.events.some(e => e.type === "channel.brief"));
+  assert.ok(JSON.stringify(updated).includes(purpose));
+  c.end(other);
+  const freed = await settled(3);
+  assert.deepEqual(freed.history.events.find(e => e.type === "work.ready").payload.taskIds, ["Parser"]);
+  assert.doesNotMatch(JSON.stringify(freed), /Private change/);
+});
 
 test("the human desk opens at the newest page, agent history remains explicit and cited events are addressable", async (t) => {
   const { c, id, lead, worker, human } = await fixture(t);
@@ -341,6 +406,92 @@ test("project method survives reopening, preserves lessons and is restricted to 
   const workerBrief = await worker.call("/work-brief");
   assert.equal(workerBrief.memory.method.target, body.target);
   assert.equal(workerBrief.direction, undefined);
+});
+
+test("only the local lead and affected owner wake when the final external claim clears", async t => {
+  const { c, id, projectPath, lead, worker, member, human } = await fixture(t);
+  const bystander = member("Cora");
+  const other = c.create({ title: "Secret channel", projectPath }).channel.id;
+  const hold = (key, scope) => {
+    c.tasks.create(other, null, { title: "Private task", id: key, writeScopes: [scope] });
+    c.tasks.update(other, key, null, { action: "accept", version: 1 });
+  };
+  hold("PRIVATE", "app/private");
+  hold("SECRET", "app/second");
+  await human("/tasks", { title: "Edit app", id: "LOCAL", assigneeId: worker.id, writeScopes: ["app"] });
+  await human("/tasks", { title: "Independent", assigneeId: bystander.id, writeScopes: ["docs"] });
+  await lead.call("/checkpoint", { after: 0, summary: "Files reserved", next: "Wait for the app folder" });
+  const alerts = [lead, worker, bystander].map(m => watch(c, id, m));
+  const poll = () => Promise.all(alerts.map(read => read()));
+  const finish = key => c.tasks.update(other, key, null, { action: "complete", version: 2, delivery: "implemented", evidence: "Private result" });
+  finish("PRIVATE");
+  assert.deepEqual(await poll(), [[], [], []]);
+  assert.equal((await human("")).checkpoint.current, true);
+  const emitted = [];
+  c.on("event", e => { if (e.channelId === id) emitted.push(e); });
+  assert.throws(() => c.atomic(() => { finish("SECRET"); throw new Error("rollback"); }), /rollback/);
+  assert.deepEqual(emitted, []);
+  assert.deepEqual(await poll(), [[], [], []]);
+  finish("SECRET");
+  assert.equal(emitted.length, 1);
+  const [event] = emitted;
+  assert.deepEqual(await poll(), [[event.id], [event.id], []]);
+  assert.equal((await human("")).checkpoint.current, false);
+  assert.equal(wakesOrchestrator(event, lead.id), true);
+  assert.match(describeEvent(event, worker, () => "Human"), /LOCAL.*tasks/);
+  assert.doesNotMatch(JSON.stringify(event), /private|secret|second/i);
+  assert.ok(!JSON.stringify(event).includes(other));
+  assert.equal((await worker.call("/tasks/LOCAL")).readiness.state, "ready");
+});
+
+test("a returning worker gets the release alert and must accept again with its current grant", async t => {
+  const { c, id, human, worker, projectPath } = await fixture(t);
+  const path = "/tasks/Export";
+  await human("/tasks", { id: "Export", title: "Export drafts", assigneeId: worker.id, writeScopes: ["app"] });
+  await worker.call(path, { action: "accept", version: 1 });
+  const { periodId } = worker.grant;
+  await human("/periods/stop-now", { periodId });
+  const other = c.create({ title: "Other project", projectPath }).channel.id;
+  c.tasks.create(other, null, { title: "Update schema", id: "Schema", writeScopes: ["app/schema"] });
+  c.tasks.update(other, "Schema", null, { action: "accept", version: 1 });
+  await human("/periods/continue", { requestId: "return", stoppedPeriodId: periodId, seatIds: [worker.seatId] });
+  const { self } = await worker.call("");
+  const { grant } = await worker.call("/periods/reconnect", { ...self.reconnect, actualCwd: projectPath, nativeSessionId: "Ben" });
+  const waiting = await worker.call(path);
+  assert.equal(waiting.assigneeId, worker.id);
+  assert.equal(waiting.readiness.holdsScopes, false);
+  const accept = { action: "accept", version: waiting.version };
+  await worker.call(path, { ...accept, ...grant }, 409);
+  const alerts = watch(c, id, worker);
+  c.tasks.update(other, "Schema", null, { action: "complete", version: 2, delivery: "implemented", evidence: "Updated" });
+  const event = c.history(id, null).events.at(-1);
+  assert.equal(event.type, "work.ready");
+  assert.deepEqual(await alerts(), [event.id]);
+  assert.equal((await worker.call(path, accept, 409)).code, "grant_stale");
+  assert.equal((await worker.call(path, { ...accept, ...grant })).readiness.holdsScopes, true);
+});
+
+test("check finishes, scope edits and project stops wake the waiting channel even across restart", async t => {
+  const { c, id, projectPath, lead, worker, human, restart } = await fixture(t);
+  const other = c.create({ title: "Elsewhere", projectPath }).channel.id;
+  const periodId = c.periods.currentId(other);
+  const { runId } = recordCheck(c, other, null,
+    { ...reservation, resource: "iOS Simulator" });
+  c.tasks.create(other, null, { title: "Write", id: "Writer", writeScopes: ["src", "tests"] });
+  c.tasks.update(other, "Writer", null, { action: "accept", version: 1 });
+  for (const [key, scope] of [["Verify", "@xcode-sim"], ["Fix", "src/api"], ["Cases", "tests/api"]])
+    await human("/tasks", { title: key, id: key, writeScopes: [scope], assigneeId: worker.id });
+  const alerts = watch(c, id, worker);
+  recordCheck(c, other, null, { action: "finish", runId, outcome: "pass", evidence: "Device released" });
+  c.tasks.update(other, "Writer", null, { action: "edit", version: 2, writeScopes: ["tests"] });
+  c.periods.stop(other, { periodId }, true);
+  const events = c.history(id, null).events.filter(e => e.type === "work.ready");
+  assert.deepEqual(events.map(e => e.payload.taskIds), [["Verify"], ["Fix"], ["Cases"]]);
+  assert.ok(events.every(e => wakesOrchestrator(e, lead.id)));
+  await restart();
+  assert.deepEqual(await alerts(), events.map(e => e.id));
+  await worker.call("/history");
+  assert.deepEqual(await alerts(), []);
 });
 
 test("service suggests independent owners, protects checkout scopes and batches unverified delivery", async t => {

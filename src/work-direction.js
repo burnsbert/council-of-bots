@@ -57,7 +57,7 @@ export function direction(tasks, team, milestone, method, checks, now, checkpoin
   const living = tasks.filter(t => !["completed", "cancelled"].includes(t.status));
   const inScope = (t) => !t.milestoneId || t.milestoneId === milestone?.id;
   const stalled = living.filter(t => t.status === "blocked" || t.readiness.conflicts.length);
-  const holds = living.filter(t => t.readiness.approvals?.length);
+  const holds = tasks.filter(t => t.readiness.approvals?.length);
   const defects = outstandingChecks(tasks).filter(inScope);
   const unlocks = new Map();
   for (const t of living) for (const id of t.readiness.waitingOn)
@@ -90,7 +90,8 @@ export function direction(tasks, team, milestone, method, checks, now, checkpoin
     candidate: recommend({ kind: "verify", covers }, team, index, new Map(), now),
   } : null;
   const alerts = [];
-  if (defects.length) alerts.push({ type: "proof", text: "Repair and recheck " + defects.slice(0, 4).map(t => t.id).join(", ") + " before relying on the result." });
+  const rechecks = defects.filter(t => !t.readiness.approvals?.length);
+  if (rechecks.length) alerts.push({ type: "proof", text: "Repair and recheck " + rechecks.slice(0, 4).map(t => t.id).join(", ") + " before relying on the result." });
   if (checks.running.some(r => r.orphaned)) alerts.push({ type: "owner", text: "A check lost its owner. Verify the external job stopped before releasing the reservation." });
   if (checks.spend?.overBudget) alerts.push({ type: "budget", text: "Check budget reached. Review the evidence and justify the next expensive run." });
   if (stalled.length) alerts.push({ type: "blocked", text: "Resolve " + stalled.slice(0, 4).map(t => t.id).join(", ") + ". Keep independent work moving." });

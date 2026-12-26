@@ -30,7 +30,7 @@ export function lastCheckpoint(c, id, name) {
   // handoff. A new session or a material change in direction or work does.
   const current = !c.get(`SELECT 1 FROM channel_events WHERE channelId=? AND id>? AND
     (type GLOB 'task.*' OR type GLOB 'decision.*' OR type GLOB 'question.*' OR type GLOB 'milestone.*'
-     OR type GLOB 'work.check-*' OR type IN ('channel.brief','work.method')
+     OR type GLOB 'work.check-*' OR type IN ('channel.brief','work.method','work.ready')
      OR (type='message' AND authorId='human' AND recipientId IS NULL AND json_extract(payload,'$.text') NOT IN (?,?))) LIMIT 1`,
     id, e.id, channelPauseText, channelResumeText) && !c.get(`SELECT 1 FROM channel_periods
       WHERE channelId=? AND firstEventId>? LIMIT 1`, id, e.id);
@@ -97,6 +97,7 @@ function nextStep({ state, agent, ch, lead, awaitingLead, active, seatId, name, 
     if (reservations.length) return `Reconcile open check #${reservations[0].id} with ${name(reservations[0].by)} before launching another run.`;
     if (linked) return `Review ${linked.id} in Q&A. ${linked.title}`;
     const check = outstandingChecks(done).find(t => !t.milestoneId || t.milestoneId === milestone?.id);
+    if (check?.readiness.approvals?.length) return `Keep ${check.id} on hold until the human approves ${check.readiness.approvals.join(", ")}.`;
     if (check && (check.outcome === "fail" || check.readiness?.state === "stale"))
       return `Inspect ${check.id} and confirm a fix and fresh evidence before relying on this result.`;
     if (milestone) return `Check the outcome for ${milestone.id} and plan any missing work. ${milestone.outcome}`;

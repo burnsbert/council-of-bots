@@ -1,5 +1,6 @@
 import { fail } from "./store.js";
 import { WORKING_ANSWER_DELAY } from "./channel-questions.js";
+import { memberName } from "./channel-names.js";
 
 // Count transitions, not the current status of tasks. A reopen or a new attempt
 // must never rewrite a previous period. Skip payloads for chat and receipts.
@@ -27,21 +28,25 @@ function memberActivity(c, id, period) {
   // A team lead can update somebody else's task. Use the owner in the event,
   // never the author of the action or today's owner of a similarly named task.
   return c.all(`
-    WITH totals AS (
+    WITH recent AS (
+      SELECT agentId,grantVersion FROM channel_period_bindings
+      WHERE periodId=? ORDER BY revokedAt IS NULL DESC,rowid DESC LIMIT 50
+    ), totals AS (
       SELECT json_extract(payload,'$.task.assigneeId') AS memberId,
         count(*) FILTER (WHERE type='task.complete') AS completed,
         count(*) FILTER (WHERE type='task.block') AS blocked
       FROM channel_events WHERE channelId=? AND id BETWEEN ? AND ? AND type IN ('task.complete','task.block')
       GROUP BY memberId
     )
-    SELECT DISTINCT a.id,a.name,a.engine,
+    SELECT DISTINCT a.id,a.name,a.sessionNumber,a.engine,
       (SELECT count(*) FROM channel_events WHERE channelId=a.channelId AND type='message'
         AND authorId=a.id AND id BETWEEN ? AND ?) AS messages,
       coalesce(t.completed,0) AS completed,coalesce(t.blocked,0) AS blocked
-    FROM channel_period_bindings b JOIN agents a ON a.id=b.agentId
+    FROM recent b JOIN agents a ON a.id=b.agentId
       LEFT JOIN totals t ON t.memberId=a.id
-    WHERE b.periodId=? AND a.channelId=? ORDER BY a.name COLLATE NOCASE,a.id LIMIT 50`,
-    id, period.firstEventId, period.lastEventId, period.firstEventId, period.lastEventId, period.id, id);
+    WHERE a.channelId=? ORDER BY a.name COLLATE NOCASE,b.grantVersion,a.id`,
+    period.id, id, period.firstEventId, period.lastEventId, period.firstEventId, period.lastEventId, id)
+    .map((m) => ({ ...m, name: memberName(m) }));
 }
 
 // Inspect one period in order. Event numbers are global across all channels.
@@ -194,6 +199,11 @@ export function workInsights(c, id, now, periodId) {
     newerId: rows[offset - 1]?.id ?? null, olderId: rows[offset + pageSize]?.id ?? null,
     focus: selected ? c.get("SELECT focus FROM channel_periods WHERE id=?", selected.id).focus : "",
     deliveries: selected ? deliveries(c, id, selected) : [],
+    rotations: selected ? c.all(`SELECT id,seatId,name,nextName,reason,state,requestedAt,updatedAt,endedAt,
+      count(*) OVER () AS total, count(*) FILTER (WHERE state='accepted') OVER () AS completed,
+      handoff IS NOT NULL AS hasHandoff,
+      json_array_length(transferred) AS transferred FROM channel_rotations
+      WHERE channelId=? AND periodId=? ORDER BY rowid DESC LIMIT 12`, id, selected.id) : [],
     members: selected ? memberActivity(c, id, selected) : [],
     signals: selected ? observations(c, id, selected) : [],
   };

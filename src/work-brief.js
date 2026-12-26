@@ -2,6 +2,7 @@ import { channelPauseText, channelResumeText } from "./channels.js";
 import { compareResults } from "./task-readiness.js";
 import { awaitingOrchestrator, checkSummary } from "./work-control.js";
 import { workInsights } from "./work-insights.js";
+import { memberName } from "./channel-names.js";
 
 const open = (t) => !["completed", "cancelled"].includes(t.status);
 const waiting = (t) => t.readiness?.state === "waiting";
@@ -30,7 +31,7 @@ function lastBroadcast(c, id) {
     AND json_extract(payload,'$.text') NOT IN (?,?) ORDER BY id DESC LIMIT 1`, id, channelPauseText, channelResumeText);
 }
 
-function nextStep({ state, agent, ch, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, reservations, latest }) {
+function nextStep({ state, agent, ch, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, reservations, latest, rotating }) {
   if (state === "finished") return "This channel has ended. No more work can be assigned here.";
   if (state === "stopped") return agent ? "Stop work and monitoring. Wait for Continue." :
     `Review the handoff${work.length ? " for " + work[0].id : ""}${reservations.length ? " and outstanding checks" : ""} before choosing which seats to continue.`;
@@ -65,6 +66,9 @@ function nextStep({ state, agent, ch, lead, awaitingLead, active, seatId, name, 
   if (inherited) return `Confirm ownership of ${inherited.id} with the lead. Your seat matches, but the membership changed.`;
   if (manages) {
     const absent = work.find((t) => (t.assigneeId && !active(t.assigneeId)) || (t.handoff && !active(t.handoff.to)));
+    if (absent && rotating?.fromAgentId === absent.assigneeId)
+      return rotating.state === "failed" ? `Check the failed rotation for ${rotating.name} before reassigning ${absent.id}.` :
+        `Keep ${absent.id} reserved for ${rotating.name} until the fresh session confirms takeover. Continue independent work.`;
     if (absent) return `Restore or reassign ${absent.id}. ${name(!active(absent.assigneeId) ? absent.assigneeId : absent.handoff.to)} has no active grant.`;
     const handoff = work.find((t) => t.handoff);
     if (handoff) return `Confirm the ${handoff.id} handoff with ${name(handoff.handoff.to)}. ${name(handoff.assigneeId)} still owns it.`;
@@ -104,9 +108,9 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const period = c.get("SELECT focus,firstEventId FROM channel_periods WHERE channelId=? ORDER BY rowid DESC LIMIT 1", id);
   const lead = c.teamLeadId(id), seatId = agent ? c.seats.seatId(c.agent(id, agent.id).id) : null;
   const awaitingLead = awaitingOrchestrator(c, ch);
-  const members = new Map(c.all(`SELECT a.id,a.name,b.seatId,a.work,a.phase FROM agents a
+  const members = new Map(c.all(`SELECT a.id,a.name,a.sessionNumber,b.seatId,a.work,a.phase FROM agents a
     LEFT JOIN channel_period_bindings b ON b.agentId=a.id AND b.revokedAt IS NULL AND a.leftAt IS NULL
-    WHERE a.channelId=?`, id).map((member) => [member.id, member]));
+    WHERE a.channelId=?`, id).map((member) => [member.id, { ...member, name: memberName(member) }]));
   const name = (memberId) => memberId === "human" ? "Human" : members.get(memberId)?.name ?? "Unassigned";
   const active = (memberId) => memberId === "human" || !!members.get(memberId)?.seatId;
   const checkpoint = lastCheckpoint(c, id, name), broadcast = lastBroadcast(c, id);
@@ -117,7 +121,9 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const decisions = c.decisions.list(id).filter((d) => d.status === "active" && d.current)
     .sort((a, b) => Number(b.kind === "decree") - Number(a.kind === "decree") || b.current.acceptedAt - a.current.acceptedAt);
   const checks = checkSummary(c, id);
+  const rotation = agent && c.rotation.self(id, agent.id);
   const actor = agent?.id ?? "human", owned = new Set(), unblocks = new Map();
+  for (const task of rotation?.assignments ?? []) owned.add(task.id);
   for (const t of work) {
     if (t.assigneeId === actor || t.handoff?.to === actor) owned.add(t.id);
     for (const dep of t.readiness?.waitingOn ?? []) unblocks.set(dep, (unblocks.get(dep) || 0) + 1);
@@ -148,7 +154,8 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
       OR type='channel.brief') LIMIT 1`, id, checkpoint.eventId) ? checkpoint : null;
   const delivered = done.length && c.get(`SELECT 1 FROM channel_events
     WHERE channelId=? AND type='task.complete' AND id>=? LIMIT 1`, id, period?.firstEventId ?? 0);
-  const next = clip(nextStep({ state, agent, ch: { ...ch, focus: period?.focus, delivered }, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, latest, reservations: checks.running }), 220);
+  const next = clip(state === "working" && rotation?.action ? "Check self.rotation. " + rotation.instruction :
+    nextStep({ state, agent, ch: { ...ch, focus: period?.focus, delivered }, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, latest, reservations: checks.running, rotating: c.rotation.current(id) }), 220);
   const lines = [
     `${clip(ch.title, 90)} · ${state}${agent ? " · " + name(actor) : ""}`,
     "Shared excerpts only. Review unread messages and current assignments before acting. DMs are excluded.",
@@ -223,7 +230,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const reconnect = request ? { attemptId: request.attemptId, periodId: request.periodId, seatId: request.seatId, expiresAt: request.expiresAt } : null;
   return {
     state, asOf, throughEventId, text, next, truncated, checkpoint,
-    ...(agent ? { self: { id: actor, grant: c.periods.grant(id, actor), reconnect } }
+    ...(agent ? { self: { id: actor, name: name(actor), grant: c.periods.grant(id, actor), reconnect, ...(rotation ? { rotation } : {}) } }
       : { insights: workInsights(c, id, asOf, periodId) }),
   };
 }

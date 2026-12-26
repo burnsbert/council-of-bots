@@ -3,6 +3,7 @@ import { realpathSync, rmdirSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { MAX_CHANNEL_AGENTS } from "./channel-names.js";
 import { cleanRoles } from "./channel-roles.js";
+import { rotationMode } from "./rotation-policy.js";
 import { engineNames } from "./engines.js";
 import { channelFolder, pathInside } from "./session-access.js";
 import { orchestratorName } from "./settings.js";
@@ -47,7 +48,8 @@ function project(body) {
   if (!lead && (workers.length || body.start)) fail(400, "Choose an orchestrator to start or stage a team");
   if (lead && !projectPath) fail(400, "Choose a project folder for this team");
   const team = lead ? [lead, ...workers.map((w, i) => profile(w, `worker ${i + 1}`))] : [];
-  return { requestId, purpose, title, projectPath, start: body.start, orchestrationOnly: !!body.orchestrationOnly, team };
+  return { requestId, purpose, title, projectPath, start: body.start, orchestrationOnly: !!body.orchestrationOnly, team,
+    ...(body.rotationMode == null ? {} : { rotationMode: rotationMode(body.rotationMode) }) };
 }
 
 // A project is a Files root as well as the team's initial working directory.
@@ -92,7 +94,7 @@ function create(c, spec, fingerprint) {
   const id = randomUUID(), seatIds = [];
   try {
     c.atomic(() => {
-      c.create({ title, purpose, projectPath: projectPath || undefined, teamSetup: !!team.length }, { id });
+      c.create({ title, purpose, projectPath: projectPath || undefined, teamSetup: !!team.length, rotationMode: spec.rotationMode }, { id });
       if (orchestrationOnly) c.setOrchestrationOnly(id, true);
       const names = new Set();
       for (const [index, person] of team.entries()) {

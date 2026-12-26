@@ -20,7 +20,7 @@ import { ChannelSessionReports } from "./channel-session-report.js";
 import { ChannelMilestones, milestoneInstructions } from "./channel-milestones.js";
 import { humanAddress, orchestratorName, readSettings } from "./settings.js";
 import { ChannelAccess } from "./channel-access.js";
-import { MAX_CHANNEL_AGENTS, channelSlotName, channelNamePlatform, replyAddressing } from "./channel-names.js";
+import { MAX_CHANNEL_AGENTS, channelSlotName, channelNamePlatform, replyAddressing, memberName } from "./channel-names.js";
 import { resolveNameLists } from "./name-lists.js";
 import { ChannelNotifications } from "./channel-notifications.js";
 import { notificationInstructions } from "./notification-instructions.js";
@@ -29,6 +29,8 @@ import { SessionIdentityResolver, knownIdentityValue, identityRequest } from "./
 import { channelFolder } from "./session-access.js";
 import { mkdirSync } from "node:fs";
 import { ChannelLaunch } from "./channel-launch.js";
+import { ChannelRotation } from "./channel-rotation.js";
+import { rotationMode } from "./rotation-policy.js";
 import { launchProfiles } from "./channel-launch-profiles.js";
 
 // The thinking level Council started a seat's member with, which the agent itself
@@ -181,6 +183,7 @@ export class Channels extends EventEmitter {
         this.periods = new ChannelPeriods(this);
         this.seats = new ChannelSeats(this);
         this.launch = new ChannelLaunch(this);
+        this.rotation = new ChannelRotation(this);
         this.lead = new ChannelLead(this);
         this.proposals = new ChannelTeamProposals(this);
         this.research = new ChannelResearch(this);
@@ -283,6 +286,10 @@ export class Channels extends EventEmitter {
   }
   publicAgent(a) {
     const { secretHash, ...safe } = a;
+    if (a.sessionNumber > 1) {
+      safe.baseName = a.baseName ?? a.name;
+      safe.name = memberName(a);
+    }
     return { ...safe, seatId: this.seats.seatId(a.id), roles: this.rolesOf(a), assignedRoles: parseStoredRoles(a.roles), slotLetter: a.slot == null ? null : String.fromCharCode(65 + a.slot), notification: this.notifications?.status(a) || { state: "off" } };
   }
   identity(input, current = {}) {
@@ -355,15 +362,19 @@ export class Channels extends EventEmitter {
     this.seats.syncProfile(member);
     const updated = this.publicAgent(member);
     this.event(id, "agent.identity", updated);
-    if (name !== a.name) this.event(id, "agent.renamed", {
-      agentId, oldName: a.name, name,
-      instruction: `${a.name} is now ${name}, reflecting the platform in the same slot. Every agent should use the new name for this member. If this is your membership, adopt ${name}. The membership token and ID are unchanged.`,
-    });
+    if (name !== a.name) this.announceName(id, a, name, (old, next) => `${old} is now ${next}, reflecting the platform in the same slot.`);
     return updated;
+  }
+  announceName(id, agent, name, describe) {
+    const oldName = memberName(agent), next = memberName({ ...agent, name });
+    this.event(id, "agent.renamed", {
+      agentId: agent.id, oldName, name: next,
+      instruction: `${describe(oldName, next)} Every agent should use the new name for this member. If this is your membership, adopt ${next} immediately. The membership token and ID are unchanged.`,
+    });
   }
   messageIdentity(a) {
     return {
-      name: a.name,
+      name: memberName(a),
       engine: a.engine,
       model: a.model,
       effort: a.effort,
@@ -418,7 +429,7 @@ export class Channels extends EventEmitter {
       if (projectPath && !isAbsolute(projectPath))
         fail(400, "Project directory must be an absolute path");
       this.run(
-        "INSERT INTO channels(id,title,purpose,projectPath,invite,createdAt,teamSetup) VALUES(?,?,?,?,?,?,?)",
+        "INSERT INTO channels(id,title,purpose,projectPath,invite,createdAt,teamSetup,rotationMode) VALUES(?,?,?,?,?,?,?,?)",
         id,
         title,
         purpose,
@@ -426,6 +437,7 @@ export class Channels extends EventEmitter {
         secret(),
         this.now(),
         input.teamSetup === false ? 0 : 1,
+        rotationMode(input.rotationMode ?? "balanced"),
       );
       mkdirSync(channelFolder(this.root, id), { recursive: true, mode: 0o700 });
       this.periods.open(id, this.channel(id).createdAt);
@@ -476,13 +488,14 @@ export class Channels extends EventEmitter {
     this.run("UPDATE agents SET roles=? WHERE id=?", JSON.stringify(next), target.id);
     const updated = this.agent(id, target.id);
     this.seats.syncProfile(updated);
-    this.event(id, "agent.roles", { agentId: target.id, name: target.name, roles: this.rolesOf(updated), by: actorId }, actorId === "human" ? null : actorId);
+    this.event(id, "agent.roles", { agentId: target.id, name: memberName(target), roles: this.rolesOf(updated), by: actorId }, actorId === "human" ? null : actorId);
     return this.publicAgent(updated);
   }
   // The orchestrator, or with none the oldest active agent. Worked out on each
   // call, so the role passes on as members come and go.
   teamLeadId(id) {
-    const { orchestratorId } = this.channel(id);
+    const { orchestratorId, leadSeatId } = this.channel(id);
+    if (!orchestratorId && this.rotation?.holdingLead(id, leadSeatId)) return null;
     const orchestrator = orchestratorId && this.get("SELECT id FROM agents WHERE id=? AND channelId=? AND leftAt IS NULL", orchestratorId, id);
     if (orchestrator && this.periods.grant(id, orchestrator.id)) return orchestrator.id;
     // The member bound to the lead seat (contract section 2): a directed lead, or an
@@ -490,8 +503,17 @@ export class Channels extends EventEmitter {
     const lead = this.get(`SELECT b.agentId FROM channels c JOIN channel_period_bindings b ON b.seatId=c.leadSeatId AND b.revokedAt IS NULL
       JOIN agents a ON a.id=b.agentId AND a.leftAt IS NULL WHERE c.id=?`, id);
     if (lead && this.periods.grant(id, lead.agentId)) return lead.agentId;
-    return this.get(`SELECT a.id FROM agents a JOIN channel_period_bindings b ON b.agentId=a.id AND b.revokedAt IS NULL
-      WHERE a.channelId=? AND a.leftAt IS NULL ORDER BY a.joinedAt,a.rowid LIMIT 1`, id)?.id ?? null;
+    // An invited team can have an implicit lead. A refresh keeps the seat's
+    // seniority, without backdating the successor's own arrival. While an
+    // empty seat is parked it can hold the place but cannot exercise it.
+    const pending = this.rotation.current(id);
+    return this.get(`SELECT a.id FROM channel_seats s
+      LEFT JOIN channel_period_bindings b ON b.seatId=s.id AND b.revokedAt IS NULL
+      LEFT JOIN agents a ON a.id=b.agentId AND a.leftAt IS NULL
+      JOIN agents senior ON senior.id=CASE WHEN a.sessionNumber=1 THEN a.id ELSE (
+        SELECT agentId FROM channel_period_bindings WHERE seatId=s.id ORDER BY grantVersion LIMIT 1) END
+      WHERE s.channelId=? AND (a.id IS NOT NULL OR s.id=?)
+      ORDER BY senior.joinedAt,senior.rowid LIMIT 1`, id, pending?.handoff ? pending.seatId : null)?.id ?? null;
   }
   snapshot(id, agent = null) {
     const channel = this.publicChannel(this.channel(id));
@@ -516,6 +538,7 @@ export class Channels extends EventEmitter {
       agents,
       ...(agent ? {
         self: { ...this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))), grant: this.periods.grant(id, agent.id), reconnect: this.periods.ownAttempt(id, agent.id),
+          rotation: this.rotation.self(id, agent.id),
           // A Council-started member rereads the Human's instructions here (#7155).
           ...(this.launch?.memberInstructions(agent.id) ? { instructions: this.launch.memberInstructions(agent.id) } : {}) },
         identityRequest: identityRequest(this.agent(id, agent.id)),
@@ -578,10 +601,7 @@ export class Channels extends EventEmitter {
     if (!this.orchestratorNameFree(id, [agentId], name)) fail(409, `${name} is already an agent's name in this channel`);
     this.run("UPDATE agents SET slot=NULL,name=?,autoNamed=0 WHERE id=?", name, agentId);
     this.seats.syncProfile(this.agent(id, agentId));
-    if (name !== a.name) this.event(id, "agent.renamed", {
-      agentId, oldName: a.name, name,
-      instruction: `${a.name} is now the orchestrator and goes by ${name}. Every agent should use the new name for this member. If this is your membership, adopt ${name} immediately. The membership token and ID are unchanged.`,
-    });
+    if (name !== a.name) this.announceName(id, a, name, (old, next) => `${old} is now the orchestrator and goes by ${next}.`);
   }
   // Settings changed the orchestrator's name: rename every current orchestrator.
   renameOrchestrators() {
@@ -631,10 +651,7 @@ export class Channels extends EventEmitter {
         AND NOT EXISTS (SELECT 1 FROM channel_period_bindings WHERE seatId=? AND revokedAt IS NULL)`,
         name, id, seatId, previous.name, seatId);
     }
-    if (name !== previous.name) this.event(id, "agent.renamed", {
-      agentId: previous.id, oldName: previous.name, name,
-      instruction: `${previous.name} is no longer the orchestrator and is now ${name}. Every agent should use the new name for this member. If this is your membership, adopt ${name} immediately. The membership token and ID are unchanged.`,
-    });
+    if (name !== previous.name) this.announceName(id, previous, name, (old, next) => `${old} is no longer the orchestrator and is now ${next}.`);
   }
   nameLists() {
     return resolveNameLists(this.root);
@@ -694,7 +711,7 @@ export class Channels extends EventEmitter {
       const identity = this.identity(input);
       identity.effort = launchedEffort(claimed?.seat) || identity.effort;
       const seat = orchestrator || claimed ? null : this.availableSlot(id, input.name ? undefined : identity.engine);
-      const slot = seat ? seat.slot : null;
+      const slot = seat ? seat.slot : seatClaim?.previousSlot ?? null;
       const name = asOrchestrator ? orchestratorName(this.root) : this.validName(id, claimed ? claimed.seat.name : input.name || seat.name);
       if (asOrchestrator && !this.orchestratorNameFree(id, [plan?.previous.id].filter(Boolean), name))
         fail(409, `${name} is already an agent's name in this channel`);
@@ -732,6 +749,7 @@ export class Channels extends EventEmitter {
       const agent = this.agent(id, agentId);
       if (claimed) {
         this.launch.bind(id, agent, claimed, input);
+        this.rotation.joined(id, claimed.seat, claimed.run, agent);
         this.event(id, "seat.updated", { seat: this.seats.get(id, claimed.seat.id) });
         if (appoint) this.assignOrchestrator(id, agentId);
       } else if (attempt && managed) {
@@ -772,9 +790,12 @@ export class Channels extends EventEmitter {
       a = c.orchestratorId ? this.agent(id, c.orchestratorId) : null;
     } else
       a = this.all("SELECT * FROM agents WHERE channelId=? AND leftAt IS NULL", id).find(
-        (a) => a.id === recipient || key(a.name) === key(String(recipient)),
+        (a) => a.id === recipient || key(a.name) === key(String(recipient)) || key(memberName(a)) === key(String(recipient)),
       );
     if (!a || a.leftAt) fail(400, "Recipient is not a current channel agent");
+    const rotation = this.rotation.current(id);
+    if (rotation?.handoff && rotation.fromAgentId === a.id)
+      fail(409, "This member has parked for rotation. Wait for the fresh session before sending a direct message.");
     return a.id;
   }
   message(id, agent, input) {
@@ -803,7 +824,7 @@ export class Channels extends EventEmitter {
       recipientId === "human"
         ? "Human"
         : recipientId
-          ? this.agent(id, recipientId).name
+          ? recipientIdentity.name
           : null;
     // Publish only after both the message and its retry key are durable.
     // A failed key write must not leave a delivered, untracked message.
@@ -861,18 +882,17 @@ export class Channels extends EventEmitter {
   rename(id, agentId, name) {
     const orchestrator = this.writable(id).orchestratorId === agentId;
     const a = this.agent(id, agentId);
+    if (a.leftAt) fail(409, "This session has already left.");
+    const r = this.rotation.current(id);
+    if (r && (r.fromAgentId === agentId || r.toAgentId === agentId))
+      fail(409, "Finish the rotation before renaming this member.");
     if (orchestrator && typeof name === "string" && name.trim() === a.name) return this.publicAgent(a);
     if (orchestrator) fail(409, "The orchestrator's name is set in Settings");
     name = this.validName(id, name, agentId);
     if (name === a.name) return this.publicAgent(a);
     this.run("UPDATE agents SET name=?,autoNamed=0 WHERE id=?", name, agentId);
     this.seats.syncProfile(this.agent(id, agentId));
-    this.event(id, "agent.renamed", {
-      agentId,
-      oldName: a.name,
-      name,
-      instruction: `${a.name} is now ${name}. Every agent should use the new name when addressing this member. If this is your membership, adopt ${name} immediately. The membership token and ID are unchanged.`,
-    });
+    this.announceName(id, a, name, (old, next) => `${old} is now ${next}.`);
     return this.publicAgent(this.agent(id, agentId));
   }
   setOrchestrationOnly(id, enabled) {
@@ -888,6 +908,7 @@ export class Channels extends EventEmitter {
   }
   orchestrator(id, agentId) {
     this.writable(id);
+    this.rotation.guardLead(id, this.seats.seatId(agentId));
     if (agentId && (this.agent(id, agentId).leftAt || !this.periods.grant(id, agentId)))
       fail(400, "Choose an agent who has joined this work session");
     const plan = this.demotion(id, agentId || null);
@@ -912,7 +933,7 @@ export class Channels extends EventEmitter {
     this.run("UPDATE channels SET leadSeatId=? WHERE id=?", leadSeatId, id);
     this.event(id, "channel.orchestrator", {
       agentId: agentId || null,
-      name: agentId ? this.agent(id, agentId).name : null,
+      name: agentId ? memberName(this.agent(id, agentId)) : null,
       guidance: this.channel(id).orchestratorGuidance,
     });
     return this.snapshot(id);
@@ -945,9 +966,11 @@ export class Channels extends EventEmitter {
         "UPDATE channels SET orchestratorId=NULL,orchestratorGuidance='' WHERE id=?",
         id,
       );
-      this.event(id, "channel.orchestrator", { agentId: null, name: null });
+      const r = this.rotation.current(id);
+      this.event(id, "channel.orchestrator", { agentId: null, name: null,
+        ...(r?.fromAgentId === agentId && r.handoff ? { rotatingTo: r.nextName } : {}) });
     }
-    this.event(id, "agent.left", { agentId, name: a.name });
+    this.event(id, "agent.left", { agentId, name: memberName(a) });
     return { ok: true };
   }
   markSeen(id, agentId, events) {
@@ -955,7 +978,7 @@ export class Channels extends EventEmitter {
     this.db.exec("BEGIN IMMEDIATE");
     this.receiptEvents = [];
     try {
-      this.receipts.mark(reader, events.filter((e) => e.channelId === id));
+      this.receipts.mark({ ...reader, name: memberName(reader) }, events.filter((e) => e.channelId === id));
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -1012,7 +1035,9 @@ export class Channels extends EventEmitter {
   // DMs, even when they predate the recent window.
   deliveryPage(agent, after, limit) {
     const id = agent.channelId;
-    if (!agent.managed && !this.launch.memberInstructions(agent.id))
+    // An invited replacement has no launch instructions. It still gets the
+    // same bounded first read as a hosted replacement.
+    if (!agent.managed && !(agent.sessionNumber > 1) && !this.launch.memberInstructions(agent.id))
       return this.history(id, agent, after, limit);
     const joined = this.get(`SELECT id FROM channel_events WHERE type='agent.joined'
       AND channelId=? AND json_extract(payload,'$.id')=? ORDER BY id DESC LIMIT 1`, id, agent.id);
@@ -1030,7 +1055,10 @@ export class Channels extends EventEmitter {
     if (through <= after) return this.history(id, agent, after, limit);
     // A first-time member never received broadcasts from before joining.
     // A replacement must still see unread directions for its predecessor.
-    const since = own.length === 1 ? joined.id : this.get(`SELECT min(id) AS id FROM channel_events
+    const handoff = this.get(`SELECT e.id FROM channel_rotations r JOIN channel_events e ON e.channelId=r.channelId
+      AND e.type='rotation.parked' AND json_extract(e.payload,'$.rotationId')=r.id
+      WHERE r.channelId=? AND r.toAgentId=?`, id, agent.id);
+    const since = own.length === 1 ? handoff?.id ?? joined.id : this.get(`SELECT min(id) AS id FROM channel_events
       WHERE channelId=? AND type='agent.joined' AND json_extract(payload,'$.id') IN (${marks})`, id, ...own)?.id ?? 0;
     return this.history(id, agent, after, limit, Number.MAX_SAFE_INTEGER, through, since);
   }

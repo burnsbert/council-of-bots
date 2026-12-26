@@ -2,6 +2,7 @@ import { fail, string } from "./store.js";
 import { taskPrefix } from "./settings.js";
 import { TaskPlan, writeScopes } from "./task-readiness.js";
 import { checks } from "./work-control.js";
+import { memberName } from "./channel-names.js";
 
 const terminal = new Set(["completed", "cancelled"]);
 // What kind of work a task is. Optional: a task with no kind (every task made
@@ -110,6 +111,8 @@ export class ChannelTasks {
     if (id === "human") return id;
     const member = this.channels.agent(channelId, id);
     if (member.leftAt != null) fail(400, "Choose an active channel member");
+    if (this.channels.rotation.waiting(channelId, member.id))
+      fail(409, "Wait for this seat to confirm its rotation before assigning it more work.");
     this.requireWorker(channelId, member.id);
     return member.id;
   }
@@ -367,7 +370,7 @@ export class ChannelTasks {
           const known = input.fileId == null || input.fileId === "" ? null : files.find(channelId, string(input.fileId, "fileId", 40));
           if (!known && (input.file == null || input.file === "")) fail(400, `Completing a ${task.kind} task needs its document: give file (a path) or fileId`);
           const path = known ? known.path : string(input.file, "file", 4000);
-          const name = human ? "Human" : this.channels.agent(channelId, actorId).name;
+          const name = human ? "Human" : memberName(this.channels.agent(channelId, actorId));
           const found = files.locate(channelId, path);
           // A refresh report must have the shape research-refresh-contract.md asks for.
           this.channels.research?.checkReport(channelId, task, found);

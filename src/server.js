@@ -136,6 +136,7 @@ export async function startServer({
       "/work-home.js",
       "/work-desk.js",
       "/work-review.js",
+      "/work-rotation.js",
       "/work.css",
       "/round-progress.js",
       "/theme.js",
@@ -174,6 +175,7 @@ export async function startServer({
       ];
     }),
   );
+  assets.set("/src/rotation-options.js", { content: readFileSync(new URL("./rotation-options.js", import.meta.url)), type: types[".js"] });
   for (const [route, specifier, type] of [
     ["/vendor/xterm.mjs", "@xterm/xterm/lib/xterm.mjs", types[".js"]],
     ["/vendor/xterm.css", "@xterm/xterm/css/xterm.css", types[".css"]],
@@ -291,6 +293,7 @@ export async function startServer({
     // active rooms or channels only block one the person hasn't confirmed.
     const settling = !!(
       channelSessions.starting.size ||
+      channels.rotation.jobs.size ||
       teamPlanner.active ||
       mutations > ownMutation
     );
@@ -1111,6 +1114,7 @@ export async function startServer({
     join(root, "open.html"),
     `<!doctype html><meta charset="utf-8"><title>Open Council of Bots</title><meta http-equiv="refresh" content="0;url=${origin}"><a href="${origin}">Open Council of Bots</a>`,
   );
+  channels.rotation.start();
   const sweep = setInterval(() => {
     participants.touch();
     store.sweep();
@@ -1124,6 +1128,7 @@ export async function startServer({
     terminalWake.stop();
     try {
       for (const abortWait of [...waiters]) abortWait();
+      await channels.rotation.close();
       await terminalHost.shutdown();
       await channelContinue.close();
       await channelSessions.close();

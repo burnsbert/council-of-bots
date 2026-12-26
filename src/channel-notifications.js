@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { fail } from "./store.js";
 import { channelAlert } from "./channel-read-link.js";
-import { candidateAlertSql, isCandidateAlertType, isLeadOnlyType } from "./channel-event-types.js";
+import { memberName } from "./channel-names.js";
+import { candidateAlertSql, isCandidateAlertType, isLeadOnlyType, isTargetedType, targetedControlSql } from "./channel-event-types.js";
 
 export const notificationEngines = [
   "antigravity",
@@ -21,7 +22,7 @@ export function mentionsName(text, name) {
   const trimmed = name.trim();
   if (!trimmed) return false;
   return new RegExp(
-    `(?<![\\p{L}\\p{N}_])${escapeRegex(trimmed)}(?![\\p{L}\\p{N}_])`,
+    `(?<![\\p{L}\\p{N}_])${escapeRegex(trimmed)}(?![\\p{L}\\p{N}_]|-\\d)`,
     "iu",
   ).test(text);
 }
@@ -272,6 +273,7 @@ export class ChannelNotifications {
     if (!context.ordinaryEnabled || event.id < context.earliestEventId) return false;
     if (event.authorId != null && event.authorId === member.id) return false;
     if (event.recipientId != null && event.recipientId !== member.id) return false;
+    if (isTargetedType(event.type)) return event.recipientId === member.id;
     if (event.type === "work.check-end") return !!event.payload?.notifyAgentIds?.includes(member.id);
     if (isLeadOnlyType(event.type)) return !!context.isLead && event.payload?.id !== member.id;
     // The team lead / active orchestrator wakes on all relevant channel activity.
@@ -290,7 +292,8 @@ export class ChannelNotifications {
         (context.teamLeadId && event.authorId === context.teamLeadId)
       )
         return true;
-      return mentionsName(event.payload?.text, member.name);
+      return mentionsName(event.payload?.text, member.baseName ?? member.name) ||
+        (member.sessionNumber > 1 && mentionsName(event.payload?.text, memberName(member)));
     }
     if (event.type.startsWith("task.")) {
       const task = event.payload?.task;
@@ -415,9 +418,10 @@ export class ChannelNotifications {
     if (agent.endedAt != null) return { ended: true, cursor: latest, hasMore: false, alerts: [] };
     if (row.state === "verifying") return { cursor: row.cursor, alerts: [], hasMore: false, verifying: true };
     if (row.ringAt != null) {
-      // A time-limited control notice must break through an older outstanding ring.
+      // Stop, reconnect and targeted session changes must reach an idle member
+      // even when the last ordinary alert has not been answered.
       const next = this.channels.get(`SELECT id FROM channel_events WHERE channelId=? AND id>? AND
-        (type IN ('period.stopping','period.stopped') OR (type='period.reconnect-requested' AND recipientId=?)) LIMIT 1`,
+        (type IN ('period.stopping','period.stopped') OR (${targetedControlSql} AND recipientId=?)) LIMIT 1`,
         agent.channelId, row.ringAt, agent.id);
       if (!next) return { cursor: latest, alerts: [], hasMore: false, ringing: true };
     }

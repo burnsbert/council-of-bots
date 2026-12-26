@@ -265,12 +265,13 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
   }
 
   const seatOf = (seatId) => getState()?.seats?.find((s) => s.id === seatId);
+  const label = (seat) => seat?.displayName || seat?.name || "this member";
   const base = (seatId) => `/channels/${channelId}/seats/${seatId}/terminal`;
   const phase = () => {
     const c = getState()?.channel || {};
     return c.endedAt != null ? "finished" : c.stoppedAt != null ? "stopped" : c.stoppingAt != null ? "stopping" : "working";
   };
-  const viewOf = (s) => terminalView({ name: seatOf(s.seatId)?.name || "this member", status: s.status, exitCode: s.exitCode, phase: phase(), connection: s.connection, writer: s.queue.writer, held: s.held, closedByYou: s.closedByYou });
+  const viewOf = (s) => terminalView({ name: label(seatOf(s.seatId)), status: s.status, exitCode: s.exitCode, phase: phase(), connection: s.connection, writer: s.queue.writer, held: s.held, closedByYou: s.closedByYou });
 
   async function session(seatId) {
     if (sessions.has(seatId)) return sessions.get(seatId);
@@ -499,10 +500,10 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     const s = sessions.get(selected), seat = seatOf(selected), state = getState();
     $("terminal-project").textContent = state?.channel?.title || "";
     const options = terminalSeats().map((t) => {
-      const o = new Option(`${unseen(t) && t.id !== selected ? "• " : ""}${t.name} · ${t.engine || "agent"} · ${t.model || "default model"} · ${statusWord[live(t)] || live(t)}`, t.id);
+      const o = new Option(`${unseen(t) && t.id !== selected ? "• " : ""}${label(t)} · ${t.engine || "agent"} · ${t.model || "default model"} · ${statusWord[live(t)] || live(t)}`, t.id);
       return o;
     });
-    if (seat && !options.some((o) => o.value === selected)) options.unshift(new Option(seat.name, selected));
+    if (seat && !options.some((o) => o.value === selected)) options.unshift(new Option(label(seat), selected));
     const select = $("terminal-member");
     // Relabel in place so a focused list keeps its place; rebuild only when the members change.
     const same = select.options.length === options.length && options.every((o, i) => select.options[i].value === o.value);
@@ -586,10 +587,10 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     const s = sessions.get(seatId), seat = seatOf(seatId);
     if (!s?.launchId && !seat?.terminal?.launchId) return;
     const launchId = s?.launchId || seat.terminal.launchId, url = `/channels/${getChannelId()}/seats/${seatId}/terminal/close`;
-    confirmAction(`Close ${seat?.name || "this member"}'s session?`, "This ends the member's CLI process. Its tasks stay assigned to it, and its past messages stay in the channel. Anything it hasn't saved is lost.", async () => {
+    confirmAction(`Close ${label(seat)}'s session?`, "This ends the member's CLI process. Its tasks stay assigned to it, and its past messages stay in the channel. Anything it hasn't saved is lost.", async () => {
       await api(url, { launchId });
       if (s) { s.closedByYou = true; update(); }
-      toast(`Closing ${seat ? `${seat.name}'s` : "the"} session.`);
+      toast(`Closing ${seat ? `${label(seat)}'s` : "the"} session.`);
     }, { label: "Close session" });
   }
   for (const button of panel.querySelectorAll("#terminal-keys button")) {
@@ -627,7 +628,7 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
   function button(seat) {
     const b = node("button", `Open terminal${unseen(seat) && seat.id !== selected ? " •" : ""}`);
     b.type = "button";
-    b.setAttribute("aria-label", `Open ${seat.name}'s terminal${unseen(seat) ? " (new output)" : ""}`);
+    b.setAttribute("aria-label", `Open ${label(seat)}'s terminal${unseen(seat) ? " (new output)" : ""}`);
     b.onclick = () => void open(seat.id);
     return b;
   }

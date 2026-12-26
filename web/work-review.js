@@ -1,3 +1,5 @@
+import { showHandoffs } from "./work-rotation.js";
+
 const duration = (ms) => ms < 60000 ? "<1 min" : ms < 3600000 ? `${Math.floor(ms / 60000)} min` : `${Math.floor(ms / 3600000)}h ${Math.floor(ms / 60000) % 60}m`;
 const stamp = (ms) => new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
@@ -160,7 +162,23 @@ export function workReview({ api, node, button, action, heading, getState, toast
       target.append(focus);
     }
     totals("This session", [[duration(selected.elapsedMs),"Elapsed"],[selected.completed,"Completions"],[selected.checksStarted,"Reserved checks"],[selected.repeats,"Repeat runs"]]);
-    target.append(note(`${selected.created} tasks added · ${selected.blocked} blocks · ${selected.failedChecks} failed reviews or QA tasks · ${selected.messages} messages · ${selected.questions} questions`));
+    target.append(note(`${selected.created} task${selected.created === 1 ? "" : "s"} added · ${selected.blocked} blocks · ${selected.failedChecks} failed reviews or QA tasks · ${selected.messages} messages · ${selected.questions} questions`));
+    if (info.rotations?.length) {
+      const { total, completed } = info.rotations[0], channelId = getState().channel.id;
+      const log = node("ol", undefined, "wd-log");
+      for (const r of info.rotations) {
+        const row = node("li");
+        const outcome = r.state === "accepted" ? "Confirmed" : r.state === "failed" ? "Needs attention" : r.state[0].toUpperCase() + r.state.slice(1);
+        row.append(line(node("strong", r.state === "cancelled" ? r.name : `${r.name} → ${r.nextName}`), node("span", outcome)),
+          note([r.reason, r.endedAt && duration(r.endedAt - r.requestedAt) + " elapsed",
+            r.transferred != null && `${r.transferred} task${r.transferred === 1 ? "" : "s"} transferred`].filter(Boolean).join(" · ")),
+          node("small", stamp(r.requestedAt)));
+        if (r.hasHandoff) row.append(button("View handoff", () =>
+          showHandoffs(channelId, r.seatId, r.state === "accepted" ? r.nextName : r.name, { node, line, note, button, api }, r.id), "work-link"));
+        log.append(row);
+      }
+      target.append(heading("Session rotations"), note(`${completed} of ${total} confirmed. ${total > info.rotations.length ? "Showing the latest 12. " : ""}Elapsed time includes the wait for a safe handoff.`), log);
+    }
     if (info.signals.length) target.append(heading("What to revisit"));
     for (const issue of info.signals) {
       const card = node("article", undefined, "work-signal");
@@ -182,6 +200,7 @@ export function workReview({ api, node, button, action, heading, getState, toast
     } else if (!info.signals.length) target.append(note("No deliveries or problems recorded this session."));
     if (info.members.length) {
       target.append(heading("Participation"));
+      if (selected.members > info.members.length) target.append(note(`Showing ${info.members.length} of ${selected.members} sessions, starting with current members and recent departures.`));
       const table = node("table");
       const header = table.createTHead().insertRow();
       for (const col of ["Member", "Messages", "Blocks", "Completions"]) header.append(node("th", col));
@@ -280,7 +299,7 @@ export function workReview({ api, node, button, action, heading, getState, toast
       if (e.id <= through) return false;
       if (tab === "checks") return /^(work\.check-|task\.)/.test(e.type);
       if (e.type === "message") return tab === "insights" || (!e.recipientId && e.authorId === "human");
-      return /^(task|work|period|milestone|question|decision|file|channel)\./.test(e.type) || ["agent.joined", "agent.left", "agent.renamed"].includes(e.type);
+      return /^(task|work|period|milestone|question|decision|file|channel|rotation)\./.test(e.type) || ["agent.joined", "agent.left", "agent.renamed"].includes(e.type);
     };
     if (!events.some(relevant)) return;
     button.textContent = "New activity · Refresh";

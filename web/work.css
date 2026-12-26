@@ -81,6 +81,10 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 .wh-options { margin-top:4px; min-height:28px; flex-wrap:wrap }
 .wh-presets { display:flex; gap:14px; margin-left:auto }
 .wh-presets .work-link { font-size:12px }
+#wh-shifts:not([hidden]) { display:flex; align-items:center; gap:10px; margin-top:8px; flex-wrap:wrap }
+#wh-shifts label { font-size:13px; color:var(--text-secondary); font-weight:400 }
+#wh-shifts select { padding:6px 8px; font-size:12px; width:auto; background:var(--bg) }
+#wh-shifts small { font-size:12px; color:var(--muted); line-height:1.4 }
 #wd-main .wd-ask { color:var(--accent); display:block; font-size:12px }
 #wd-main .work-highlight[open] p { margin-bottom:0; white-space:pre-wrap }
 .wh-options input[type="checkbox"],.wd-task input[type="checkbox"] { width:16px; height:16px; margin:0; accent-color:var(--accent); flex:none }
@@ -148,6 +152,46 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 .wd-agent .work-line { justify-content:flex-start; flex-wrap:wrap; gap:8px }
 .wd-agent .work-line strong { margin-right:0 }
 .wd-agent-actions { display:flex; flex-direction:column; align-items:end }
+.wr-panel { border-bottom:1px solid var(--line); padding:4px 0 10px; font-size:13px }
+.wr-panel > p:empty { display:none }
+.wr-panel .work-note { font-size:12px; margin:5px 0 8px }
+.wr-settings > summary { display:flex; justify-content:space-between; gap:6px; align-items:center; padding:6px 0; flex-wrap:wrap }
+.wr-settings > summary span:first-child { font-weight:600; color:var(--text-secondary); margin-right:auto }
+.wr-settings > summary::after { content:"›"; display:grid; place-items:center; width:18px; height:18px; font-weight:600; font-size:17px; line-height:1 }
+.wr-settings[open] > summary::after { content:"⌄"; font-size:14px }
+.wr-settings .work-switch { width:fit-content; max-width:100%; flex-wrap:wrap; margin:8px 0 }
+.wr-settings .work-switch button { padding:6px 9px; opacity:1 }
+.wr-live { margin:6px 0; padding:13px 15px; border-radius:10px; background:var(--tint); border:1px solid var(--tint-border) }
+.wr-live .work-line { flex-wrap:wrap; justify-content:flex-start }
+.wr-live strong,.wr-member small { color:var(--accent) }
+.wr-error strong { color:var(--danger) }
+.wr-live small { font-size:12px; color:var(--muted) }
+.wr-member { display:flex; align-items:center; justify-content:space-between; gap:8px; border-top:1px solid var(--line); padding:10px 0 }
+.wr-member .work-note { margin:2px 0 0 }
+.wr-member small { flex:none }
+.wr-member button,.wr-live button { font-size:12px; flex:none }
+.wr-note { margin:8px 0; font-size:12px }
+.wr-note b { display:block; margin-top:12px }
+.wr-note p { white-space:pre-wrap }
+.wr-note textarea { display:block; width:100%; font:inherit; line-height:1.5; resize:vertical }
+.wd-agent button.wr-name { padding:0; border-radius:3px; font:inherit; color:var(--text); text-decoration:underline dotted var(--muted); text-underline-offset:4px }
+.wd-agent button.wr-name:hover { color:var(--accent); text-decoration:underline }
+.wr-history { max-height:min(80dvh,760px); overflow:auto; overflow-wrap:anywhere }
+.wr-history .work-line { justify-content:space-between; flex-wrap:wrap }
+.wr-history h2 { margin:0 }
+.wr-history > .work-line:first-child { flex-wrap:nowrap }
+.wr-history > .work-line:first-child button { flex:none }
+.wr-history article { margin-top:16px; border-top:1px solid var(--line); padding-top:16px }
+.wr-history article small { color:var(--accent); font-weight:600 }
+.wr-history .wr-note { font-size:14px; margin:12px 0 }
+.wr-history .work-note { margin:6px 0; line-height:1.5 }
+.wr-history .wr-note p { color:var(--text-secondary) }
+.wr-history [role=status]:empty { display:none }
+.wr-invite { overflow-wrap:anywhere }
+.wr-invite .work-line { justify-content:space-between; flex-wrap:wrap; margin-bottom:12px }
+.wr-invite h2 { margin:0 }
+.wr-invite textarea { font-size:13px; line-height:1.55; resize:vertical }
+.wr-invite .work-note { margin:9px 0 14px }
 .wd-work,.wd-reason { margin:5px 0 0; font-size:13px; line-height:1.5; white-space:pre-wrap }
 .wd-reason { color:var(--accent) }
 .wd-tools { margin-top:20px; border-top:1px solid var(--line); padding-top:16px }
@@ -177,7 +221,8 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 .wd-log { list-style:none; padding:0; margin:16px 0 0 6px; border-left:1px solid var(--line) }
 .wd-log li { padding:0 0 18px 18px; position:relative; line-height:1.55; font-size:13px }
 .wd-log li::before { content:""; position:absolute; left:-5px; top:6px; width:7px; height:7px; border:1px solid var(--accent); border-radius:50%; background:var(--bg) }
-.wd-log li .work-line { align-items:baseline }
+.wd-log li .work-line { align-items:baseline; flex-wrap:wrap }
+.wd-log small + button.work-link { margin-left:10px; text-decoration:underline; text-underline-offset:3px }
 .wd-log li .work-line span { font-size:12px; flex-shrink:0; color:var(--muted) }
 .wd-log li .work-line .work-pass { color:var(--green) }
 .wd-log li .work-line .work-fail { color:var(--danger) }
@@ -206,6 +251,9 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 #wd-chat .channel-message-footer button { font-size:11px; padding:2px 6px; color:var(--muted) }
 #wd-chat #channel-composer { padding:14px 17px }
 #wd-chat :is(#channel-dm-note,#channel-pause) { display:none }
+#wd-chat #channel-to:invalid ~ #channel-dm-note { display:block; color:var(--accent); flex-basis:100%; font-size:12px }
+#channel-messages .wr-divider { display:flex; align-items:center; gap:10px; width:100%; margin:7px 0; white-space:normal; overflow-wrap:anywhere }
+#channel-messages .wr-divider::before,#channel-messages .wr-divider::after { content:""; height:1px; background:var(--line); flex:1; min-width:12px }
 #wd-chat #channel-to { width:auto; flex:1 }
 #wd-chat .channel-send-row small { font-size:11px }
 #wd-chat #channel-message { font-size:14px; min-height:84px }

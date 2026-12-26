@@ -7,13 +7,16 @@ export const COORDINATION_PREFIXES = ["task.", "decision.", "question.", "milest
 // Channel notices that concern every member.
 const NOTICES = ["channel.orchestration-only", "agent.renamed", "human.address-changed"];
 // What an agent's alert helper looks at; relevance rules then narrow it down.
-// The Human asking the lead seat for a team proposal, addressed to that member alone.
-const TARGETED = ["team.suggestion-requested"];
+// Instructions for a specific membership, including workers who do not lead.
+const ROTATION_NOTICES = ["rotation.requested", "rotation.takeover", "rotation.cancelled"];
+const TARGETED = ["team.suggestion-requested", ...ROTATION_NOTICES];
 // A member joining: news for the team lead alone, so it can hand out work.
 const LEAD_ONLY = ["agent.joined"];
 const ALERT_TYPES = ["work.check-end", "period.stopping", "period.stopped", "period.reconnect-requested", "message", ...NOTICES, ...TARGETED, ...LEAD_ONLY, "channel.orchestrator"];
 
 export const isLeadOnlyType = (type) => LEAD_ONLY.includes(type);
+export const isTargetedType = (type) => TARGETED.includes(type);
+export const targetedControlSql = `type IN ('period.reconnect-requested',${ROTATION_NOTICES.map((t) => `'${t}'`).join(",")})`;
 
 export const isCoordinationType = (type) => COORDINATION_PREFIXES.some((prefix) => type.startsWith(prefix));
 
@@ -31,7 +34,7 @@ export function wakesOrchestrator(event, orchestratorId) {
   if (event.recipientId && event.recipientId !== orchestratorId) return false;
   if (event.type === "work.check-end") return event.payload?.notifyAgentIds?.includes(orchestratorId) ?? false;
   if (event.type === "message") return event.recipientId === orchestratorId || (!event.recipientId && event.authorId === "human");
-  if (TARGETED.includes(event.type)) return event.recipientId === orchestratorId;
+  if (isTargetedType(event.type)) return event.recipientId === orchestratorId;
   if (LEAD_ONLY.includes(event.type)) return event.payload?.id !== orchestratorId;
   return NOTICES.includes(event.type) || isCoordinationType(event.type);
 }

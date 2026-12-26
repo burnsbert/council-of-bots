@@ -24,11 +24,14 @@ export function channelIdentityDetails(agent = {}) {
   ].join(" · ");
 }
 
-// The roster leaves out a stopped orchestrator once it has been revived: the
-// revived one takes its place.
+// Display one occupant per rotated seat. History still has all memberships.
 export function rosterAgents(agents = []) {
   const replaced = new Set(agents.map((a) => a.revivedFrom).filter(Boolean));
-  return agents.filter((a) => !replaced.has(a.id));
+  const latest = new Map();
+  for (const a of agents) if (a.seatId && a.sessionNumber > 1)
+    latest.set(a.seatId, Math.max(latest.get(a.seatId) || 1, a.sessionNumber));
+  return agents.filter((a) => !replaced.has(a.id) &&
+    !(a.leftAt && latest.get(a.seatId) > (a.sessionNumber || 1)));
 }
 // The Roles field in Edit identity: names separated by commas.
 export const parseRoleList = (text = "") => String(text ?? "").split(",").map((r) => r.trim()).filter(Boolean);
@@ -227,7 +230,12 @@ export function createChannelUI({
       </form>
     </dialog>
     <dialog id="channel-access-dialog" class="channel-dialog" aria-labelledby="channel-access-heading"><h2 id="channel-access-heading">Restore existing session access</h2><p class="channel-help">Paste this into the same agent session. Its membership and task ownership stay intact. This prompt contains a local protected-file path, not a membership token.</p><textarea id="channel-access-prompt" rows="8" readonly aria-label="Session recovery prompt"></textarea><div class="channel-dialog-actions"><button type="button" data-close="channel-access-dialog">Close</button><button type="button" id="channel-access-copy" class="primary">Copy recovery prompt</button></div></dialog>
-    <dialog id="channel-invite-dialog" class="channel-dialog" aria-labelledby="channel-invite-heading"><button type="button" class="channel-dialog-x" data-close="channel-invite-dialog" aria-label="Close" title="Close">\u00d7</button><h2 id="channel-invite-heading">Invite existing agents</h2><ol class="invite-steps"><li>Open the agent session you want to add, in its own app or CLI. An existing session works.</li><li>Copy the prompt below and paste it into that session.</li></ol><p id="channel-invite-error" role="alert" hidden></p><label for="channel-invite-prompt">Ready-to-paste prompt</label><textarea id="channel-invite-prompt" rows="5" readonly></textarea><p class="channel-help">The instructions link in this prompt grants channel membership. It works on this computer; remote sessions need a separately configured trusted connection. Human sees all DMs.</p><details><summary>General fallback instructions</summary><pre id="channel-invite-instructions"></pre></details><div class="channel-dialog-actions"><button type="button" data-close="channel-invite-dialog">Close</button><button id="channel-copy-prompt" class="primary" type="button">Copy prompt</button></div></dialog>
+    <dialog id="channel-invite-dialog" class="channel-dialog" aria-labelledby="channel-invite-heading"><button type="button" class="channel-dialog-x" data-close="channel-invite-dialog" aria-label="Close" title="Close">\u00d7</button><h2 id="channel-invite-heading">Invite existing agents</h2>
+      <div id="channel-invite-replace" class="work-signal" hidden>
+        <p class="work-note">This prompt adds a new teammate. To keep a member’s role and assignments, use a handoff.</p>
+        <button type="button" class="work-link" id="channel-invite-switch">Open session rotation →</button>
+      </div>
+      <ol class="invite-steps"><li>Open the agent session you want to add, in its own app or CLI. An existing session works.</li><li>Copy the prompt below and paste it into that session.</li></ol><p id="channel-invite-error" role="alert" hidden></p><label for="channel-invite-prompt">Ready-to-paste prompt</label><textarea id="channel-invite-prompt" rows="5" readonly></textarea><p class="channel-help">The instructions link in this prompt grants channel membership. It works on this computer; remote sessions need a separately configured trusted connection. Human sees all DMs.</p><details><summary>General fallback instructions</summary><pre id="channel-invite-instructions"></pre></details><div class="channel-dialog-actions"><button type="button" data-close="channel-invite-dialog">Close</button><button id="channel-copy-prompt" class="primary" type="button">Copy prompt</button></div></dialog>
     <dialog id="channel-rename-dialog" class="channel-dialog" aria-labelledby="channel-rename-heading"><form id="channel-rename-form"><h2 id="channel-rename-heading">Edit agent identity</h2><p class="channel-help">The agent receives a rename event and its current name with its next inbox check. Its identity and existing DMs stay intact.</p><label for="channel-new-name">First name</label><input id="channel-new-name" maxlength="40" required><label for="channel-identity-engine">Platform</label><input id="channel-identity-engine" maxlength="100" required><label for="channel-identity-model">Model</label><input id="channel-identity-model" maxlength="200" placeholder="Unknown"><label for="channel-identity-effort">Thinking level</label><input id="channel-identity-effort" maxlength="100" placeholder="Unknown"><label for="channel-identity-session">Platform session name or ID <small>(optional)</small></label><input id="channel-identity-session" maxlength="200"><label for="channel-identity-roles">Roles <small>(up to two, separated by commas)</small></label><input id="channel-identity-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><p id="channel-identity-roles-help" class="channel-help">Optional. A role is a lasting part on the team, such as Front End or API Work, not a task. Roles help related work land with the agent that already has the context. The orchestrator decides whether to use them; agents don't set their own unless asked.</p><p id="channel-rename-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-rename-dialog">Cancel</button><button type="submit" class="primary">Save identity</button></div></form></dialog>
     <dialog id="channel-launch-dialog" class="channel-dialog" aria-labelledby="channel-launch-heading"><form id="channel-launch-form"><h2 id="channel-launch-heading">Launch an orchestrator</h2><p class="channel-help">Creates one coordinator using an installed CLI and its account. It coordinates through the channel when you send direction or it receives a DM. No persona, temperament, rounds, or continuous inference. Its name and coordination guidance can be customized in workspace Settings.</p><label for="channel-launch-engine">Tool</label><select id="channel-launch-engine" required></select><label for="channel-launch-model">Model</label><select id="channel-launch-model" required></select><label for="channel-launch-effort">Thinking level</label><select id="channel-launch-effort"></select><p id="channel-launch-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-launch-dialog">Cancel</button><button type="submit" id="channel-launch-submit" class="primary">Launch orchestrator</button></div></form></dialog>
     <dialog id="channel-confirm-dialog" class="channel-dialog" aria-labelledby="channel-confirm-heading"><h2 id="channel-confirm-heading"></h2><p id="channel-confirm-description"></p><div class="channel-dialog-actions"><button type="button" data-close="channel-confirm-dialog">Cancel</button><button id="channel-confirm-action" type="button" class="danger">Confirm</button></div></dialog>
@@ -712,6 +720,7 @@ export function createChannelUI({
       endedAt: channel.endedAt,
       archived: channel.archived,
       role: channel.orchestratorId,
+      rotation: [state.rotation?.current?.seatId, state.rotation?.current?.state],
       kind: state.orchestratorKind,
       lead: channel.leadSeatId,
       period: channel.currentPeriodId,
@@ -756,7 +765,7 @@ export function createChannelUI({
         rename.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m16 3 5 5-12 12-6 1 1-6Z"/><path d="m14 5 5 5"/></svg>';
         rename.onclick = () => {
           quickRename = { channelId: current, agentId: a.id };
-          $("agent-name-input").value = a.name;
+          $("agent-name-input").value = a.baseName || a.name;
           error("agent-name-error");
           $("agent-name-dialog").showModal(); $("agent-name-input").select();
         };
@@ -985,7 +994,7 @@ export function createChannelUI({
   function openIdentity(a) {
     const orchestrating = a.id === state?.channel.orchestratorId;
     renameId = a.id;
-    $("channel-new-name").value = a.name;
+    $("channel-new-name").value = a.baseName || a.name;
     $("channel-identity-roles").value = (a.assignedRoles || []).join(", ");
     $("channel-identity-roles").readOnly = orchestrating;
     $("channel-identity-roles").title = orchestrating ? "The orchestrator's roles are orchestrator and team lead" : "";
@@ -1005,9 +1014,15 @@ export function createChannelUI({
   function renderRecipients() {
     if (!state) return;
     const { channel, agents } = state;
-    const recipients = channel.stoppedAt || channel.stoppingAt ? agents : agents.filter((a) => state.seats.some((s) => s.agentId === a.id));
+    const r = state.rotation?.current;
+    const parked = r?.handoff && r.state !== "accepting" ? r.seatId : null;
+    const recipients = channel.stoppedAt || channel.stoppingAt ? agents :
+      agents.filter((a) => state.seats.some((s) => s.agentId === a.id && s.id !== parked));
     const options = recipientOptions(recipients, channel.orchestratorId);
     selection = recipientSelection(options, channel, selection, chosenRecipient, drafts.get(current)?.to);
+    // Do not turn a lead DM into a broadcast while the member is parked.
+    const rotatingLead = channel.leadSeatId && channel.leadSeatId === r?.seatId && (parked || !channel.orchestratorId);
+    if (rotatingLead && !selection.chosen && !drafts.has(current)) selection.value = "";
     const to = $("channel-to");
     to.replaceChildren(...options.map((o) => new Option(o.label, o.value)));
     if (!selection.value) to.prepend(new Option("Choose recipient", ""));
@@ -1023,7 +1038,13 @@ export function createChannelUI({
   function updateRecipient() {
     const to = $("channel-to");
     if (!to.value) {
-      $("channel-dm-note").textContent = "Recipient left. Choose who should receive this draft.";
+      const draft = drafts.get(current);
+      const old = draft && state.agents.find((a) => a.id === draft.to);
+      const next = old?.seatId && state.agents.find((a) => a.seatId === old.seatId && !a.leftAt && a.sessionNumber > old.sessionNumber);
+      $("channel-dm-note").textContent = next ? `${next.name} replaced ${old.name}. Choose a recipient for this draft.` :
+        old && !old.leftAt && old.seatId === state.rotation?.current?.seatId ? `${old.name} is parked. Wait or choose a recipient.` :
+        draft?.to === "" ? "Choose who should receive this draft." :
+        draft ? "Recipient left. Choose who should receive this draft." : "Lead is rotating. Wait or choose a recipient.";
       return;
     }
     $("channel-dm-note").textContent =
@@ -1160,6 +1181,16 @@ export function createChannelUI({
       const descriptions = {
         "human.address-changed": () => `Agents should now address you as ${p.humanName}.`,
         "channel.created": () => "Channel created.",
+        "rotation.configured": () => `Session rotation changed to ${p.mode}.`,
+        "rotation.requested": () => `Requested a handoff from ${historicalLabel(e.recipientId)}.`,
+        "rotation.parked": () => `${historicalLabel(e.authorId)} saved a handoff and parked.`,
+        "rotation.closing": () => "Closing the previous session.",
+        "rotation.launching": () => "Starting a fresh session.",
+        "rotation.joining": () => "Waiting for the fresh session to join.",
+        "rotation.takeover": () => `${historicalLabel(e.recipientId)} joined to review the handoff.`,
+        "rotation.cancelled": () => "Session rotation cancelled.",
+        "rotation.retry": () => "Retrying session rotation.",
+        "rotation.failed": () => "Rotation needs attention. Check the team overview.",
         "work.checkpoint": () => `${historicalLabel(e.authorId, null, e.createdAt)} saved handoff #${e.id} · ${p.summary}`,
         "work.check-start": () => `${historicalLabel(e.authorId, null, e.createdAt)} reserved ${p.resource} for #${e.id} · ${p.name}`,
         "work.check-end": () => `Check #${p.runId} · ${p.outcome} · ${p.evidence}`,
@@ -1174,7 +1205,7 @@ export function createChannelUI({
         "agent.left": () => `${memberLabel()} left the channel.`,
         "channel.orchestration-only": () => p.enabled ? "Orchestration only enabled. The orchestrator must delegate all tasks." : "Orchestration only disabled.",
         "channel.orchestrator": () =>
-          p.name
+          p.rotatingTo ? `Holding the lead role for ${p.rotatingTo}.` : p.name
             ? `${memberLabel()} is now the orchestrator.`
             : "Orchestrator role is unassigned.",
         "channel.ended": () => "Project ended by the human. Memberships closed; history retained.",
@@ -1187,6 +1218,13 @@ export function createChannelUI({
       };
       if (descriptions[e.type])
         appendSystemLabel(descriptions[e.type]);
+      if (e.type === "rotation.accepted") {
+        const marker = node("button", `${p.previous} → ${p.name} · View handoff`, "work-link wr-divider");
+        marker.type = "button";
+        marker.setAttribute("aria-haspopup", "dialog");
+        marker.onclick = () => desk.handoff(e.channelId, p);
+        feed.append(marker);
+      }
       // Seat changes the Human made. A join's own seat is covered by its
       // "joined" line, so automatic ones aren't repeated.
       if (e.type.startsWith("seat.") && e.authorId === "human") {
@@ -1309,7 +1347,14 @@ export function createChannelUI({
       error("channel-invite-error", e.message);
     }
   }
+  $("channel-invite-switch").onclick = () => {
+    $("channel-invite-dialog").close();
+    desk.rotation();
+  };
   $("channel-invite").onclick = () => {
+    const r = state?.rotation;
+    $("channel-invite-replace").hidden = !r?.members.some((m) => m.invited) && !r?.current?.invited;
+    $("channel-invite-switch").textContent = r?.current?.invited ? "Continue " + r.current.name + "’s handoff →" : "Open session rotation →";
     $("channel-invite-dialog").showModal();
     void loadInvitation();
   };

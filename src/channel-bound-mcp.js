@@ -107,8 +107,23 @@ export const channelToolDefinitions = [
   },
   {
     name: "channel_work_brief",
-    description: "Compact shared handoff after interruption or context loss, with self.grant and self.reconnect. Does not mark messages read. Get current tasks and unread directions before working.",
+    description: "Compact shared handoff with self.grant, self.reconnect and any self.rotation instructions for this session. Does not mark messages read. Get current tasks and unread directions before working.",
     schema: {}, action: "/work-brief", method: "GET",
+  },
+  {
+    name: "channel_rotation",
+    description: "Invited and Council terminal members. Use self.grant and self.rotation from channel_work_brief. Report observed session compactions. For handoff, finish jobs, edits, checks and task handoffs first, then send rotationId, safe=true, summary and next. Omit secrets and DMs. Stay parked. Council closes hosted terminals only. Invited members wait for the human’s replacement or cancellation. To accept in a hosted terminal, review the handoff and assignments, then send rotationId, assignmentKey and ready=true.",
+    schema: {
+      periodId: z.string(), grantVersion: z.number().int().positive(),
+      action: z.enum(["report", "handoff", "accept"]),
+      compactions: z.number().int().nonnegative().optional().describe("Total observed in this session. Never estimate."),
+      rotationId: z.string().optional(),
+      safe: z.literal(true).optional(),
+      summary: z.string().min(1).max(1800).optional(), next: z.string().min(1).max(800).optional(),
+      evidence: z.string().max(1000).optional(), risks: z.string().max(1000).optional(),
+      assignmentKey: z.string().optional(), ready: z.literal(true).optional(),
+    },
+    action: "/rotation",
   },
   {
     name: "channel_checkpoint",

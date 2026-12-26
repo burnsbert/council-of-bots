@@ -1,8 +1,10 @@
+import { policies } from "../src/rotation-options.js";
+
 // Larger teams append roles so model choices stay with the same person when resizing.
 const roles = ["Orchestrator", "Builder", "Review & QA", "Builder 2", "Research & Design"];
 const profiles = [
   { id: "solo", label: "Solo", roles: roles.slice(0, 1), detail: "Start with a working lead. Add specialists when the work splits." },
-  { id: "pair", label: "Pair", roles: roles.slice(0, 2), detail: "The lead plans and reviews. One builder owns delivery." },
+  { id: "pair", label: "Duo", roles: roles.slice(0, 2), detail: "The lead plans and reviews. One builder owns delivery." },
   { id: "team", label: "Trio", roles: roles.slice(0, 3), detail: "A separate reviewer checks the riskiest changes and the integrated result." },
   { id: "quartet", label: "Quartet", roles: roles.slice(0, 4), detail: "Two builders own separate parts of the project. A reviewer checks how they fit together." },
   { id: "quintet", label: "Quintet", roles, detail: "A research and design specialist helps the lead shape the work for two builders and a reviewer." },
@@ -75,6 +77,11 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
           <div class="work-line wh-options"><label id="wh-delegation"><input id="wh-delegate" type="checkbox"> Lead delegates all tasks</label>
           <div class="wh-presets"><button id="wh-pin" type="button" class="work-link">Make default</button>
           <button id="wh-detect" type="button" class="work-link">Refresh tools</button></div></div>
+          <div id="wh-shifts">
+            <label for="wh-rotation">Session rotation</label>
+            <select id="wh-rotation" aria-describedby="wh-rotation-note"></select>
+            <small id="wh-rotation-note"></small>
+          </div>
         </div>
         <div id="wh-warning">Hosted agents use your accounts and can change files outside this folder without approval. Codex also runs without its sandbox.</div>
         <div id="wh-error" role="alert" hidden></div>
@@ -90,10 +97,14 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
   // Remember only choices the human explicitly saved. Folder, brief, title,
   // permissions, request ID and the decision to launch are never persisted.
   const presetKey = "council.work-team.v1";
+  const rotation = $("wh-rotation");
+  for (const [id, policy] of Object.entries(policies)) rotation.add(new Option(policy.label, id));
+  rotation.value = "balanced";
   let pinned = "";
   const currentTeam = () => JSON.stringify({
     profile: profile.id, members: team.slice(0, profile.roles.length).map(member),
     delegate: profile.roles.length > 1 && $("wh-delegate").checked,
+    rotationMode: rotation.value,
   });
   try {
     const saved = JSON.parse(localStorage.getItem(presetKey));
@@ -103,6 +114,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       profile = found;
       saved.members.forEach(({ engine, model, effort }, i) => team[i] = { engine, model, effort });
       $("wh-delegate").checked = saved.delegate === true;
+      if (Array.from(rotation.options).some((o) => o.value === saved.rotationMode)) rotation.value = saved.rotationMode;
       pinned = currentTeam();
     }
   } catch { /* Browser storage is optional. */ }
@@ -112,6 +124,16 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     $("wh-pin").title = saved ? "Forget the team saved in this browser" : "Remember these team and model choices in this browser";
   }
   $("wh-delegate").onchange = pinLabel;
+  function describeRotation() {
+    const p = policies[rotation.value];
+    $("wh-rotation-note").textContent = profile.id === "invite" ? (rotation.value === "manual" ?
+      "You choose when to invite a replacement. Your sessions stay open." :
+      `Flag after ${p.compactions} reported compaction${p.compactions === 1 ? "" : "s"} or ${p.actions} work actions. You invite each replacement.`) :
+      rotation.value === "manual" ? "Request a fresh session from the team overview." :
+      `One at a time · ${p.compactions} compaction${p.compactions === 1 ? "" : "s"} or ${p.actions} work actions · ${p.gapMinutes} min apart`;
+    pinLabel();
+  }
+  rotation.onchange = describeRotation;
   $("wh-pin").onclick = () => {
     try {
       const remove = pinned === currentTeam();
@@ -138,9 +160,10 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     $("wh-start").textContent = invite ? "Create & invite →" : profile.roles.length === 1 ? "Start lead →" : "Start team →";
     $("wh-detail").textContent = profile.detail;
     $("wh-delegation").hidden = profile.roles.length < 2;
+    $("wh-shifts").hidden = profile.roles.length === 1;
     $("wh-detect").hidden = invite;
     $("wh-pin").hidden = invite;
-    pinLabel();
+    describeRotation();
     $("wh-crew").replaceChildren(...profile.roles.map((_, i) => bot(i)));
     for (const b of $("wh-profiles").children) b.setAttribute("aria-pressed", String(b.value === profile.id));
     while (seats.children.length > profile.roles.length) seats.lastChild.remove();
@@ -252,6 +275,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       purpose: goal.value.trim(), projectPath: $("wh-path").value.trim(), title: $("wh-title").value.trim(),
       start: !invite && event.submitter?.value === "start", lead: people[0] || null, workers: people.slice(1),
       orchestrationOnly: people.length > 1 && $("wh-delegate").checked,
+      rotationMode: rotation.value,
     };
     const fingerprint = JSON.stringify(body);
     if (launch?.fingerprint !== fingerprint) launch = { fingerprint, requestId: crypto.randomUUID() };

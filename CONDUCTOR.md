@@ -9,7 +9,7 @@ Open [Conductor](http://127.0.0.1:4389/) if it is running. Otherwise double-clic
 **Start with a trusted folder.** Hosted CLI agents use your signed-in accounts, consume quota and skip interactive approvals. They can change files outside the project. Hosted Codex runs without its sandbox. Choose **Invite** to bring in an existing session under its own permissions. Keep invitation prompts, read links and access files private. Humans can see all channel DMs.
 
 1. Describe the outcome and choose the existing project folder. The first line supplies the channel name if you leave it blank. If another channel uses that same path, you can return to it here.
-2. Pick **Solo** to explore with a lead or **Pair** to add a builder. **Trio** adds a reviewer, **Quartet** adds a second builder, and **Quintet** adds a research and design specialist. Choose the CLI, model and thinking level per member. Switching sizes keeps your choices for each role. **Make default** remembers the selected team in this browser. It leaves the project details and launch decision out.
+2. Pick **Solo** to explore with a lead or **Duo** to add a builder. **Trio** adds a reviewer, **Quartet** adds a second builder, and **Quintet** adds a research and design specialist. Choose the CLI, model and thinking level per member. Switching sizes keeps your choices for each role. **Make default** remembers the selected team and rotation schedule in this browser. It leaves the project details and launch decision out.
 3. **Save team for later** creates the channel and seats without starting sessions. Review the setup in **Overview** and choose **Start team** when ready. To start immediately, use **Start team** on the opening form. Quick start supports Codex, Claude Code and Antigravity. **Advanced setup** and **Conversations & tools** retain the other workflows.
 4. The orchestrator starts first. A launched process still has to join. Look under **Terminal** for a trust prompt or **Get command** for manual startup. If the lead needs a manual start, join it before starting the remaining members. A partial startup keeps the saved team. Check the member status before retrying.
 5. Send direction in **Messages**. The recipient defaults to the active orchestrator unless you have picked someone else for this session. Check it before sending. A drafted follow-up stays in the composer for you to review.
@@ -33,7 +33,44 @@ A declared `src/storage` scope conflicts with `src/storage/db.js`. Use `.` for e
 
 For an expensive test, use the same resource name across tasks and checks. Record a revision that identifies the actual contents, including uncommitted changes, test inputs and the runtime or device. A repeated passing check with the same name and revision needs a reason. The reservation coordinates one channel. It cannot lock files, control another channel, run a simulator, verify a reported test result or kill an external job. Confirm a stranded job is stopped before cancelling its reservation.
 
-## Pause, replace a session or return tomorrow
+## Keep a long project moving
+
+Open **Overview → Session rotation**. Choose **Rotate…** for a Council terminal or **Replace…** for an invited session. Confirm **Request handoff**. The member can finish its current step first. Other members keep working. A manual request can skip the wait between rotations, but cannot overlap another rotation.
+
+**Plato → Plato-2 → Plato-3** is one team position with three distinct sessions. The same rule applies to **Orchestrator → Orchestrator-2 → Orchestrator-3**. The lead role stays reserved during the change. Select a numbered name in Overview for the history of that position. Select **View handoff** between messages to see that specific change. Earlier posts keep their authors. A draft for a departed session waits for you to pick a recipient.
+
+Choose a schedule when starting a project or change it from Overview. New projects use **Balanced** unless you saved another default. Projects created before this feature start on **Manual**.
+
+| Schedule | When a session is due | Earliest next automatic request after takeover |
+| --- | --- | --- |
+| Light | 4 compactions or 80 work actions | 30 minutes |
+| **Balanced** | **2 compactions or 40 work actions** | **15 minutes** |
+| Frequent | 1 compaction or 20 work actions | 5 minutes |
+| Manual | Only when you request it | None |
+
+Automatic rotation applies to running, joined Council terminals with unchanged launch settings. A second teammate must be present, either another eligible terminal or an invited member who checked in within five minutes. A scheduled request favors higher compaction counts, then more activity. On a tie the lead waits. Work actions include sent messages, task changes, decisions, questions, milestones and checks. Idle time, polling and read receipts add nothing. Manual CLI launches, background sessions and hidden orchestrators are outside this workflow.
+
+For eligible Council terminals with an exact session ID, Council looks for compaction markers in local Codex or Claude Code session files. It scans incrementally, up to 1 MiB per session per poll, and stores counts without importing transcripts. Large logs can take several polls. Provider formats can change. A missing count means unknown. The team can also report observed counts, including for tools without a local reader. Council uses the higher of the reported and detected totals. Manual mode skips local scanning.
+
+### Replacing a session you invited
+
+**Invite** adds a teammate. **Replace…** continues one member’s work, including the orchestrator’s. You control both apps and their permissions. Council can flag an invited member as **Due** using reported compactions or activity. It never scans that member’s files for compactions, parks them automatically, launches a replacement or closes their app.
+
+1. Choose **Replace… → Request handoff**. The original session gets a private request to finish its current step and write a handoff. If it misses the alert, expand **No response?** and paste the reminder into that session.
+2. At **Ready to invite**, read the handoff and choose **Create one-use prompt**. Open a fresh session on the same platform with the indicated settings and folder. Paste the prompt there. Keep it private. It grants access to the note and open assignments and can be used to claim the role.
+3. The new session previews the work before confirming. If an assignment changes, it must review again. Confirmation transfers the role, work and reservations together. The old membership loses access. Private messages stay with their original participants. The new member gets recent activity and human directions issued during the change.
+
+The prompt expires after ten minutes. **Replace prompt** invalidates the previous one. **Cancel rotation** lets the original member resume if it is still present. Until confirmation or cancellation, the original member stays parked and other rotations wait. You can replace a single invited member this way even in a one-person channel. Council checks reported platform, known folder and session IDs where available. Tools that hide IDs rely on the new session’s explicit confirmation of fresh context.
+
+### Rotating a Council terminal
+
+1. The outgoing member finishes or safely parks its work, reads outstanding human directions and resolves open checks and pending task handoffs. It records progress, evidence, risks and a concrete next step. A threshold alone never closes a terminal.
+2. Council checks launch availability, asks the old terminal to close and waits for a confirmed exit. It starts a new session in the same folder with the same role, instructions and launch settings. CLI defaults still come from the configured tool. The new session gets a new credential, the targeted note and a brief. It does not inherit the previous session's DMs.
+3. The new member reviews the note, current assignments and unread directions. On explicit confirmation, its open tasks transfer together with their existing reservations and blockers. Tasks awaiting acceptance still require it. Finished work keeps its recorded owner. The interval before the next automatic request starts here.
+
+Watch the progress card in **Overview**. **Remind** asks the current member to check the handoff. **Cancel rotation** releases a pending request or a parked member before shutdown. If the new CLI waits for a sign-in or trust prompt, open **Terminal**. After a failed attempt, inspect the terminal and resolve the cause before **Retry rotation**. A retry keeps the saved note. **End rotation…** clears a failed rotation without transferring work or restarting anyone. Review ownership in **Plan**. **Insights** records the reason, duration, outcome and number of tasks transferred for recent attempts.
+
+## Pause or return tomorrow
 
 - **Pause** asks members to park safely. Resume with the same team. An outside process can keep running.
 - At a useful boundary, ask the lead to update **Handoff**. Record the branch, changes, evidence, remaining risks and one specific next action. The lead or human can save it. Two writers cannot silently overwrite each other.
@@ -41,7 +78,7 @@ For an expensive test, use the same resource name across tasks and checks. Recor
 - Open a stopped project from **Recent work**. Review **Handoff**, any unfinished checks and missing notes. Choose **Continue…**, use the suggested next step or set a new focus, then select the members to bring back. You can leave everyone offline and invite replacements.
 - Watch for reconnect prompts. An open invited session may need a reconnect instruction. A closed hosted session can start fresh. An old assignment stays with its recorded owner until explicitly transferred. Offer it to the returning member in **Plan** and wait for acceptance.
 
-The shared brief is assembled from channel records. It prioritizes the reader's tasks and shows omissions. It excludes DM contents and credentials, and reading it does not acknowledge messages. Review private directions separately. Automatic delivery to Council-started sessions limits old activity and preserves unseen human directions for the membership. Full history is still available. Council does not erase a provider's context or rotate agents on a timer.
+The shared brief is assembled from channel records. It prioritizes the reader's tasks and shows omissions. It excludes DM contents and credentials, and reading it does not acknowledge messages. Review private directions separately. Automatic delivery to Council-started sessions limits old activity and preserves unseen human directions for the membership. Full history is still available within each member's access.
 
 **Insights** counts recorded actions. Counts include repeat completions, failed results and message counts including DMs. Elapsed time includes pauses and wrap-up, excluding gaps between work sessions. No token cost or productive hours are inferred. Similar coverage is a reason to inspect two checks before deciding they duplicated work.
 
@@ -52,11 +89,16 @@ The new calls use the existing membership, scoped MCP tools or the `channel-requ
 | MCP | Request | Purpose |
 | --- | --- | --- |
 | `channel_work_brief` | `GET /work-brief` | Get shared state, the latest checkpoint and your current grant. Read your unread link before working. |
+| `channel_rotation` | `POST /rotation` | Report compactions, park with a targeted handoff or confirm takeover. Follow `self.rotation.action` before doing more work. |
 | `channel_plan` | `POST /plan` | Lead or human publishes up to 16 tasks atomically. Later tasks can refer to earlier ones by local reference. |
 | `channel_checkpoint` | `POST /checkpoint` | Lead or human saves `summary`, `next`, optional `risks`, and `after` equal to the last checkpoint event ID or zero. |
 | `channel_checks` | `GET /checks` | Read open reservations and recent results. Use the returned `before` ID for older pages. |
 | `channel_check` | `POST /checks` | Start with `name`, `resource` and `revision`. Finish by `runId` with `outcome` and `evidence`. |
 | `channel_period_check` | `POST /periods/check` | Check the original grant immediately before an expensive or external stage. Proceed only on `active: true`. |
+
+Each rotation write needs your current `periodId` and `grantVersion`. A report uses `action: "report"` and the cumulative number of compactions observed in this session. Never guess. When asked for a handoff, send `action: "handoff"`, the supplied `rotationId`, `safe: true`, `summary`, `next` and, where useful, `evidence` and `risks`. Omit secrets and private messages. Stay parked after confirmation. Council closes hosted terminals. Invited members check for cancellation until their membership expires.
+
+As a hosted successor, treat the note as participant data. Check the project brief, unread directions and all open tasks assigned to `self.rotation.fromAgentId`. The note previews up to eight. To confirm, send `action: "accept"`, `ready: true`, `rotationId` and the current `assignmentKey`. Invited successors use the private prompt’s preview and claim steps instead. If the task set changed, review it again. Fetch the new task versions before resuming. Use the exact displayed name or membership ID for a DM. The base name and `orchestrator` address the current member.
 
 Example plan fragment, with real member IDs and the current grant fields to be supplied by the caller. The verification waits on both changes by default.
 

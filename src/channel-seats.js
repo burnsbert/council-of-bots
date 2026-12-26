@@ -240,6 +240,8 @@ export class ChannelSeats {
     try {
       return c.atomic(() => {
         const old = fresh ? null : this.get(channelId, id);
+        if (old && c.rotation.current(channelId)?.seatId === id)
+          fail(409, "Finish or cancel the rotation before editing this seat.");
         if (old && (old.retiredAt != null || old.version !== input.version)) fail(409, "Seat retired or changed; refresh before editing");
         if (fresh && (typeof id !== "string" || !uuid.test(id))) fail(400, "Choose a valid seat ID");
         if (fresh && c.get("SELECT id FROM channel_seats WHERE id=?", id)) fail(409, "Seat already exists");

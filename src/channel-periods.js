@@ -134,6 +134,8 @@ export class ChannelPeriods {
       ch = c.writable(id),
       grant = this.grant(id, agentId);
     if (ch.stoppedAt != null) fail(409, sessionNotice(ch), { code: "period_stopped" });
+    if (action !== "rotation" && ch.stoppingAt == null && this.channels.rotation?.waiting(id, agentId))
+      fail(409, "This session is in a handoff. Check self.rotation in /work-brief before acting.", { code: "rotation_pending" });
     const missing = input.periodId === undefined && input.grantVersion === undefined;
     const valid =
       grant &&

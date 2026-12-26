@@ -60,24 +60,39 @@ function chatFileUrl({ url, channelId, roomId }, channels, store) {
     (process.platform !== "win32" || (/^[A-Za-z]:\\/.test(p) && !p.slice(2).includes(":"))) &&
     /\.(?:html?|pdf|md|txt|json|csv|png|jpe?g|gif|webp|avif|bmp)$/i.test(p);
   if (!reviewFile(path)) fail(400, "Only local documents and images can be opened from chat");
-  let roots;
-  if (channelId) roots = channels.files.roots(channelId).map(r => r.path);
-  else {
+  // roots are real paths; named are the same folders as stored, which may sit
+  // behind a link (/var → /private/var on macOS).
+  let roots, named;
+  if (channelId) {
+    roots = channels.files.roots(channelId).map(r => r.path);
+    const project = channels.channel(channelId).projectPath;
+    named = [channels.files.folder(channelId), ...(project && isAbsolute(project) ? [project] : [])];
+  } else {
     if (!roomId) fail(400, "Choose a conversation first");
     const room = store.room(roomId);
     const folder = realpathSync(store.roomDir(roomId));
     if (folder !== join(realpathSync(store.root), "rooms", roomId)) fail(403, "Conversation folder has moved");
     roots = [folder];
-    if (room.projectPath && existsSync(room.projectPath)) roots.push(realpathSync(room.projectPath));
+    named = [store.roomDir(roomId)];
+    if (room.projectPath && existsSync(room.projectPath)) {
+      roots.push(realpathSync(room.projectPath));
+      named.push(room.projectPath);
+    }
   }
-  const inside = (p) => roots.some(root => {
+  const inside = (p, list = roots) => list.some(root => {
     const rel = relative(root, p);
     return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
   });
-  if (!inside(path)) fail(403, "This file is outside the project and chat folders");
-  if (!existsSync(path)) fail(404, "File no longer exists");
+  const outside = "This file is outside the project and chat folders";
+  // A missing file is a 404 only inside the folders, so nothing says what exists outside them.
+  if (!existsSync(path)) {
+    if (inside(path, [...roots, ...named])) fail(404, "File no longer exists");
+    fail(403, outside);
+  }
+  // Compare real paths: a link may name the folder through a symbolic link.
   const real = realpathSync(path);
-  if (!inside(real) || !reviewFile(real) || !statSync(real).isFile()) fail(403, "Cannot open this file from chat");
+  if (!inside(real)) fail(403, outside);
+  if (!reviewFile(real) || !statSync(real).isFile()) fail(403, "Cannot open this file from chat");
   const target = pathToFileURL(real);
   target.search = link.search;
   target.hash = link.hash;

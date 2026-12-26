@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, symlinkSync, realpathSync } from "node:fs";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
@@ -66,7 +66,24 @@ test("chat file links open local review files only from the browser and within t
   assert.equal(await open({ channelId, url: file(projectPath, "script.cmd") }), 400);
   assert.equal(await open({ channelId, url: "file://remote/share/test.html" }), 400);
   assert.equal(await open({ channelId, url: "javascript:alert(1)" }), 400);
-  assert.deepEqual(opened, [url, roomUrl]);
+  // Files open at their real path, keeping the link's query and fragment.
+  const real = (href) => {
+    const link = new URL(href), target = pathToFileURL(realpathSync(fileURLToPath(link)));
+    target.search = link.search;
+    target.hash = link.hash;
+    return target.href;
+  };
+  assert.deepEqual(opened, [real(url), real(roomUrl)]);
+  // A link may name a folder through a symbolic link (as /var is on macOS).
+  // A missing file is a 404 inside the folders and a 403 outside them,
+  // so nothing says what exists outside.
+  const linked = join(root, "linked project");
+  try { symlinkSync(projectPath, linked); } catch { return; }
+  const viaLink = app.channels.create({ title: "Linked", projectPath: linked }).channel.id;
+  assert.equal(await open({ channelId: viaLink, url: file(linked, "page.html") }), 200);
+  assert.equal(opened.at(-1), real(pathToFileURL(join(projectPath, "page.html")).href));
+  assert.equal(await open({ channelId: viaLink, url: pathToFileURL(join(linked, "gone.html")).href }), 404);
+  assert.equal(await open({ channelId: viaLink, url: pathToFileURL(join(root, "gone.html")).href }), 403);
 });
 
 const waitFor = async (fn) => {

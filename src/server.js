@@ -134,6 +134,7 @@ export async function startServer({
       "/",
       "/app.js",
       "/work-home.js",
+      "/work-roles.js",
       "/work-desk.js",
       "/work-review.js",
       "/work-rotation.js",

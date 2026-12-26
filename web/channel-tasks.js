@@ -4,6 +4,12 @@ export const taskStatusLabels = {
 };
 // A task is shown as its ID, then its title.
 export const taskHeading = (task) => `${task.id} · ${task.title}`;
+export function assigneeLabel(a, note = "") {
+  const known = (v) => v && v !== "not exposed";
+  const roles = a.roles?.includes("orchestrator") ? (/^orchestrator(-\d+)?$/i.test(a.name) ? "" : "Orchestrator") : a.roles?.join(", ");
+  return [a.name + note, roles, known(a.model) ? a.model : a.engine, known(a.effort) && a.effort]
+    .filter(Boolean).join(" · ");
+}
 const deliveryLabels = { implemented: "Implemented", committed: "Committed", live: "Running live", not_applicable: "Not applicable" };
 
 export const KIND_LABELS = { research: "Research", requirements: "Requirements", design: "Design", build: "Build", review: "Review", verify: "Verify" };
@@ -87,7 +93,7 @@ export function createTaskUI({ api, node, getState, getView, refresh, showView, 
     $("channel-task-depends").value = (task?.dependsOn || []).join(", ");
     $("channel-task-scopes").value = (task?.writeScopes || []).join("\n");
     $("channel-task-covers").value = (task?.covers || []).join(", ");
-    $("channel-task-assignee").replaceChildren(new Option("Unassigned", ""), new Option("Human", "human"), ...state.agents.filter((a) => !a.leftAt && state.seats.some((s) => s.agentId === a.id) && !(state.channel.orchestrationOnly && a.id === state.channel.orchestratorId)).map((a) => new Option(a.name, a.id)));
+    $("channel-task-assignee").replaceChildren(new Option("Unassigned", ""), new Option("Human", "human"), ...state.agents.filter((a) => !a.leftAt && state.seats.some((s) => s.agentId === a.id) && !(state.channel.orchestrationOnly && a.id === state.channel.orchestratorId)).map((a) => new Option(assigneeLabel(a), a.id)));
     $("channel-task-assignee").value = task?.assigneeId || "";
     const actions = [];
     if (task) {

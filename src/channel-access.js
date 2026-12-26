@@ -153,6 +153,7 @@ export function initialContext(reply) {
     channel: { id, title, projectPath, orchestrationOnly, orchestratorId, currentPeriodId, pausedAt },
     teamLeadId, identityRequest, textEncoding, accessInstructions, workGuidance, projectGuidance, questionGuidance,
     ...(catchUp ? { catchUp: { focus: catchUp.focus, afterEventId: catchUp.afterEventId, throughEventId: catchUp.throughEventId } } : {}),
-    agents: agents.filter((a) => !a.leftAt).map(({ id, name, roles }) => ({ id, name, roles })),
+    agents: agents.filter((a) => !a.leftAt).map(({ id, name, roles, phase, engine, model, effort }) =>
+      ({ id, name, roles, phase, engine, model, effort })),
   };
 }

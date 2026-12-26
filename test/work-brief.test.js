@@ -7,7 +7,9 @@ import { Channels, channelPauseText, channelResumeText } from "../src/channels.j
 import { checkpoint, recordCheck } from "../src/work-control.js";
 import { workBrief } from "../src/work-brief.js";
 import { initialContext } from "../src/channel-access.js";
-import { promptPage } from "../src/work-context.js";
+import { promptPage, promptState } from "../src/work-context.js";
+import { teamLeadDuty } from "../src/channel-team-lead.js";
+import { assigneeLabel } from "../web/channel-tasks.js";
 import { wakesOrchestrator } from "../src/channel-event-types.js";
 
 function fixture(t, options = {}) {
@@ -30,6 +32,40 @@ function fixture(t, options = {}) {
     reopen() { c.close(); c = create(); return c; },
   };
 }
+
+test("leads see live model, thinking level, roles and workload even after a context reset, without restricting assignments", (t) => {
+  const { c, id, member, update } = fixture(t);
+  const lead = member("Pat").self, builder = member("Sam").self, other = member("Eve").self;
+  c.orchestrator(id, lead.id);
+  c.setOrchestrationOnly(id, true);
+  c.setRoles(id, lead, builder.id, ["Builder", "Design"]);
+  c.updateIdentity(id, builder.id, { model: "fixture-model", effort: "high" });
+  c.tasks.create(id, lead, { id: "QA", kind: "verify", title: "Verify import", assigneeId: builder.id });
+  update("QA", builder, "accept");
+  const brief = workBrief(c, id, lead), entry = brief.team.find((m) => m.id === builder.id);
+  assert.match(brief.text, /model, thinking level.*workload.*roles/);
+  assert.match(teamLeadDuty(true), /assign work outside those roles/);
+  assert.equal(brief.team.find((m) => m.id === lead.id).coordinationOnly, true);
+  assert.equal(entry.model, "fixture-model");
+  assert.equal(entry.effort, "high");
+  assert.equal(entry.openAssignments, 1);
+  assert.deepEqual(entry.roles, ["Builder", "Design"]);
+  assert.equal(assigneeLabel(entry), "Sam · Builder, Design · fixture-model · high");
+  assert.equal(c.tasks.get(id, "QA").status, "in_progress");
+  assert.equal(brief.team.find((m) => m.id === other.id).model, null);
+  assert.equal(workBrief(c, id, builder).team, undefined);
+  assert.ok(!JSON.stringify(brief.team).includes("private-session"));
+  const state = c.snapshot(id, lead);
+  assert.deepEqual(promptState(c, id, lead, state, null, true).agents, brief.team);
+  const trimmed = initialContext({ ...state, tasks: [{ title: "x".repeat(25000) }] });
+  assert.equal(trimmed.agents.find((m) => m.id === builder.id).effort, "high");
+  c.leave(id, other.id);
+  c.setRoles(id, null, builder.id, []);
+  c.updateIdentity(id, builder.id, { model: "new-model", effort: "medium" });
+  const current = workBrief(c, id, lead).team;
+  assert.equal(current.length, 2);
+  assert.equal(assigneeLabel(current.find((m) => m.id === builder.id)), "Sam · new-model · medium");
+});
 
 test("large terminal claims and managed pages preserve credentials, ownership instructions and exact progress", () => {
   const claim = { sessionAccess: { accessFile: "session.json" }, readUrl: "read", self: { id: "lead", instructions: "Own QA", grant: { periodId: "p", grantVersion: 2 } },

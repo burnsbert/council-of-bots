@@ -29,6 +29,9 @@ export class ChannelSeats {
         fixedEngine INTEGER NOT NULL DEFAULT 0,fixedModel INTEGER NOT NULL DEFAULT 0,fixedEffort INTEGER NOT NULL DEFAULT 0,
         directoryIdentity TEXT);
       CREATE INDEX IF NOT EXISTS seats_by_channel ON channel_seats(channelId);
+      CREATE TABLE IF NOT EXISTS channel_name_reservations(
+        seatId TEXT PRIMARY KEY REFERENCES channel_seats(id) ON DELETE CASCADE,
+        slot INTEGER NOT NULL,name TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS channel_seat_runs(
         id TEXT PRIMARY KEY,seatId TEXT NOT NULL REFERENCES channel_seats(id) ON DELETE CASCADE,
         periodId TEXT NOT NULL REFERENCES channel_periods(id) ON DELETE CASCADE,agentId TEXT REFERENCES agents(id) ON DELETE CASCADE,
@@ -251,10 +254,19 @@ export class ChannelSeats {
           c.run("UPDATE channel_seats SET retiredAt=?,leadKind=NULL,version=version+1 WHERE id=?", c.now(), id);
           c.run("UPDATE channels SET leadSeatId=NULL WHERE id=? AND leadSeatId=?", channelId, id);
           event = "seat.retired";
+        } else if (!fresh && input.action === "roles") {
+          // A role-only change never touches launch settings or materializes
+          // a folder for an invited member. Guard the session as well as the seat.
+          if (old.agentId !== input.agentId) fail(409, "The session changed. Reopen the current member’s roles.");
+          if (old.leadKind === "orchestrator") fail(409, "The orchestrator’s roles are fixed.");
+          const roles = cleanRoles(input.roles);
+          if (old.agentId) c.setRoles(channelId, null, old.agentId, roles);
+          else c.run("UPDATE channel_seats SET roles=?,version=version+1 WHERE id=?", JSON.stringify(roles), id);
+          event = "seat.updated";
         } else {
           if (!fresh && input.action !== "edit") fail(400, "Unknown seat action");
           const name = input.name === undefined && old ? old.name : string(input.name, "Seat name", 40);
-          if (!old || name !== old.name) c.validName(channelId, name, old?.agentId || [], { orchestratorSeat: input.orchestratorLead === true });
+          if (!old || name !== old.name) c.validName(channelId, name, old?.agentId || [], { orchestratorSeat: input.orchestratorLead === true, claimSeatId: old?.id });
           const roles = cleanRoles(input.roles ?? old?.roles ?? []);
           const engine = string(input.engine ?? old?.engine, "Platform", 100);
           const model = optional(input.model ?? old?.model, "Model", 200);

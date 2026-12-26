@@ -107,7 +107,7 @@ export const channelToolDefinitions = [
   },
   {
     name: "channel_work_brief",
-    description: "Compact shared handoff with self.grant, self.reconnect and any self.rotation instructions for this session. Does not mark messages read. Get current tasks and unread directions before working.",
+    description: "Compact shared handoff with self.grant, self.reconnect and any self.rotation instructions. Leads also get team with current models, thinking levels, roles and workload for assignments. Does not mark messages read. Get current tasks and unread directions before working.",
     schema: {}, action: "/work-brief", method: "GET",
   },
   {

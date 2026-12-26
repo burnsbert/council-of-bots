@@ -90,6 +90,52 @@ test("quick teams give both builders the same role, distinct names and independe
     assert.deepEqual(quickTeam(id, choices), choices.slice(0, size));
 });
 
+test("quick workers keep their channel slots across platforms, out-of-order claims and invitations", async (t) => {
+  const { c, spec, post } = await fixture(t);
+  const choices = quickTeam("quintet");
+  choices[1].roles = ["Builder", "Accessibility"];
+  choices[3].roles = [];
+  const [lead, ...workers] = quickTeam("quintet", choices);
+  const { snapshot, results } = await post({ ...spec, lead, workers });
+  const id = snapshot.channel.id;
+  assert.deepEqual(snapshot.seats.map((s) => s.name), ["Orchestrator", "Alice", "Bethany", "Callum", "Daniel"]);
+  assert.deepEqual(snapshot.seats.map((s) => s.roles), [[], ["Builder", "Accessibility"], ["Review & QA"], [], ["Research & Design"]]);
+  const claim = async (i) => (await claimSeat({
+    joinFile: c.launch.joinFile(results[i].startId), engine: snapshot.seats[i].engine,
+    sessionName: randomUUID(), actualCwd: spec.projectPath,
+  })).self;
+  assert.equal((await claim(4)).slotLetter, "D");
+  assert.throws(() => c.join(id, { engine: "codex", name: "Alice", invite: c.channel(id).invite }), /reserved/);
+  const extra = c.join(id, { engine: "codex", invite: c.channel(id).invite }).self;
+  assert.deepEqual([extra.slotLetter, extra.name], ["E", "Ethan"]);
+  for (const [i, letter] of [[2, "B"], [0, null], [3, "C"], [1, "A"]]) {
+    const worker = await claim(i);
+    assert.equal(worker.slotLetter, letter);
+    assert.deepEqual(worker.assignedRoles, snapshot.seats[i].roles);
+    assert.equal(c.agent(id, worker.id).autoNamed, i ? 1 : 0);
+  }
+  assert.equal(c.get("SELECT COUNT(*) AS n FROM channel_name_reservations").n, 0);
+  const builder = c.seats.get(id, snapshot.seats[1].id).agentId;
+  assert.equal(c.updateIdentity(id, builder, { engine: "codex" }).name, "Alex");
+  c.rename(id, builder, "Plato");
+  assert.equal(c.updateIdentity(id, builder, { engine: "claude" }).name, "Plato");
+});
+
+test("quick setup respects shared custom lists, secondary picks and the configured orchestrator across restarts", async (t) => {
+  const { c, spec, post, reopen } = await fixture(t);
+  saveSettings(c.root, { orchestratorName: "Captain", nameLists: { claude: "star-trek", antigravity: "star-trek" },
+    secondaryNameLists: { claude: "muppets" }, randomizeNames: true });
+  c.random = () => 0.9999;
+  const { snapshot } = await post({ ...spec, start: false });
+  assert.deepEqual(snapshot.seats.map((s) => s.name), ["Captain", c.nameLists().claude.at(-1), c.nameLists().antigravity.at(-1)]);
+  const id = snapshot.channel.id, restored = await reopen();
+  const join = () => restored.join(id, { engine: "codex", invite: restored.channel(id).invite }).self;
+  assert.equal(join().slotLetter, "C");
+  const first = snapshot.seats[1];
+  restored.seats.update(id, first.id, { action: "retire", version: first.version });
+  assert.equal(join().slotLetter, "A");
+});
+
 test("quick discovery shares probes but never waits on unrelated tools", { timeout: 5000 }, async () => {
   const catalog = new EngineCatalog();
   const calls = [];
@@ -157,7 +203,7 @@ test("kickoff assembles the whole team before publishing, with one profile per w
   assert.equal(channel.orchestrationOnly, true);
   assert.equal(channel.leadSeatId, seats[0].id);
   assert.equal(seats[0].leadKind, "orchestrator");
-  assert.deepEqual(seats.map((s) => s.name), ["Alex", "Alice", "Arlo", "Bianca"]);
+  assert.deepEqual(seats.map((s) => s.name), ["Alex", "Alice", "Bethany", "Callum"]);
   assert.equal(starts.length, 4);
   assert.deepEqual(starts.map((s) => s.seatId), seats.map((s) => s.id));
   assert.ok(starts.every((s) => s.cwd === spec.projectPath));
@@ -226,6 +272,7 @@ test("invite-only and staged projects skip provider discovery, reject partial te
   assert.equal(c.get("SELECT 1 FROM channel_kickoffs WHERE channelId=?", id), undefined);
   assert.equal(existsSync(spec.projectPath), true);
   for (const bad of [{ lead: null }, { lead: { engine: "unknown" } }, { workers: [{ engine: "codex", role: "team lead" }] },
+    { workers: [{ engine: "codex", roles: ["A", "B", "C"] }] }, { workers: [{ engine: "codex", roles: "Builder" }] },
     { projectPath: "relative" }, { projectPath: "" }, { start: "true" }, { workers: new Array(13).fill({ engine: "codex" }) }]) {
     assert.equal((await post({ ...spec, ...bad })).status, 400, JSON.stringify(bad));
   }

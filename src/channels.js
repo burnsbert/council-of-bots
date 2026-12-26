@@ -215,6 +215,7 @@ export class Channels extends EventEmitter {
       for (const channel of this.all("SELECT id,orchestratorId FROM channels")) {
         const active = this.all(`SELECT id,slot,name FROM agents WHERE channelId=? AND leftAt IS NULL ORDER BY joinedAt,rowid`, channel.id);
         const used = new Set(active.map((a) => a.slot).filter((slot) => slot != null));
+        for (const slot of this.reservedSlots(channel.id)) used.add(slot);
         for (const agent of active.filter((a) => a.slot == null && a.id !== channel.orchestratorId)) {
           if (!channel.orchestratorId && agent.name === orchestrator && !this.periods.grant(channel.id, agent.id)) continue;
           const slot = Array.from({ length: MAX_CHANNEL_AGENTS }, (_, i) => i).find((i) => !used.has(i));
@@ -571,7 +572,7 @@ export class Channels extends EventEmitter {
   }
   // orchestratorSeat: the seat of an orchestrator lead, which joins under the
   // orchestrator name anyway (team-setup-contract.md section 2), may carry it.
-  validName(channelId, value, except = [], { orchestratorSeat = false } = {}) {
+  validName(channelId, value, except = [], { orchestratorSeat = false, claimSeatId = null } = {}) {
     const name = string(value, "First name", 40);
     const ownName = orchestratorSeat && key(name) === key(orchestratorName(this.root));
     if (
@@ -588,6 +589,13 @@ export class Channels extends EventEmitter {
       )
     )
       fail(409, "That first name is already used in this channel");
+    const reserved = this.all(`SELECT s.name FROM channel_seats s
+      WHERE s.channelId=? AND s.retiredAt IS NULL AND s.id IS NOT ? AND (
+        EXISTS (SELECT 1 FROM channel_name_reservations r WHERE r.seatId=s.id)
+        OR EXISTS (SELECT 1 FROM channel_rotations r WHERE r.seatId=s.id AND r.endedAt IS NULL AND r.handoff IS NOT NULL)
+      )`, channelId, claimSeatId);
+    if (reserved.some((s) => key(s.name) === key(name)))
+      fail(409, "That first name is reserved for another member of this team");
     return name;
   }
   // The orchestrator holds no slot and goes by the name set in Settings.
@@ -633,6 +641,7 @@ export class Channels extends EventEmitter {
     if (previous.managed) return { previous, leave: true };
     const occupied = new Set(this.all("SELECT id,slot FROM agents WHERE channelId=? AND leftAt IS NULL AND slot IS NOT NULL", id)
       .filter((a) => a.id !== nextId && a.id !== previous.id).map((a) => a.slot));
+    for (const slot of this.reservedSlots(id)) occupied.add(slot);
     const seat = this.pickSlot(id, previous.engine, occupied, [previous.id, nextId]);
     if (seat === undefined)
       fail(409, `All ${MAX_CHANNEL_AGENTS} slots are taken, so ${previous.name} can't stop orchestrating. Remove an agent first.`);
@@ -676,19 +685,46 @@ export class Channels extends EventEmitter {
     // isn't tied to a slot.
     const vacant = names.map((_, i) => i).filter((i) => random || i >= MAX_CHANNEL_AGENTS || !occupied.has(i));
     const held = new Set(this.all("SELECT id,name FROM agents WHERE channelId=? AND leftAt IS NULL", id).filter((a) => !ignore.includes(a.id)).map((a) => key(a.name)));
-    // A member Council hasn't started yet keeps its name for when it joins.
-    for (const seat of this.seats.list(id)) if (seat.retiredAt == null && !seat.agentId) held.add(key(seat.name));
+    // Hold names for upcoming arrivals. An empty seat left behind by a past
+    // membership only retires the name, so the last free slot remains usable.
+    for (const seat of this.all(`SELECT s.name FROM channel_seats s WHERE s.channelId=? AND s.retiredAt IS NULL AND (
+      NOT EXISTS (SELECT 1 FROM channel_period_bindings b WHERE b.seatId=s.id)
+      OR EXISTS (SELECT 1 FROM channel_seat_runs r WHERE r.seatId=s.id AND r.agentId IS NULL AND r.state='starting')
+      OR EXISTS (SELECT 1 FROM channel_rotations r WHERE r.seatId=s.id AND r.endedAt IS NULL AND r.handoff IS NOT NULL)
+    )`, id)) held.add(key(seat.name));
     const retired = new Set(this.all("SELECT name FROM agents WHERE channelId=? AND leftAt IS NOT NULL", id).map((a) => key(a.name)));
     const free = vacant.filter((i) => !held.has(key(names[i])));
+    if (!free.length) fail(409, "No unused names remain for that platform. Add a secondary name list.");
     const fresh = free.filter((i) => !retired.has(key(names[i])));
-    const choices = fresh.length ? fresh : free.length ? free : vacant;
+    const choices = fresh.length ? fresh : free;
     const pick = random ? choices[Math.floor(this.random() * choices.length)] : choices[0];
     return { slot: !random && pick < MAX_CHANNEL_AGENTS ? pick : open[0], name: names[pick] };
   }
-  availableSlot(id, engine) {
+  // Reserve a quick team's positions before launching anything. Arrivals may
+  // be out of order, interleaved with invitations or delayed across restarts.
+  reservedSlots(id, exceptSeat = null) {
+    const slots = this.all(`SELECT r.slot FROM channel_name_reservations r JOIN channel_seats s ON s.id=r.seatId
+      WHERE s.channelId=? AND s.retiredAt IS NULL AND s.leadKind IS NOT 'orchestrator' AND s.id IS NOT ?`,
+      id, exceptSeat).map((r) => r.slot);
+    const rotation = this.rotation.current(id);
+    if (rotation?.handoff && rotation.seatId !== exceptSeat) {
+      const slot = this.get("SELECT slot FROM agents WHERE id=?", rotation.fromAgentId)?.slot;
+      if (slot != null) slots.push(slot);
+    }
+    return slots;
+  }
+  availableSlot(id, engine, claim = null) {
     const { orchestratorId } = this.channel(id);
     const agents = this.all("SELECT id,slot FROM agents WHERE channelId=? AND leftAt IS NULL", id).filter((a) => a.id !== orchestratorId);
     const occupied = new Set(agents.map((a) => a.slot));
+    for (const slot of this.reservedSlots(id, claim?.id)) occupied.add(slot);
+    if (claim && agents.length < MAX_CHANNEL_AGENTS) {
+      const prior = this.get("SELECT slot,name,1 AS autoNamed FROM channel_name_reservations WHERE seatId=?", claim.id)
+        ?? this.get(`SELECT a.slot,a.name,a.autoNamed FROM channel_period_bindings b JOIN agents a ON a.id=b.agentId
+          WHERE b.seatId=? ORDER BY b.grantVersion DESC LIMIT 1`, claim.id);
+      if (prior?.slot != null && !occupied.has(prior.slot))
+        return { slot: prior.slot, autoNamed: prior.name === claim.name && !!prior.autoNamed };
+    }
     const seat = agents.length < MAX_CHANNEL_AGENTS ? this.pickSlot(id, engine, occupied) : undefined;
     if (seat === undefined)
       fail(409, `Work channels allow ${MAX_CHANNEL_AGENTS} agents plus the orchestrator. Remove an agent before inviting another.`);
@@ -710,9 +746,10 @@ export class Channels extends EventEmitter {
       const plan = asOrchestrator ? this.demotion(id) : null;
       const identity = this.identity(input);
       identity.effort = launchedEffort(claimed?.seat) || identity.effort;
-      const seat = orchestrator || claimed ? null : this.availableSlot(id, input.name ? undefined : identity.engine);
-      const slot = seat ? seat.slot : seatClaim?.previousSlot ?? null;
-      const name = asOrchestrator ? orchestratorName(this.root) : this.validName(id, claimed ? claimed.seat.name : input.name || seat.name);
+      const seat = asOrchestrator ? null : this.availableSlot(id, claimed || input.name ? undefined : identity.engine, claimed?.seat);
+      const slot = seat?.slot ?? null;
+      const name = asOrchestrator ? orchestratorName(this.root) :
+        this.validName(id, claimed?.seat.name ?? (input.name || seat.name), [], { claimSeatId: claimed?.seat.id });
       if (asOrchestrator && !this.orchestratorNameFree(id, [plan?.previous.id].filter(Boolean), name))
         fail(409, `${name} is already an agent's name in this channel`);
       const suppliedSession = identity.sessionName;
@@ -744,10 +781,11 @@ export class Channels extends EventEmitter {
         identity.effort,
         identity.sessionName,
         slot,
-        orchestrator || claimed || input.name ? 0 : 1,
+        Number(!asOrchestrator && (claimed ? !!seat.autoNamed : !input.name)),
       );
       const agent = this.agent(id, agentId);
       if (claimed) {
+        this.run("DELETE FROM channel_name_reservations WHERE seatId=?", claimed.seat.id);
         this.launch.bind(id, agent, claimed, input);
         this.rotation.joined(id, claimed.seat, claimed.run, agent);
         this.event(id, "seat.updated", { seat: this.seats.get(id, claimed.seat.id) });

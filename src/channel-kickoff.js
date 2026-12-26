@@ -13,7 +13,7 @@ import { fail, string } from "./store.js";
 // The current roster, not the original assignment, determines authority.
 const instructions = [
   "Check the current roster, project brief, period focus and existing tasks before acting.",
-  "If you are the orchestrator, take the lead now. Use the team here. Set the next measurable outcome, then give each needed member a distinct assignment as they join. Reconcile unfinished assignments before restarting work.",
+  "If you are the orchestrator, take the lead now. Set the next measurable outcome. As members join, check /work-brief for their model, thinking level, workload and optional roles. Give each needed member a distinct assignment. Reconcile unfinished assignments before restarting work.",
   "Otherwise, wait for an assignment from the orchestrator or Human before taking work. If the orchestrator seat is still joining, stay idle even if you temporarily appear as team lead. Accept the task before editing or running checks.",
 ].join("\n");
 
@@ -28,7 +28,7 @@ function profile(raw, label) {
   const engine = string(raw.engine, "Platform", 100);
   if (!Object.hasOwn(engineNames, engine)) fail(400, `Unknown platform for ${label}`);
   const model = optional(raw.model, "Model", 200), effort = optional(raw.effort, "Thinking level", 100);
-  const roles = cleanRoles(raw.role == null ? [] : [raw.role]);
+  const roles = cleanRoles(Object.hasOwn(raw, "roles") ? raw.roles : raw.role == null ? [] : [raw.role]);
   return { engine, model, effort, roles };
 }
 
@@ -99,12 +99,14 @@ function create(c, spec, fingerprint) {
       const names = new Set();
       for (const [index, person] of team.entries()) {
         const lead = index === 0;
-        const name = lead ? orchestratorName(c.root) : c.pickSlot(id, person.engine, new Set())?.name;
+        const choice = lead ? null : c.availableSlot(id, person.engine);
+        const name = lead ? orchestratorName(c.root) : choice.name;
         const key = name?.normalize("NFKC").toLowerCase();
         if (!key || names.has(key)) fail(409, `No unused names remain for ${engineNames[person.engine]}. Add a secondary name list.`);
         names.add(key);
         const seat = c.seats.create(id, { ...person, name, instructions, requestedCwd: projectPath, orchestratorLead: lead });
         if (lead) c.lead.set(id, seat.id, { leadKind: "orchestrator", version: seat.version });
+        else c.run("INSERT INTO channel_name_reservations(seatId,slot,name) VALUES(?,?,?)", seat.id, choice.slot, name);
         seatIds.push(seat.id);
       }
       c.run("INSERT INTO channel_kickoffs(requestId,fingerprint,channelId) VALUES(?,?,?)", requestId, fingerprint, id);

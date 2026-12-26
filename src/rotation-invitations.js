@@ -123,7 +123,7 @@ ${notificationInstructions(api, channelNamePlatform(previous.engine), true, { re
       const run = c.get("SELECT * FROM channel_seat_runs WHERE id=?", runId);
       const joined = c.join(id, { engine: string(body.engine, "Platform", 100), model: body.model, effort: body.effort,
         sessionName, actualCwd: body.actualCwd || null }, false,
-        { seatClaim: { checked: { seat, run }, previousSlot: previous.slot } });
+        { seatClaim: { checked: { seat, run } } });
       const member = c.agent(id, joined.self.id);
       const result = c.rotation.command(id, member, { ...joined.self.grant, action: "accept", ready: true,
         rotationId: r.id, assignmentKey: joined.self.rotation.assignmentKey });

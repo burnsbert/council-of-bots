@@ -71,7 +71,7 @@ export const teamLeadDuty = (orchestrator) => (orchestrator ? orchestratorDuty :
 
 export const teamLeadReminder = (orchestrator) =>
   orchestrator
-    ? "Lead: keep tasks and optional roles current, flag important decisions and verify milestones. See help."
+    ? "Lead: match work to model, thinking level, workload and optional roles in /work-brief. Keep tasks current, flag important decisions and verify milestones. See help."
     : "Interim lead: keep tasks and optional roles current, flag important decisions and defer assignments to the human. See help.";
 
 // What every member reads when joining.

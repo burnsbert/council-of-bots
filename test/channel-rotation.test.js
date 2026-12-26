@@ -156,8 +156,12 @@ test("a rotation never overlaps another, preserves the lead and waits for explic
   assert.equal(c.teamLeadId(id), lead.id);
   assert.equal(c.tasks.get(id, task.id).assigneeId, builder.id);
   assert.match(workBrief(c, id, lead).next, /reserved/);
+  const invite = c.channel(id).invite;
+  assert.throws(() => c.join(id, { invite, engine: "claude", name: builder.name }), /reserved/);
+  assert.equal(c.availableSlot(id, "claude").slot, 2, "the pending replacement keeps slot A");
   assert.throws(() => claim(seats[1], builder.sessionName), { status: 409 });
   const fresh = claim(seats[1]);
+  assert.equal(fresh.slotLetter, builder.slotLetter);
   assert.equal(fresh.name, builder.name + "-2");
   assert.equal(fresh.baseName, builder.name);
   assert.match(fresh.instructions, /^You are Ben-2,/);

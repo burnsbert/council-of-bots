@@ -1,13 +1,15 @@
 import { policies } from "../src/rotation-options.js";
+import { effortOptions } from "./channel-team.js";
+import { primaryRolesButton, validateRoles } from "./work-roles.js";
 
 // Choices belong to positions. Two members can share a role and use different models.
 const roles = ["Orchestrator", "Builder", "Review & QA", "Builder", "Research & Design"];
 const profiles = [
   { id: "solo", label: "Solo", roles: roles.slice(0, 1), detail: "Start with a working lead. Add specialists when the work splits." },
-  { id: "pair", label: "Duo", roles: roles.slice(0, 2), detail: "The lead plans and reviews. One builder owns delivery." },
-  { id: "team", label: "Trio", roles: roles.slice(0, 3), detail: "A separate reviewer checks the riskiest changes and the integrated result." },
-  { id: "quartet", label: "Quartet", roles: roles.slice(0, 4), detail: "Two builders own separate parts of the project. A reviewer checks how they fit together." },
-  { id: "quintet", label: "Quintet", roles, detail: "A research and design specialist helps the lead shape the work for two builders and a reviewer." },
+  { id: "pair", label: "Duo", roles: roles.slice(0, 2), detail: "One lead and one builder." },
+  { id: "team", label: "Trio", roles: roles.slice(0, 3), detail: "Add an independent reviewer." },
+  { id: "quartet", label: "Quartet", roles: roles.slice(0, 4), detail: "Two builders can own separate parts of the project." },
+  { id: "quintet", label: "Quintet", roles, detail: "Add research and design to a pair of builders and a reviewer." },
   { id: "invite", label: "Invite", roles: [], detail: "Bring sessions you already have open. They keep their permissions." },
 ];
 const platforms = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity" };
@@ -18,7 +20,7 @@ const $ = (id) => document.getElementById(id);
 
 export function quickTeam(id, choices = []) {
   const profile = profiles.find((p) => p.id === id);
-  return profile.roles.map((role, i) => ({ ...member(choices[i], i), ...(i ? { role } : {}) }));
+  return profile.roles.map((role, i) => ({ ...member(choices[i], i), ...(i ? { roles: choices[i]?.roles ?? [role] } : {}) }));
 }
 
 // A quick way back to a known project. This is an advisory match on the
@@ -102,7 +104,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
   rotation.value = "balanced";
   let pinned = "";
   const currentTeam = () => JSON.stringify({
-    profile: profile.id, members: team.slice(0, profile.roles.length).map(member),
+    profile: profile.id, members: quickTeam(profile.id, team),
     delegate: profile.roles.length > 1 && $("wh-delegate").checked,
     rotationMode: rotation.value,
   });
@@ -112,7 +114,11 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     if (found && found.roles.length && Array.isArray(saved.members) && saved.members.length === found.roles.length &&
         saved.members.every((m) => m && Object.hasOwn(platforms, m.engine) && typeof m.model === "string" && typeof m.effort === "string")) {
       profile = found;
-      saved.members.forEach(({ engine, model, effort }, i) => team[i] = { engine, model, effort });
+      saved.members.forEach(({ engine, model, effort, roles }, i) => {
+        team[i] = { engine, model, effort };
+        if (i && Array.isArray(roles) && roles.length <= 2 && roles.every((r) => typeof r === "string") && !validateRoles(roles))
+          team[i].roles = roles;
+      });
       $("wh-delegate").checked = saved.delegate === true;
       if (Array.from(rotation.options).some((o) => o.value === saved.rotationMode)) rotation.value = saved.rotationMode;
       pinned = currentTeam();
@@ -158,7 +164,9 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     $("wh-path").required = !invite;
     $("wh-path").placeholder = invite ? "Project folder (optional)" : "Project folder";
     $("wh-start").textContent = invite ? "Create & invite →" : profile.roles.length === 1 ? "Start lead →" : "Start team →";
-    $("wh-detail").textContent = profile.detail;
+    const customized = profile.roles.some((role, i) => i && team[i].roles && (team[i].roles.length !== 1 || team[i].roles[0] !== role));
+    $("wh-detail").textContent = profile.roles.length < 2 ? profile.detail :
+      (customized ? "Roles guide assignments." : profile.detail + " Edit or clear any worker’s roles.") + " Names come from your Name Lists.";
     $("wh-delegation").hidden = profile.roles.length < 2;
     $("wh-shifts").hidden = profile.roles.length === 1;
     $("wh-detect").hidden = invite;
@@ -167,44 +175,50 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     $("wh-crew").replaceChildren(...profile.roles.map((_, i) => bot(i)));
     for (const b of $("wh-profiles").children) b.setAttribute("aria-pressed", String(b.value === profile.id));
     while (seats.children.length > profile.roles.length) seats.lastChild.remove();
-    profile.roles.forEach((role, i) => {
+    profile.roles.forEach((suggested, i) => {
       const p = team[i];
+      const role = i ? (p.roles ?? [suggested]).join(" · ") || "Add roles" : suggested;
       const planned = p.engine || engineFor(i);
       const engine = platform({ engine: planned });
       // Keep the native picker open when an unrelated CLI finishes probing.
       const previous = seats.children[i];
-      const key = JSON.stringify([role, planned, p.model, p.effort, engine || detected]);
+      const key = JSON.stringify([suggested, p.roles, planned, p.model, p.effort, engine || detected]);
       if (previous?.choiceKey === key) return;
       const row = node("div", undefined, "wh-member");
       row.setAttribute("role", "group");
       row.setAttribute("aria-label", `Team member ${i + 1}`);
       row.choiceKey = key;
-      const labels = [node("strong", role), node("small", "")];
-      const copy = node("div", undefined, "wh-person");
-      copy.append(...labels);
+      const status = node("small", ""), copy = node("div", undefined, "wh-person");
+      copy.append(i ? primaryRolesButton(node, {
+        id: `wh-edit-roles-${i}`, title: [`Team member ${i + 1}`, platforms[planned], p.model, p.effort].filter(Boolean).join(" · "),
+        roles: p.roles ?? [suggested],
+        save(roles) { p.roles = roles; renderChoices(); },
+      }) : node("strong", role), status);
       const pick = (what, values, value, onChange) => {
         const input = node("select");
-        input.setAttribute("aria-label", `${role} ${what}`);
+        input.setAttribute("aria-label", `${p.roles?.length === 0 ? "Member " + (i + 1) : role} ${what}`);
         input.append(...values.map(([key, label]) => new Option(label, key)));
         input.value = value;
-        input.onchange = () => { onChange(input.value); renderChoices(); seats.children[i].querySelector(`[aria-label="${role} ${what}"]`)?.focus(); };
+        input.onchange = () => { onChange(input.value); renderChoices(); };
         return input;
       };
       const model = engine?.models?.find((m) => m.id === p.model);
       const select = pick("platform", Object.entries(platforms), planned, (engine) => Object.assign(p, { engine, model: "", effort: "" }));
       const models = pick("model", [["", "CLI default"], ...(engine?.models || []).map((m) => [m.id, m.label || m.id])], p.model || "", (model) => Object.assign(p, { engine: planned, model, effort: "" }));
       if (p.model && !model) models.add(new Option(p.model + " (unavailable)", p.model, false, true));
-      const levels = pick("thinking", [["", "Default"], ...(model?.efforts || []).map((v) => [v, v])], p.effort || "", (effort) => p.effort = effort);
-      if (p.effort && !model?.efforts?.includes(p.effort)) levels.add(new Option(p.effort + " (unavailable)", p.effort, false, true));
+      const options = effortOptions(catalog, planned, p.model, p.effort);
+      const levels = pick("thinking", options.map((o) => [o.value, o.value ? o.label : "Default"]),
+        p.effort || "", (effort) => Object.assign(p, { engine: planned, effort }));
+      levels.title = options.find((o) => o.value === levels.value)?.label || "Thinking level";
       models.disabled = models.length < 2;
       levels.disabled = levels.length < 2 || engine?.id === "antigravity";
-      labels[1].textContent = !engine && !detected ? "Detecting tools…" : ready(engine) ? "Installed" : engine?.auth === "required" ? "Sign in first" : engine?.installed ? "Check setup" : "Not detected";
-      labels[1].className = ready(engine) ? "work-ok" : "";
+      status.textContent = !engine && !detected ? "Detecting tools…" : ready(engine) ? "Installed" : engine?.auth === "required" ? "Sign in first" : engine?.installed ? "Check setup" : "Not detected";
+      status.className = ready(engine) ? "work-ok" : "";
       row.append(bot(i), copy, select, models, levels);
       if (previous) {
-        const focus = previous.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+        const focus = [...previous.querySelectorAll("button,select")].indexOf(document.activeElement);
         previous.replaceWith(row);
-        if (focus) row.querySelector(`[aria-label="${focus}"]`)?.focus();
+        if (focus >= 0) row.querySelectorAll("button,select")[focus]?.focus();
       } else seats.append(row);
     });
   }

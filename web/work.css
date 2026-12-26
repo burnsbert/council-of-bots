@@ -75,7 +75,15 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 .wh-roster { padding:22px 24px 14px }
 .wh-member { display:grid; grid-template-columns:40px minmax(124px,1.1fr) 1.1fr 1.32fr .83fr; align-items:center; gap:12px; padding:12px 0; border-top:1px solid var(--line) }
 .wh-member select { min-width:0; padding:8px 6px; font-size:13px; background-color:var(--bg); text-overflow:ellipsis }
-.wh-person { display:flex; flex-direction:column; gap:3px }
+.wh-person { display:flex; min-width:0; flex-direction:column; gap:3px; overflow-wrap:anywhere }
+.wh-role { display:flex; align-items:center; gap:6px; align-self:flex-start; max-width:100%; text-align:left; background:none; padding:2px 0; margin:-2px 0; color:inherit; font:inherit; white-space:normal; border:none }
+.wh-role svg { color:var(--muted); flex:none }
+.wd-agent .wh-role { display:inline-flex; vertical-align:baseline; gap:4px; color:var(--text-secondary) }
+.wd-agent .wh-role svg { width:11px; height:11px }
+.wh-role:hover,.wh-role:hover svg { background:none; color:var(--accent) }
+#wh-roles .work-note { margin:0 }
+#wh-roles-clear { margin-right:auto }
+#wh-roles-member { margin-bottom:5px }
 .wh-person small { color:var(--faint); font-size:11px }
 .work-ok,.work-pass,.wh-person .work-ok { color:var(--green) }
 .wh-options { margin-top:4px; min-height:28px; flex-wrap:wrap }

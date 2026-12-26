@@ -1,9 +1,10 @@
 import { bot } from "./work-home.js";
+import { primaryRolesButton } from "./work-roles.js";
 import { workReview } from "./work-review.js";
 import { rotationPanel, showHandoffs } from "./work-rotation.js";
 import { runLine, startable } from "./channel-setup.js";
 import { awaitsReview } from "./channel-attention.js";
-import { taskStatusLabels } from "./channel-tasks.js";
+import { assigneeLabel, taskStatusLabels } from "./channel-tasks.js";
 
 const $ = (id) => document.getElementById(id);
 const closed = (task) => ["completed", "cancelled"].includes(task.status);
@@ -138,7 +139,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     const owners = new Set(selected.map((t) => t.assigneeId));
     for (const seat of state.seats) if (seat.agentId && selected.some((t) => t.assigneeSeatId === seat.id)) owners.add(seat.agentId);
     const roster = state.agents.filter((a) => !a.leftAt && state.seats.some((s) => s.agentId === a.id) && !(state.channel.orchestrationOnly && state.channel.orchestratorId === a.id));
-    const choices = [["", "Leave unassigned"], ["human", "Me"], ...roster.map((a) => [a.id, `${a.name}${owners.has(a.id) ? " (also built this)" : ""}`])];
+    const choices = [["", "Leave unassigned"], ["human", "Me"], ...roster.map((a) => [a.id, assigneeLabel(a, owners.has(a.id) ? " (also built this)" : "")])];
     review.edit("Check changes together", `Create one check after ${ids.join(", ")} finish. Give it to someone independent when possible.`, [
       ["kind", "Check", "verify", { choices: [["verify", "Verify the integrated result"], ["review", "Review the changes"]] }],
       ["title", "Title", "", { max: 200, hint: "Check the complete sign-in flow" }],
@@ -367,10 +368,24 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
         history.setAttribute("aria-haspopup", "dialog");
         label.replaceChildren(history);
       }
-      const model = a?.model || s.model, effort = a?.effort || s.effort;
-      const identity = [lead ? (s.leadKind === "directed" ? "Team lead" : s.name === "Orchestrator" ? "" : "Orchestrator") : s.roles?.join(", "),
-        a?.engine || s.engine, model && model !== "not exposed" && model, effort && effort !== "not exposed" && effort].filter(Boolean).join(" · ");
-      info.append(line(label, node("small", status, `wd-state is-${stale ? "waiting" : status}`)), note(identity));
+      const { engine, model, effort } = a || s;
+      const identity = [engine, model && model !== "not exposed" && model, effort && effort !== "not exposed" && effort].filter(Boolean).join(" · ");
+      const details = note(identity);
+      if (lead && s.leadKind !== "directed") {
+        if (s.name !== "Orchestrator") details.prepend("Orchestrator · ");
+      } else {
+        if (run && !rotation && (a || staged)) {
+          const edit = primaryRolesButton(node, { id: `wd-edit-roles-${s.id}`, title: `${a?.name || s.name} · ${identity}`, compact: true, roles: s.roles,
+            async save(roles) {
+              await api(`/channels/${c.id}/seats/${s.id}`, { action: "roles", roles, agentId: s.agentId, version: s.version });
+              await refresh();
+            },
+          });
+          details.prepend(edit, " · ");
+        } else if (s.roles.length) details.prepend(s.roles.join(", ") + " · ");
+        if (lead) details.prepend("Team lead · ");
+      }
+      info.append(line(label, node("small", status, `wd-state is-${stale ? "waiting" : status}`)), details);
       const current = tasks.filter((t) => a && t.assigneeId === a.id && !closed(t));
       const msg = runStatus?.text || (!a && !s.run && failed?.error) || a?.work || (current.length ? `${current[0].id} · ${current[0].title}` : "");
       if (msg) info.append(node("p", msg, "wd-work"));

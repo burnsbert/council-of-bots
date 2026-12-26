@@ -1,6 +1,6 @@
 import { channelPauseText, channelResumeText } from "./channels.js";
 import { compareResults } from "./task-readiness.js";
-import { awaitingOrchestrator, checkSummary } from "./work-control.js";
+import { assignmentGuidance, awaitingOrchestrator, checkSummary } from "./work-control.js";
 import { workInsights } from "./work-insights.js";
 import { memberName } from "./channel-names.js";
 
@@ -108,7 +108,8 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const period = c.get("SELECT focus,firstEventId FROM channel_periods WHERE channelId=? ORDER BY rowid DESC LIMIT 1", id);
   const lead = c.teamLeadId(id), seatId = agent ? c.seats.seatId(c.agent(id, agent.id).id) : null;
   const awaitingLead = awaitingOrchestrator(c, ch);
-  const members = new Map(c.all(`SELECT a.id,a.name,a.sessionNumber,b.seatId,a.work,a.phase FROM agents a
+  const members = new Map(c.all(`SELECT a.id,a.name,a.sessionNumber,b.seatId,a.work,a.phase,a.channelId,
+    a.engine,a.model,a.effort,a.roles,a.lastSeen FROM agents a
     LEFT JOIN channel_period_bindings b ON b.agentId=a.id AND b.revokedAt IS NULL AND a.leftAt IS NULL
     WHERE a.channelId=?`, id).map((member) => [member.id, { ...member, name: memberName(member) }]));
   const name = (memberId) => memberId === "human" ? "Human" : members.get(memberId)?.name ?? "Unassigned";
@@ -123,6 +124,15 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const checks = checkSummary(c, id);
   const rotation = agent && c.rotation.self(id, agent.id);
   const actor = agent?.id ?? "human", owned = new Set(), unblocks = new Map();
+  // Only a current grant is evidence that a session can take work. Use the
+  // running member's identity, not the seat's preferences for its next start.
+  const rotating = c.rotation.current(id);
+  const team = agent && actor === lead && !awaitingLead ? [...members.values()].filter((m) => m.seatId).map((m) => ({
+    id: m.id, name: m.name, roles: c.rolesOf(m), engine: m.engine, model: m.model || null, effort: m.effort || null,
+    phase: m.phase, lastSeen: m.lastSeen, openAssignments: work.filter((t) => t.assigneeId === m.id).length,
+    ...(m.seatId === rotating?.seatId ? { rotating: true } : {}),
+    ...(ch.orchestrationOnly && m.id === ch.orchestratorId ? { coordinationOnly: true } : {}),
+  })) : null;
   for (const task of rotation?.assignments ?? []) owned.add(task.id);
   for (const t of work) {
     if (t.assigneeId === actor || t.handoff?.to === actor) owned.add(t.id);
@@ -155,12 +165,13 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const delivered = done.length && c.get(`SELECT 1 FROM channel_events
     WHERE channelId=? AND type='task.complete' AND id>=? LIMIT 1`, id, period?.firstEventId ?? 0);
   const next = clip(state === "working" && rotation?.action ? "Check self.rotation. " + rotation.instruction :
-    nextStep({ state, agent, ch: { ...ch, focus: period?.focus, delivered }, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, latest, reservations: checks.running, rotating: c.rotation.current(id) }), 220);
+    nextStep({ state, agent, ch: { ...ch, focus: period?.focus, delivered }, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, latest, reservations: checks.running, rotating }), 220);
   const lines = [
     `${clip(ch.title, 90)} · ${state}${agent ? " · " + name(actor) : ""}`,
     "Shared excerpts only. Review unread messages and current assignments before acting. DMs are excluded.",
     `Next · ${next}`,
   ];
+  if (team && state === "working") lines.push(assignmentGuidance);
   function section(title, items, count, length, describe) {
     if (!items.length) return;
     const omitted = items.length - count;
@@ -230,6 +241,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const reconnect = request ? { attemptId: request.attemptId, periodId: request.periodId, seatId: request.seatId, expiresAt: request.expiresAt } : null;
   return {
     state, asOf, throughEventId, text, next, truncated, checkpoint,
+    ...(team ? { team } : {}),
     ...(agent ? { self: { id: actor, name: name(actor), grant: c.periods.grant(id, actor), reconnect, ...(rotation ? { rotation } : {}) } }
       : { insights: workInsights(c, id, asOf, periodId) }),
   };

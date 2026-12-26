@@ -18,7 +18,7 @@ export function promptState(c, id, self, snapshot, catchUp, condensed = false) {
   const full = { ...snapshot, ...(catchUp ? { catchUp } : {}) };
   if (!condensed && JSON.stringify(full).length <= 14000) return full;
   const { channel, teamLeadId, agents } = snapshot;
-  const { text, throughEventId } = workBrief(c, id, self);
+  const { text, throughEventId, team } = workBrief(c, id, self);
   return {
     channel: {
       id, title: channel.title, orchestrationOnly: channel.orchestrationOnly,
@@ -26,7 +26,8 @@ export function promptState(c, id, self, snapshot, catchUp, condensed = false) {
       pausedAt: channel.pausedAt, currentPeriodId: channel.currentPeriodId,
     },
     teamLeadId, self: { id: self.id, name: self.name, grant: snapshot.self.grant },
-    agents: agents.filter((a) => !a.leftAt).map(({ id, name, roles, phase }) => ({ id, name, roles, phase })),
+    agents: team ?? agents.filter((a) => !a.leftAt).map(({ id, name, roles, phase, engine, model, effort }) =>
+      ({ id, name, roles, phase, engine, model, effort })),
     handoff: { text, throughEventId },
     context: "Large project. This is a shared excerpt. Use channel for the full brief, channel_tasks for current versions and channel_history for earlier messages. Follow current human directions and reconcile assignments before acting.",
     ...(catchUp ? { catchUp: { afterEventId: catchUp.afterEventId, throughEventId: catchUp.throughEventId, focus: catchUp.focus } } : {}),

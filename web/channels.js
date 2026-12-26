@@ -1,5 +1,7 @@
 import { createWorkDesk } from "./work-desk.js";
 import { createWorkHome } from "./work-home.js";
+import { parseRoleList, validateRoles } from "./work-roles.js";
+export { parseRoleList, validateRoles };
 import { createTaskUI, taskHeading } from "./channel-tasks.js";
 import { createDecisionUI } from "./channel-decisions.js";
 import { createQuestionUI, questionActivity } from "./channel-questions.js";
@@ -33,8 +35,6 @@ export function rosterAgents(agents = []) {
   return agents.filter((a) => !replaced.has(a.id) &&
     !(a.leftAt && latest.get(a.seatId) > (a.sessionNumber || 1)));
 }
-// The Roles field in Edit identity: names separated by commas.
-export const parseRoleList = (text = "") => String(text ?? "").split(",").map((r) => r.trim()).filter(Boolean);
 // The Send to list: Everyone, then the orchestrator if there is one, then the
 // other current agents, each shown by its name alone.
 export function recipientOptions(agents = [], orchestratorId = null) {
@@ -79,17 +79,6 @@ export function archiveMenuItem(channel = {}) {
 export const endMenuItem = (channel = {}) => ({ hidden: channel.endedAt != null });
 // Archived and ended channels take no new messages, invitations or launches.
 export const channelReadOnly = (channel = {}) => !!channel.archived || channel.endedAt != null;
-// The Edit identity roles field, checked with the server's rules so a bad list
-// stops the whole save instead of saving only the identity half.
-export function validateRoles(roles = []) {
-  const seen = new Set(), kept = [];
-  for (const role of roles.map((r) => r.trim().replace(/ {2,}/g, " ")).filter(Boolean)) {
-    if (role.length > 40) return "A role is a short label, at most 40 characters";
-    if (["orchestrator", "team lead"].includes(role.toLowerCase())) return `"${role}" is a role the channel assigns by itself`;
-    if (!seen.has(role.toLowerCase())) { seen.add(role.toLowerCase()); kept.push(role); }
-  }
-  return kept.length > 2 ? "An agent can have up to 2 roles" : "";
-}
 // The banner an ended or archived channel shows, so it is plain that the
 // channel is finished and read-only.
 export function endedBanner(channel = {}, formatDate = (ms) => new Date(ms).toLocaleString()) {
@@ -236,7 +225,7 @@ export function createChannelUI({
         <button type="button" class="work-link" id="channel-invite-switch">Open session rotation →</button>
       </div>
       <ol class="invite-steps"><li>Open the agent session you want to add, in its own app or CLI. An existing session works.</li><li>Copy the prompt below and paste it into that session.</li></ol><p id="channel-invite-error" role="alert" hidden></p><label for="channel-invite-prompt">Ready-to-paste prompt</label><textarea id="channel-invite-prompt" rows="5" readonly></textarea><p class="channel-help">The instructions link in this prompt grants channel membership. It works on this computer; remote sessions need a separately configured trusted connection. Human sees all DMs.</p><details><summary>General fallback instructions</summary><pre id="channel-invite-instructions"></pre></details><div class="channel-dialog-actions"><button type="button" data-close="channel-invite-dialog">Close</button><button id="channel-copy-prompt" class="primary" type="button">Copy prompt</button></div></dialog>
-    <dialog id="channel-rename-dialog" class="channel-dialog" aria-labelledby="channel-rename-heading"><form id="channel-rename-form"><h2 id="channel-rename-heading">Edit agent identity</h2><p class="channel-help">The agent receives a rename event and its current name with its next inbox check. Its identity and existing DMs stay intact.</p><label for="channel-new-name">First name</label><input id="channel-new-name" maxlength="40" required><label for="channel-identity-engine">Platform</label><input id="channel-identity-engine" maxlength="100" required><label for="channel-identity-model">Model</label><input id="channel-identity-model" maxlength="200" placeholder="Unknown"><label for="channel-identity-effort">Thinking level</label><input id="channel-identity-effort" maxlength="100" placeholder="Unknown"><label for="channel-identity-session">Platform session name or ID <small>(optional)</small></label><input id="channel-identity-session" maxlength="200"><label for="channel-identity-roles">Roles <small>(up to two, separated by commas)</small></label><input id="channel-identity-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><p id="channel-identity-roles-help" class="channel-help">Optional. A role is a lasting part on the team, such as Front End or API Work, not a task. Roles help related work land with the agent that already has the context. The orchestrator decides whether to use them; agents don't set their own unless asked.</p><p id="channel-rename-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-rename-dialog">Cancel</button><button type="submit" class="primary">Save identity</button></div></form></dialog>
+    <dialog id="channel-rename-dialog" class="channel-dialog" aria-labelledby="channel-rename-heading"><form id="channel-rename-form"><h2 id="channel-rename-heading">Edit agent identity</h2><p class="channel-help">The agent receives a rename event and its current name with its next inbox check. Its identity and existing DMs stay intact.</p><label for="channel-new-name">First name</label><input id="channel-new-name" maxlength="40" required><label for="channel-identity-engine">Platform</label><input id="channel-identity-engine" maxlength="100" required><label for="channel-identity-model">Model</label><input id="channel-identity-model" maxlength="200" placeholder="Unknown"><label for="channel-identity-effort">Thinking level</label><input id="channel-identity-effort" maxlength="100" placeholder="Unknown"><label for="channel-identity-session">Platform session name or ID <small>(optional)</small></label><input id="channel-identity-session" maxlength="200"><label for="channel-identity-roles">Roles <small>(up to two, separated by commas)</small></label><input id="channel-identity-roles" maxlength="100" placeholder="Front End, UX Design" autocomplete="off"><p id="channel-identity-roles-help" class="channel-help">Optional. Primary roles guide assignments alongside model, thinking level and workload. You and the orchestrator can assign other work.</p><p id="channel-rename-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-rename-dialog">Cancel</button><button type="submit" class="primary">Save identity</button></div></form></dialog>
     <dialog id="channel-launch-dialog" class="channel-dialog" aria-labelledby="channel-launch-heading"><form id="channel-launch-form"><h2 id="channel-launch-heading">Launch an orchestrator</h2><p class="channel-help">Creates one coordinator using an installed CLI and its account. It coordinates through the channel when you send direction or it receives a DM. No persona, temperament, rounds, or continuous inference. Its name and coordination guidance can be customized in workspace Settings.</p><label for="channel-launch-engine">Tool</label><select id="channel-launch-engine" required></select><label for="channel-launch-model">Model</label><select id="channel-launch-model" required></select><label for="channel-launch-effort">Thinking level</label><select id="channel-launch-effort"></select><p id="channel-launch-error" role="alert" hidden></p><div class="channel-dialog-actions"><button type="button" data-close="channel-launch-dialog">Cancel</button><button type="submit" id="channel-launch-submit" class="primary">Launch orchestrator</button></div></form></dialog>
     <dialog id="channel-confirm-dialog" class="channel-dialog" aria-labelledby="channel-confirm-heading"><h2 id="channel-confirm-heading"></h2><p id="channel-confirm-description"></p><div class="channel-dialog-actions"><button type="button" data-close="channel-confirm-dialog">Cancel</button><button id="channel-confirm-action" type="button" class="danger">Confirm</button></div></dialog>
     <dialog id="channel-kept-dialog" class="channel-dialog" aria-labelledby="channel-kept-heading"><h2 id="channel-kept-heading">Some member folders were kept</h2><p class="channel-help">They may hold unsaved work, so Council didn't delete them. Copy what you need, then delete them yourself.</p><ul id="channel-kept-list" class="channel-kept-list"></ul><div class="channel-dialog-actions"><button type="button" class="primary" data-close="channel-kept-dialog">OK</button></div></dialog>`;

@@ -32,6 +32,22 @@ test("roles are short focus labels: up to two, tidied, and the structural names 
   assert.deepEqual(cleanRoles(["x".repeat(40)]), ["x".repeat(40)]);
 });
 
+test("editing primary roles on an invited seat preserves its settings and refuses stale edits", (t) => {
+  const { c, id, bob, charlie } = fixture(t);
+  const seat = c.seats.get(id, c.seats.seatId(bob.id));
+  const edit = { action: "roles", agentId: bob.id, version: seat.version, roles: ["Builder", "Design"] };
+  assert.throws(() => c.seats.update(id, seat.id, { ...edit, agentId: charlie.id }), status(409));
+  const updated = c.seats.update(id, seat.id, edit);
+  assert.deepEqual(updated, { ...seat, roles: edit.roles, version: seat.version + 1 });
+  assert.deepEqual(assignedOf(c, id, bob), edit.roles);
+  assert.throws(() => c.seats.update(id, seat.id, { ...edit, roles: [] }), status(409));
+  c.seats.update(id, seat.id, { ...edit, version: updated.version, roles: [] });
+  assert.deepEqual(assignedOf(c, id, bob), []);
+  const pending = c.seats.create(id, { name: "Gail", engine: "codex" });
+  const saved = c.seats.update(id, pending.id, { ...edit, agentId: null, version: pending.version });
+  assert.deepEqual(saved.roles, edit.roles);
+});
+
 test("an agent sets its own roles; they are shared, and repeating them changes nothing", (t) => {
   const { c, id, bob } = fixture(t);
   assert.deepEqual(rolesOf(c, id, bob), []);

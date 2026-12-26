@@ -98,7 +98,7 @@ test("one real terminal rotates while the team stays online and the successor ex
   const result = await kickoff(c, {
     requestId: randomUUID(), purpose: "Offline sync", projectPath, start: true, rotationMode: "balanced",
     lead: { engine: "codex" }, workers: [
-      { engine: "claude", model: "fixture", effort: "high", role: "Builder" },
+      { engine: "claude", model: "fixture", effort: "high", roles: ["Builder", "Storage"] },
       { engine: "antigravity", role: "Reviewer" },
     ],
   });
@@ -121,6 +121,9 @@ test("one real terminal rotates while the team stays online and the successor ex
   const run = (seat) => c.terminalHost.get(id, seat.id);
   const unchanged = [run(lead), run(reviewer)], oldRun = run(builder);
   const old = c.agent(id, builder.agentId);
+  assert.equal(old.slot, 0);
+  assert.equal(c.agent(id, reviewer.agentId).slot, 1);
+  assert.equal(c.agent(id, lead.agentId).slot, null);
   const task = c.tasks.create(id, null, { id: "Store", title: "Storage", assigneeId: old.id, writeScopes: ["src/db"] });
   c.tasks.update(id, task.id, old, { action: "accept", version: task.version });
   signal("rotate");
@@ -135,6 +138,7 @@ test("one real terminal rotates while the team stays online and the successor ex
   assert.notEqual(fresh.agentId, old.id);
   assert.equal(fresh.name, builder.name);
   assert.equal(c.publicAgent(c.agent(id, fresh.agentId)).name, builder.name + "-2");
+  assert.equal(c.agent(id, fresh.agentId).slot, old.slot);
   assert.deepEqual(fresh.roles, builder.roles);
   assert.notEqual(run(fresh).launchId, oldRun.launchId);
   assert.notEqual(c.agent(id, fresh.agentId).sessionName, old.sessionName);
@@ -145,6 +149,10 @@ test("one real terminal rotates while the team stays online and the successor ex
   assert.equal(c.tasks.get(id, task.id).readiness.holdsScopes, true);
   assert.throws(() => c.rotation.command(id, null, { action: "request", periodId, agentId: lead.agentId }), { status: 409 });
   const member = (seat, path) => channelRequest({ accessFile: c.access.file(seat.agentId), path });
+  const pendingTeam = (await member(lead, "/work-brief")).team;
+  assert.ok(!pendingTeam.some((m) => m.id === old.id));
+  assert.equal(pendingTeam.find((m) => m.id === fresh.agentId).rotating, true);
+  assert.ok(!JSON.stringify(pendingTeam).includes("Private builder note"));
   await assert.rejects(member(builder, "/work-brief"), { status: 401 });
   await assert.rejects(channelRequest({ accessFile: c.access.file(fresh.agentId), path: "/periods/check",
     method: "POST", body: c.periods.grant(id, fresh.agentId) }), { status: 409 });
@@ -158,6 +166,9 @@ test("one real terminal rotates while the team stays online and the successor ex
   await waitFor("confirmed");
   assert.equal(c.rotation.current(id), undefined);
   assert.equal(c.rotation.latest(id).state, "accepted");
+  const owner = (await member(lead, "/work-brief")).team.find((m) => m.id === fresh.agentId);
+  assert.deepEqual([owner.name, owner.roles, owner.model, owner.effort, owner.openAssignments, owner.rotating],
+    [builder.name + "-2", ["Builder", "Storage"], "fixture", "high", 1, undefined]);
   // A stale browser tab still targeting the departed member must not close the successor.
   const staleRemoval = await fetch(app.url + "/api/channels/" + id + "/agents/" + old.id + "/remove", {
     method: "POST", headers: { Authorization: "Bearer " + app.control, "Content-Type": "application/json" }, body: "{}",

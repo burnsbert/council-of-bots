@@ -9,10 +9,18 @@ Open [Conductor](http://127.0.0.1:4389/) if it is running. Otherwise double-clic
 **Start with a trusted folder.** Hosted CLI agents use your signed-in accounts, consume quota and skip interactive approvals. They can change files outside the project. Hosted Codex runs without its sandbox. Choose **Invite** to bring in an existing session under its own permissions. Keep invitation prompts, read links and access files private. Humans can see all channel DMs.
 
 1. Describe the outcome and choose the existing project folder. The first line supplies the channel name if you leave it blank. If another channel uses that same path, you can return to it here.
-2. Pick **Solo** to explore with a lead or **Duo** to add a builder. **Trio** adds a reviewer, **Quartet** adds a second builder, and **Quintet** adds a research and design specialist. Choose the CLI, model and thinking level per member. Switching sizes keeps your choices for each role. **Make default** remembers the selected team and rotation schedule in this browser. It leaves the project details and launch decision out.
+2. Pick **Solo** to explore with a lead or **Duo** to add a builder. **Trio** adds a reviewer, **Quartet** adds a second builder, and **Quintet** adds research and design. Select the pencil beside any worker to edit or clear the suggested roles. Choose the CLI, model and thinking level independently for each member. Switching sizes keeps your choices. **Make default** remembers the team, roles and rotation schedule in this browser. It leaves the project details and launch decision out.
 3. **Save team for later** creates the channel and seats without starting sessions. Review the setup in **Overview** and choose **Start team** when ready. To start immediately, use **Start team** on the opening form. Quick start supports Codex, Claude Code and Antigravity. **Advanced setup** and **Conversations & tools** retain the other workflows.
 4. The orchestrator starts first. A launched process still has to join. Look under **Terminal** for a trust prompt or **Get command** for manual startup. If the lead needs a manual start, join it before starting the remaining members. A partial startup keeps the saved team. Check the member status before retrying.
 5. Send direction in **Messages**. The recipient defaults to the active orchestrator unless you have picked someone else for this session. Check it before sending. A drafted follow-up stays in the composer for you to review.
+
+### Names, roles and assignments
+
+Two workers can both be **Builder**. Quick setup picks their names from your **Name Lists** when you create the channel. Workers share the same A–L positions across platforms, even if they join out of order. The orchestrator uses the name in **Settings** and takes no position. See [Agent names](WORK-CHANNEL-NAMES.md) for custom lists, random selection and name reuse.
+
+Set zero, one or two primary roles per worker. Use the pencil beside their roles in **Overview** to change them later, including for an invited session. The orchestrator keeps its leadership duties. **Lead delegates all tasks** is the separate switch for a lead that only coordinates.
+
+The orchestrator gets the current team in its work brief. It weighs each task’s complexity and risk against model, thinking level, relevant context, open assignments and roles. A Builder familiar with the data format might be a good choice to review an importer written by someone else. You or the orchestrator can make that assignment without changing the Builder’s roles. The owner picker shows known model and thinking details. If a session hasn’t reported a setting, Council leaves it unknown.
 
 ### A first brief you can adapt
 

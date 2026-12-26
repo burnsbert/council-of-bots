@@ -1,7 +1,7 @@
 import { policies } from "../src/rotation-options.js";
 
-// Larger teams append roles so model choices stay with the same person when resizing.
-const roles = ["Orchestrator", "Builder", "Review & QA", "Builder 2", "Research & Design"];
+// Choices belong to positions. Two members can share a role and use different models.
+const roles = ["Orchestrator", "Builder", "Review & QA", "Builder", "Research & Design"];
 const profiles = [
   { id: "solo", label: "Solo", roles: roles.slice(0, 1), detail: "Start with a working lead. Add specialists when the work splits." },
   { id: "pair", label: "Duo", roles: roles.slice(0, 2), detail: "The lead plans and reviews. One builder owns delivery." },
@@ -71,7 +71,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
           <div id="wh-matches" aria-live="polite" hidden></div>
         </div>
         <div class="wh-roster">
-          <div class="work-line"><h2>Team</h2><div id="wh-profiles" class="work-switch" role="group" aria-label="Team size"></div></div>
+          <div class="work-line"><h2>Team roles</h2><div id="wh-profiles" class="work-switch" role="group" aria-label="Team size"></div></div>
           <p id="wh-detail" class="work-note"></p>
           <div id="wh-seats"></div>
           <div class="work-line wh-options"><label id="wh-delegation"><input id="wh-delegate" type="checkbox"> Lead delegates all tasks</label>
@@ -176,6 +176,8 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       const key = JSON.stringify([role, planned, p.model, p.effort, engine || detected]);
       if (previous?.choiceKey === key) return;
       const row = node("div", undefined, "wh-member");
+      row.setAttribute("role", "group");
+      row.setAttribute("aria-label", `Team member ${i + 1}`);
       row.choiceKey = key;
       const labels = [node("strong", role), node("small", "")];
       const copy = node("div", undefined, "wh-person");

@@ -66,13 +66,13 @@ async function fixture(t) {
   return { c: await open(), spec, post, starts, reopen: async () => { await app.close(); return open(); } };
 }
 
-test("quick teams keep choices with each role and send only the selected members", async (t) => {
+test("quick teams give both builders the same role, distinct names and independent settings", async (t) => {
   const { spec, post, starts } = await fixture(t);
   const choices = quickTeam("quintet");
   assert.deepEqual(choices.map((m) => m.engine), ["codex", "claude", "antigravity", "codex", "claude"]);
   choices[3] = { engine: "claude", model: "fixture", effort: "high" };
   choices[4] = { engine: "codex", model: "fixture" };
-  const roles = ["Builder", "Review & QA", "Builder 2", "Research & Design"];
+  const roles = ["Builder", "Review & QA", "Builder", "Research & Design"];
   for (const [id, size] of [["quintet", 5], ["quartet", 4]]) {
     const [lead, ...workers] = quickTeam(id, choices);
     const result = await post({ ...spec, requestId: randomUUID(), lead, workers });
@@ -81,7 +81,9 @@ test("quick teams keep choices with each role and send only the selected members
     assert.equal(channel.leadSeatId, seats[0].id);
     assert.deepEqual(seats.slice(1).map((s) => s.roles), roles.slice(0, size - 1).map((r) => [r]));
     assert.deepEqual(seats.map((s) => s.engine), choices.slice(0, size).map((m) => m.engine));
-    assert.equal(seats[3].effort, "high");
+    const builders = seats.filter((s) => s.roles.includes("Builder"));
+    assert.equal(new Set(builders.map((s) => s.name)).size, 2);
+    assert.deepEqual(builders.map((s) => [s.model, s.effort]), [["", ""], ["fixture", "high"]]);
     assert.deepEqual(starts.splice(0).map((s) => s.seatId), seats.map((s) => s.id));
   }
   for (const [id, size] of [["team", 3], ["pair", 2], ["solo", 1], ["invite", 0]])

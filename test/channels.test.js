@@ -776,6 +776,7 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_history",
     "channel_identity",
     "channel_message",
+    "channel_method",
     "channel_milestone_create",
     "channel_milestone_update",
     "channel_milestones",
@@ -814,6 +815,8 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
   assert.equal(brief.self.id, launched.data.id);
   assert.equal((await call("channel_period_check", brief.self.grant)).active, true);
   assert.equal((await call("channel_checks")).total, 0);
+  await call("channel_method", { ...brief.self.grant, after: brief.memory.method.eventId, mode: "research", target: "Verify sources" });
+  assert.equal((await call("channel_work_brief")).memory.method.target, "Verify sources");
   const { runId } = await call("channel_check", { ...brief.self.grant, action: "start", name: "Integration", revision: "test", resource: "vm" });
   await call("channel_check", { ...brief.self.grant, action: "finish", runId, outcome: "pass", evidence: "Two assertions" });
   assert.equal((await call("channel_checks")).recent[0].evidence, "Two assertions");

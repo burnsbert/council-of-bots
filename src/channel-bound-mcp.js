@@ -126,6 +126,17 @@ export const channelToolDefinitions = [
     action: "/rotation",
   },
   {
+    name: "channel_method",
+    description: "Lead only. Refine the shared method from channel_work_brief.memory.method. Use its eventId as after. Omitted fields persist. Capture discoveries and rejected approaches in lessons. No private text.",
+    schema: {
+      after: z.number().int().nonnegative(), mode: z.enum(["auto","general","software","ios","research","design","incident"]).optional(),
+      target: z.string().max(400).optional(), approach: z.string().max(600).optional(), quick: z.string().max(400).optional(),
+      integrated: z.string().max(500).optional(), lessons: z.string().max(1600).optional(),
+      budgetMinutes: z.number().int().min(0).max(10080).nullable().optional(),
+    },
+    action: "/method",
+  },
+  {
     name: "channel_checkpoint",
     description: "Lead only. Save a rolling, public handoff. Use the latest work brief's checkpoint.eventId as after, or 0 for the first. Never include DMs or secrets.",
     schema: { after: z.number().int().nonnegative(), summary: z.string(), next: z.string(), risks: z.string().optional() },
@@ -155,6 +166,8 @@ export const channelToolDefinitions = [
     description: "Reserve an expensive check before running (name, resource, revision identifying code and environment, repeatReason for repeats). Finish by runId with outcome and evidence. This tool does not execute tests or stop processes.",
     schema: {
       action: z.enum(["start","finish"]), name: z.string().optional(), resource: z.string().optional(),
+      justification: z.string().max(400).optional().describe("What justifies a run beyond the session budget"),
+      confirmedStopped: z.boolean().optional().describe("Lead only for cancelling an orphaned run after observing external job exit"),
       revision: z.string().max(160).optional(), repeatReason: z.string().max(400).optional(), runId: z.number().int().positive().optional(),
       outcome: z.enum(["pass","fail","cancelled"]).optional(), evidence: z.string().optional(),
     },
@@ -192,7 +205,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_task_update",
     description:
-      "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. In orchestration-only mode the orchestrator must delegate every task and cannot accept or complete work. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage, except: a research, requirements or design task completes with file (the document's path) or fileId, which registers it in Files; a review or verify task completes with outcome pass or fail and evidence. Those default delivery to not_applicable. The lead can use recheck with a note on a failed or stale check to reset that same task for fresh evidence. Explicit human approval is required on gated tasks. With edit, kind changes the kind (null clears it) and covers replaces the checked tasks. On 409 refresh tasks, reconcile, then retry.",
+      "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. In orchestration-only mode the orchestrator must delegate every task and cannot accept or complete work. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage, except: a research, requirements or design task completes with file (the document's path) or fileId, which registers it in Files; a review or verify task completes with outcome pass or fail and evidence. Those default delivery to not_applicable. The lead can use recheck with a note on a failed or stale check to reset that same task for fresh evidence. On recheck, covers adds repair task IDs and preserves earlier subjects. Explicit human approval is required on gated tasks. With edit, kind changes the kind (null clears it) and covers replaces the checked tasks. On 409 refresh tasks, reconcile, then retry.",
     schema: {
       taskId: z.string().describe("The task's ID, such as COB-7"),
       version: z.number().int().positive(),

@@ -135,6 +135,7 @@ const dialogHtml = `
   <dialog id="period-continue-dialog" class="channel-dialog period-continue-dialog" aria-labelledby="period-continue-heading">
     <form id="period-continue-form">
       <h2 id="period-continue-heading">Continue the project</h2>
+      <section id="period-preflight" class="channel-help"></section>
       <label for="period-focus">What should the team do this time?</label>
       <textarea id="period-focus" rows="3" maxlength="4000" placeholder="For example: finish the return view, then check it in a browser"></textarea>
       <button type="button" id="period-use-handoff" class="work-link" hidden>Use the handoff’s next step</button>
@@ -364,14 +365,30 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     const picks = new Map([...list.querySelectorAll("input")].map((box) => [box.value, box.checked]));
     list.replaceChildren();
     const seats = returnData?.seats || [];
+    const state = getState();
+    const live = state.tasks.filter(t => !["completed", "cancelled"].includes(t.status));
+    const failed = state.tasks.filter(t => t.outcome === "fail" || t.readiness?.state === "stale");
+    const summary = $("period-preflight");
+    summary.replaceChildren(node("strong", state.memory?.method?.target || state.channel.title),
+      node("p", `${live.length} unfinished · ${failed.length} failed or outdated · ${returnData?.gaps?.length || 0} missing notes`));
+    if (state.checkpoint?.next) summary.append(node("p", "Saved next step · " + state.checkpoint.next));
+    if (state.direction?.alerts?.some(a => a.type === "owner")) summary.append(node("p", "Check external jobs before reusing their reservations.", "wd-reason"));
+    if (state.memory?.method?.lessons) summary.append(node("p", "Remember · " + state.memory.method.lessons));
     $("period-continue-submit").disabled = continuing || !returnData?.stoppedPeriodId;
     if (!seats.length) list.append(node("p", returnData?.error ? `Couldn't load the team: ${returnData.error}` : returnData ? "No saved team members." : "Loading the team…", "channel-help"));
     for (const s of seats) {
       const row = node("label", undefined, "period-seat-option");
-      const box = document.createElement("input"); box.type = "checkbox"; box.checked = picks.get(s.seatId) ?? true; box.value = s.seatId; box.dataset.plan = s.plan; box.onchange = syncButton;
+      const box = document.createElement("input"); box.type = "checkbox";
+      box.disabled = s.plan === "unavailable";
+      box.checked = !box.disabled && (picks.get(s.seatId) ?? true);
+      box.value = s.seatId;
+      box.dataset.plan = s.plan;
+      box.onchange = syncButton;
       const text = node("span");
       text.append(node("strong", s.name), node("small", seatIdentity(s)), node("small", `${folderLine(s)} · ${hostLabel(s.hostKind)}`), node("span", planLabel(s.plan), `period-status is-${s.plan}`));
       if (folderCheckLine(s)) text.append(node("small", folderCheckLine(s)));
+      const owned = live.filter(t => t.assigneeSeatId === s.seatId);
+      if (owned.length) text.append(node("small", "Unfinished · " + owned.map(t => t.id).join(", ")));
       if (s.reason && s.plan !== "check_open") text.append(node("small", s.reason));
       row.append(box, text); list.append(row);
     }

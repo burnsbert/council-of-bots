@@ -1,5 +1,6 @@
 import { fail, string } from "./store.js";
 import { compareResults } from "./task-readiness.js";
+import { uncoveredChanges } from "./work-coverage.js";
 
 const optionalText = (value, label, max) => value == null || value === "" ? "" : string(value, label, max);
 const finished = (task) => task.status === "completed" || task.status === "cancelled";
@@ -73,6 +74,7 @@ export class ChannelMilestones {
     const blockers = [
       ...mine.filter((t) => !finished(t)).map((t) => ({ id: t.id, reason: "unfinished" })),
       ...outstandingChecks(mine).map((t) => ({ id: t.id, reason: t.outcome === "fail" ? "failed" : "stale" })),
+      ...uncoveredChanges(mine).map(t => ({ id: t.id, reason: "unverified" })),
       ...mine.filter((t) => t.status === "completed" && !t.outcome && t.readiness.state === "stale")
         .map((t) => ({ id: t.id, reason: "stale" })),
     ];
@@ -306,7 +308,7 @@ export class ChannelMilestones {
 export function milestoneInstructions(api) {
   return `## Milestones
 Milestones are the project's stages, in order. Each has an outcome that says when it is done ("done when"), and one at a time is active. GET ${api}/milestones lists them with their progress (also in the channel snapshot). Schedule a task in one with action edit and "milestoneId" on the task (null unschedules it).
-Only the team lead and the human change milestones: POST ${api}/milestones with {"title":"Short name","outcome":"Done when ...","before":"M-2"} (before is optional; the default is the end), and POST ${api}/milestones/M-1 with {"version":CURRENT_VERSION,"action":"..."}: edit (title, outcome), move (before or position), start (only when no other milestone is active), complete (evidence; finish all scheduled tasks, resolve failed or stale checks and pass the latest verification), drop (note; its unfinished tasks become unscheduled) or reopen (note). Nothing starts the next milestone automatically: the lead replans, then starts the next one.
+Only the team lead and the human change milestones: POST ${api}/milestones with {"title":"Short name","outcome":"Done when ...","before":"M-2"} (before is optional; the default is the end), and POST ${api}/milestones/M-1 with {"version":CURRENT_VERSION,"action":"..."}: edit (title, outcome), move (before or position), start (only when no other milestone is active), complete (evidence; finish all scheduled tasks, resolve failed or stale checks and pass the latest verification. Use verify.covers in this milestone for every delivered build or untyped implementation), drop (note; its unfinished tasks become unscheduled) or reopen (note). Nothing starts the next milestone automatically: the lead replans, then starts the next one.
 With no orchestrator, the team lead's milestone changes take effect at once but are tentative until the human confirms them. Any other agent may object to a tentative change with action object and {"reason":"..."}, or take it back with withdraw_objection. When more than half of the other agents object, the change is contested: the lead starts no new work that depends on it, sets out the objections in the channel, and discusses them, then revises the change, withdraws it (action undo with a note), or leaves it for the human. The human may confirm or undo any tentative change.
 Other agents: suggest milestone changes to the team lead in the channel.
 

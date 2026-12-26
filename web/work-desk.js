@@ -1,6 +1,7 @@
 import { bot } from "./work-home.js";
 import { primaryRolesButton } from "./work-roles.js";
 import { workReview } from "./work-review.js";
+import { workMethodUI } from "./work-method.js";
 import { rotationPanel, showHandoffs } from "./work-rotation.js";
 import { runLine, startable } from "./channel-setup.js";
 import { awaitsReview } from "./channel-attention.js";
@@ -69,6 +70,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     return draft;
   }
   const review = workReview({ api, node, button, heading, action, getState, refresh, openTool, toast, askLead });
+  const methodUI = workMethodUI({ api, refresh, review, node, button, line, note, link, choose, askLead, batch });
 
   function choose(next) {
     if (!getState()) return;
@@ -125,8 +127,8 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
 
   function answer(q, id) {
     const fields = [];
-    if (q.options.length) fields.push(["optionKey","Choose an option", "", { choices: [["","Write your own answer"], ...q.options.map((o) => [o.key, `${o.key} · ${o.text}`])] }]);
-    fields.push(["text", q.options.length ? "Answer or extra context" : "Answer", "", { optional: !!q.options.length, rows: 4, max: 8000 }]);
+    if (q.options.length) fields.push(["optionKey","Choose an option", q.answer?.optionKey || "", { optional: true, choices: [["","Write your own answer"], ...q.options.map((o) => [o.key, `${o.key} · ${o.text}`])] }]);
+    fields.push(["text", q.options.length ? "Answer or extra context" : "Answer", q.answer?.text || "", { optional: !!q.options.length, rows: 4, max: 8000 }]);
     if (q.requiresHuman && q.blocksTaskIds.length) fields.push(["permission", "Permission for " + q.blocksTaskIds.join(", "), "",
       { choices: [["", "Choose what happens next"], ["hold", "Keep work on hold"], ["allow", "Allow work to proceed"]] }]);
     review.edit(q.title, q.prompt, fields, "Send answer", async (data) => {
@@ -135,20 +137,24 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     });
   }
 
-  function batch(state) {
-    const ids = [...selection];
-    const selected = state.tasks.filter((t) => selection.has(t.id));
+  function batch(state, suggested = null) {
+    const ids = suggested?.covers ?? [...selection];
+    const selected = state.tasks.filter((t) => ids.includes(t.id));
+    const milestone = selected[0]?.milestoneId;
+    const milestoneId = milestone && selected.every(t => t.milestoneId === milestone) &&
+      state.milestones.some(m => m.id === milestone && ["active","planned"].includes(m.status)) ? milestone : null;
     const owners = new Set(selected.map((t) => t.assigneeId));
     for (const seat of state.seats) if (seat.agentId && selected.some((t) => t.assigneeSeatId === seat.id)) owners.add(seat.agentId);
     const roster = state.agents.filter((a) => !a.leftAt && state.seats.some((s) => s.agentId === a.id) && !(state.channel.orchestrationOnly && state.channel.orchestratorId === a.id));
     const choices = [["", "Leave unassigned"], ["human", "Me"], ...roster.map((a) => [a.id, assigneeLabel(a, owners.has(a.id) ? " (also built this)" : "")])];
-    review.edit("Check changes together", `Create one check after ${ids.join(", ")} finish. Give it to someone independent when possible.`, [
+    review.edit("Check changes together", `Check ${ids.join(", ")} in one pass. Choose an independent reviewer when possible.`, [
       ["kind", "Check", "verify", { choices: [["verify", "Verify the integrated result"], ["review", "Review the changes"]] }],
-      ["title", "Title", "", { max: 200, hint: "Check the complete sign-in flow" }],
-      ["assigneeId", "Owner", roster.find((a) => !owners.has(a.id))?.id, { choices, optional: true }],
-      ["description", "What would prove this works?", "", { rows: 3, max: 8000 }],
+      ["title", "Title", suggested ? ("Verify " + (state.memory.method.target || selected[0].title)).slice(0,200) : "", { max: 200, hint: "Check the complete sign-in flow" }],
+      ["assigneeId", "Owner", suggested?.candidate?.memberId ?? roster.find((a) => !owners.has(a.id))?.id, { choices, optional: true }],
+      ["description", "What would prove this works?", suggested ? state.memory.method.integrated : "", { rows: 3, max: 8000 }],
     ], "Create check", async (values) => {
-      await api(`/channels/${state.channel.id}/plan`, { tasks: [{ ...values, assigneeId: values.assigneeId || null, covers: ids }] });
+      await api(`/channels/${state.channel.id}/plan`, { tasks: [{ ...values, assigneeId: values.assigneeId || null, covers: ids, milestoneId }],
+        ...(suggested ? { expectedCoverage: selected.map(t => ({ id: t.id, version: t.version })) } : {}) });
       selection.clear();
       filter = "open";
       await refresh();
@@ -181,6 +187,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     if (t.handoff) details.append(note(`Handoff to ${name(t.handoff.to)} · ${t.handoff.note}`));
     if (t.covers?.length) details.append(note(`Checks ${t.covers.join(", ")}`));
     if (t.evidence) details.append(node("p", `${t.delivery || ""} · ${t.evidence}`));
+    if (t.rechecking) details.append(note("Recheck · " + t.rechecking.note), note("Earlier evidence · " + t.rechecking.evidence));
     if (!c.archived && !c.endedAt) details.append(button(closed(t) ? "Reopen…" : "Edit or update…", () => tasksUI.open(t)));
     card.append(top, details);
     const scopes = t.writeScopes || [];
@@ -188,6 +195,8 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     if (t.dependsOn?.length) card.append(note(`Requires ${t.dependsOn.join(", ")}`));
     if (t.readiness?.reasons?.length) card.append(node("p", t.readiness.reasons.join(" "), "wd-reason"));
     if (blocked(t)) {
+      if (t.outcome && closed(t) && phase(c) === "Open")
+        card.append(review.recheck(t, c.id));
       const draft = askLead("Draft a follow-up", `Please check ${t.id} against the latest changes. If the issue is still open, identify its owner and the smallest test that would confirm the fix. Reuse relevant evidence before scheduling new runs.`);
       if (draft) card.append(draft);
     }
@@ -224,6 +233,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     const canBatch = !readonly && !state.channel.pausedAt && !state.channel.stoppingAt && !state.channel.stoppedAt;
     const add = canBatch && action("+ Task", () => tasksUI.open());
     panel.append(heading("Work plan", button("Milestones", () => openTool("milestones")), add));
+    if (state.memory && state.direction) panel.append(methodUI.plan(state, canBatch));
     const tools = node("div", undefined, "work-switch");
     for (const [id, label] of [["open","Current"], ["all","All"], ["done","Finished"]]) {
       const b = button(label, () => { filter = id; key = ""; render(); });
@@ -288,6 +298,11 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
       ["purpose", "Goal and constraints", c.purpose, { rows: 7, max: 12000 }],
     ], "Save brief", async (body) => { await api(`/channels/${c.id}/brief`, body); await refresh(); })));
     panel.append(goal);
+    if (state.memory && state.direction && phase(c) === "Open") {
+      panel.append(methodUI.overview(state));
+      const restore = methodUI.returning(state);
+      if (restore) panel.append(restore);
+    }
     if (!readonly && pending.length) {
       panel.append(heading("Your input", link(`Q&A (${pending.length})`, () => openTool("questions"))));
       for (const q of pending.slice(0, 3)) {
@@ -295,6 +310,14 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
         card.append(line(node("strong", q.title), button("Answer", () => answer(q, c.id))), note(`${q.id}${q.requiresHuman ? " · Only you can answer" : ""} · ${q.prompt.slice(0, 190)}`));
         panel.append(card);
       }
+    }
+    const held = questions.filter(q => q.status === "human_answered" && q.requiresHuman && !q.answer?.allowWork &&
+      tasks.some(t => t.readiness?.approvals?.includes(q.id)));
+    if (run && held.length) {
+      const box = node("details", undefined, "wd-goal");
+      box.append(node("summary", "On hold by your decision · " + held.length));
+      for (const q of held) box.append(line(note(q.id + " · " + q.title), button("Update answer", () => answer(q, c.id))));
+      panel.append(box);
     }
     if (flagged.length) panel.append(button(`${flagged.length} flagged decision${flagged.length === 1 ? "" : "s"} · ${flagged[0].title} →`, () => openTool("decisions"), "work-signal"));
     const saved = state.checkpoint;
@@ -454,7 +477,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     controls(state);
     if (!["now", "plan"].includes(tab)) return;
     const c = state.channel;
-    const next = JSON.stringify([tab, phase(c), tab === "now" && state.rotation, rotation?.expiresAt > Date.now(),
+    const next = JSON.stringify([tab, phase(c), state.memory?.method.eventId, state.direction, tab === "now" && state.rotation, rotation?.expiresAt > Date.now(),
       state.rotation?.nextAt > Date.now(), state.checkpoint?.eventId, state.operation?.seats?.map((s) => [s.seatId, s.outcome]), c.purpose, c.orchestratorId, c.leadSeatId, c.orchestrationOnly, state.currentPeriod?.focus, state.seats.map((s) => [s.id,s.agentId,s.retiredAt,s.name,s.roles,s.run,s.version]), state.agents.map((a) => [a.id,a.work,a.phase,a.name,a.leftAt,a.model,a.engine,a.effort,a.notification?.state,Date.now() - a.lastSeen > 300000]), state.tasks.map((t) => [t.id, t.version, taskState(t), t.readiness?.reasons]), ...[state.questions,state.milestones,state.decisions].map((list) => list.map((item) => [item.id,item.version]))]);
     if (key === next) return;
     key = next;

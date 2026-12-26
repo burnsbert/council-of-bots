@@ -1,7 +1,7 @@
 import { fail, string } from "./store.js";
 import { taskPrefix } from "./settings.js";
 import { TaskPlan, writeScopes } from "./task-readiness.js";
-import { checks } from "./work-control.js";
+import { checks, workspaceClaims } from "./work-control.js";
 import { memberName } from "./channel-names.js";
 
 const terminal = new Set(["completed", "cancelled"]);
@@ -126,14 +126,20 @@ export class ChannelTasks {
     if (!tasks.some((t) => t.writeScopes?.some((scope) => scope.startsWith("@")))) return [];
     return checks(this.channels, channelId).running;
   }
+  externalClaims(channelId, tasks) {
+    if (!tasks.some(t => t.writeScopes?.length)) return [];
+    return workspaceClaims(this.channels, channelId, tasks.some(t => t.writeScopes?.some(s => s.startsWith("@"))));
+  }
   get(channelId, id) {
     const task = this.raw(channelId, id);
     const related = task.dependsOn?.length || task.writeScopes?.length || task.covers?.length;
-    return new TaskPlan(related ? this.rows(channelId) : [task], this.runningChecks(channelId, [task]), this.channels.questions.list(channelId)).view(task);
+    return new TaskPlan(related ? this.rows(channelId) : [task], this.runningChecks(channelId, [task]),
+      this.channels.questions.list(channelId), this.externalClaims(channelId, [task])).view(task);
   }
   list(channelId) {
     this.channels.channel(channelId);
-    const tasks = this.rows(channelId), plan = new TaskPlan(tasks, this.runningChecks(channelId, tasks), this.channels.questions.list(channelId));
+    const tasks = this.rows(channelId), plan = new TaskPlan(tasks, this.runningChecks(channelId, tasks),
+      this.channels.questions.list(channelId), this.externalClaims(channelId, tasks));
     return tasks.map((task) => plan.view(task));
   }
   kind(value) {
@@ -195,12 +201,13 @@ export class ChannelTasks {
       const rows = related ? this.rows(task.channelId) : [];
       const runs = this.runningChecks(task.channelId, [...rows, task]);
       const questions = c.questions.list(task.channelId);
-      const previous = new TaskPlan(rows, runs, questions);
+      const external = this.externalClaims(task.channelId, [...rows, task]);
+      const previous = new TaskPlan(rows, runs, questions, external);
       previous.guard(task, action, was);
       if (before) events.push(...before());
       const others = rows.filter((t) => t.id !== was).map((t) => this.renameInputs(t, was, task.id));
       if (was !== task.id) this.renameQuestions(task.channelId, was, task.id);
-      const plan = new TaskPlan([...others, task], runs, was === task.id ? questions : c.questions.list(task.channelId));
+      const plan = new TaskPlan([...others, task], runs, was === task.id ? questions : c.questions.list(task.channelId), external);
       const payload = { task, note, actorId };
       if (affected) {
         const recipients = plan.affected(previous, task.id, actorId);
@@ -417,6 +424,13 @@ export class ChannelTasks {
               !["failed", "stale"].includes(this.get(channelId, was).readiness.state))
             fail(409, "Only failed or outdated reviews and verifications can be rechecked.");
           task.rechecking = { previous: task.outcome, evidence: task.evidence, requestedBy: actorId, note };
+          // A recheck may add the repair to its scope, never discard the original subjects.
+          if (input.covers !== undefined) {
+            const repairs = this.references(channelId, "covers", input.covers, task.id);
+            const combined = [...new Set([...(task.covers || []), ...repairs])];
+            if (combined.length > 50) fail(400, "Use a separate verification for additional fixes beyond 50 subjects.");
+            task.covers = combined;
+          }
         } else if (!human) fail(403, "Only the human can reopen completed or cancelled work");
         if (!terminal.has(task.status)) fail(409, "Task is already open");
         if (!note) fail(400, "Explain what remains to be done");

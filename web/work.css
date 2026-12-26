@@ -147,6 +147,18 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 .wd-latest { margin:16px 0; padding:12px 16px; border-radius:10px; border:1px solid var(--line); background:var(--surface) }
 .wd-latest .work-note { margin:0; font-size:12px }
 .wd-latest .work-line { flex-wrap:wrap }
+.wm-plan,.wm-next { margin:12px 0 18px; padding:14px 16px; border:1px solid var(--line); border-radius:11px; background:var(--surface); font-size:14px; line-height:1.5; overflow-wrap:anywhere }
+.wm-next { border:0; border-left:3px solid var(--accent); border-radius:0 9px 9px 0; background:var(--tint); padding:10px 14px }
+.wm-plan .work-line,.wm-next .work-line { flex-wrap:wrap }
+.wm-plan .work-line:not(:first-child) { border-top:1px solid var(--line); margin-top:10px; padding-top:10px }
+.wm-plan .work-line > div { flex:1 1 200px; min-width:0 }
+.wm-plan .work-line > button { max-width:100%; white-space:normal }
+.wm-plan p,.wm-next p { margin:5px 0 0; white-space:pre-wrap }
+.wm-plan details { margin:10px 0 0; color:var(--muted); font-size:13px }
+.wm-plan details b { display:block; margin-top:10px; color:var(--text) }
+.wm-plan .work-label { margin-bottom:0 }
+.wm-plan .work-note { font-size:12px }
+.wm-plan .wd-reason { margin-top:12px }
 .wd-summary { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; overflow:hidden; margin:6px 0 2px; font-size:14px; line-height:1.55 }
 .wd-absent { margin:12px 0 }
 .wd-goal[open] p,.work-memo p,.wd-task details p,.work-receipt p { white-space:pre-wrap; line-height:1.55 }
@@ -241,7 +253,10 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 #wd-main th,#wd-main td { padding:9px 3px; border-bottom:1px solid var(--line) }
 #wd-main th:first-child,#wd-main td:first-child { text-align:left; max-width:140px }
 .work-modal form { display:flex; flex-direction:column; gap:13px; overflow-wrap:anywhere }
-.work-modal form label { display:block }
+.work-modal form label { display:block; margin:0 }
+.work-modal form h2, .work-modal form .work-note { margin:0 }
+.work-modal form > :last-child { position:sticky; bottom:-26px; padding:10px 0; background:var(--surface) }
+.work-modal form :is(input,textarea,select) { scroll-margin-bottom:60px }
 .work-modal :is(input,select,textarea) { display:block; width:100%; margin:5px 0 0 }
 .work-modal .work-note { white-space:pre-wrap }
 #wd-chat { min-height:0; display:flex; flex-direction:column; border-left:1px solid var(--line); background:color-mix(in srgb, var(--surface) 50%,var(--bg)) }

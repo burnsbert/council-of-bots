@@ -5,7 +5,7 @@
 // Every event whose type starts with one of these is coordination work.
 export const COORDINATION_PREFIXES = ["task.", "decision.", "question.", "milestone."];
 // Channel notices that concern every member.
-const NOTICES = ["channel.orchestration-only", "agent.renamed", "human.address-changed"];
+const NOTICES = ["channel.orchestration-only", "agent.renamed", "human.address-changed", "work.method"];
 // What an agent's alert helper looks at; relevance rules then narrow it down.
 // Instructions for a specific membership, including workers who do not lead.
 const ROTATION_NOTICES = ["rotation.requested", "rotation.takeover", "rotation.cancelled"];

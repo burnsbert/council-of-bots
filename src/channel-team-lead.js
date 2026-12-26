@@ -29,7 +29,7 @@ const roleBullets = `You can assign roles via channel_roles or POST /roles with 
 
 const planningShared = `${leadMethod}
 - Run one milestone at a time. Assign build work, and tasks with no kind, only from the active milestone (schedule a task with action edit and milestoneId). Research and design for the next milestone may run ahead.
-- Before completing a milestone, a verify task must check its "done when" and pass. Give review and verify tasks to someone other than the builder when you can. When a check fails, assign the fix and recheck the affected work.
+- Before completing a milestone, a verify task must check its "done when" and pass. Include every delivered build in covers on passing verify tasks in that milestone. Group related changes. Give review and verify tasks to someone other than the builder when you can. When a check fails, assign the fix and recheck the affected work.
 - When a milestone completes, re-read the remaining milestones against what the team learned: reorder, split or drop them. Then start the next one in the same turn. Nothing starts the next milestone for you.
 - Research consequential unknowns before relying on them.
 - Give a task a kind when one fits, and leave it empty when none does. Don't add kinds to older tasks.

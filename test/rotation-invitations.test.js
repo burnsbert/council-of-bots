@@ -99,6 +99,9 @@ test("invited sessions get recommendations only, a scoped preview and atomic tak
   assert.ok(!JSON.stringify(preview).includes("Original private direction") && !preview.token);
   const claim = { ...input, ready: true, assignmentKey: preview.assignmentKey };
   await api("/rotation/claim", { ...claim, sessionName: randomUUID() }, null, 409);
+  c.message(id, null, { text: "Change of scope. Do not edit the importer." });
+  await api("/rotation/claim", claim, null, 409);
+  claim.assignmentKey = (await api("/rotation/preview", input)).assignmentKey;
   c.tasks.update(id, task.id, null, { action: "edit", version: c.tasks.get(id, task.id).version, title: "Verify offline edits" });
   await api("/rotation/claim", claim, null, 409);
   assert.ok(c.periods.grant(id, outgoing.id));

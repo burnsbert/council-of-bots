@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { fail, string } from "./store.js";
 import { retroFields, retroRequest } from "./channel-session-report.js";
 import { projectGuidance } from "./project-guidance.js";
+import { methodFor, projectMemory } from "./work-method.js";
 
 const STOP_WINDOW = 180000,
   // Stop / With Retro: wrap-up notes plus a retrospective take longer.
@@ -751,12 +752,16 @@ export class ChannelPeriods {
       periodId,
     );
     const after = last?.lastEventId ?? 0;
+    const decisions = c.decisions.list(id).filter((d) => d.status === "active");
+    const handoff = c.get("SELECT id,payload FROM channel_events WHERE channelId=? AND type='work.checkpoint' AND recipientId IS NULL ORDER BY id DESC LIMIT 1", id);
     const throughEventId = c.get("SELECT COALESCE(MAX(id),0) AS n FROM channel_events WHERE channelId=?", id).n;
     return {
       brief: ch.purpose,
       projectGuidance: projectGuidance(c.root),
       focus: c.get("SELECT focus FROM channel_periods WHERE id=?", periodId).focus,
-      decisions: c.decisions.list(id).filter((d) => d.status === "active"),
+      decisions,
+      memory: projectMemory(decisions, methodFor(c, id, ch.purpose)),
+      sharedHandoff: handoff ? { ...JSON.parse(handoff.payload), eventId: handoff.id } : null,
       questions: c.questions.list(id).filter((q) => q.status === "unanswered"),
       tasks: c.tasks.list(id).filter((t) => t.assigneeSeatId === seatId || t.handoff?.toSeatId === seatId),
       keyFiles: c.files.keyFiles(id),

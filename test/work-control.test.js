@@ -40,14 +40,14 @@ async function fixture(t) {
       return data;
     };
   }
-  function member(name) {
-    const { self, token } = c.join(id, { name, sessionName: name, engine: "codex", invite: c.channel(id).invite });
+  function member(name, engine = "codex") {
+    const { self, token } = c.join(id, { name, sessionName: name, engine, invite: c.channel(id).invite });
     return { ...self, call: client(token, self.grant) };
   }
   const lead = member("Aya"), worker = member("Ben");
   c.orchestrator(id, lead.id);
   return {
-    c, id, projectPath, lead, worker, human: client(), anonymous: client(null),
+    c, id, projectPath, lead, worker, member, human: client(), anonymous: client(null),
     async restart() { await app.close(); await open(); },
   };
 }
@@ -322,4 +322,114 @@ test("pause, wrap-up and Continue guard each new stage and leave unfinished rese
   }
   assert.equal((await lead.call("/periods/check", grant)).active, true);
   assert.equal((await lead.call("/checks", { ...reservation, ...grant })).periodId, grant.periodId);
+});
+
+test("project method survives reopening, preserves lessons and is restricted to the lead", async t => {
+  const { human, lead, worker, restart } = await fixture(t);
+  const body = { after: 0, mode: "ios", target: "User can reopen offline", lessons: "Do not reset the cache on launch" };
+  await worker.call("/method", body, 403);
+  const first = await lead.call("/method", body);
+  await human("/method", body, 409);
+  await human("/method", { after: first.id, mode: "constructor" }, 400);
+  await human("/method", { after: first.id, quick: "Offline unit test", budgetMinutes: 12 });
+  await restart();
+  const { memory } = await human("");
+  assert.equal(memory.method.lessons, body.lessons);
+  assert.equal(memory.method.quick, "Offline unit test");
+  assert.equal(memory.method.budgetMinutes, 12);
+  assert.match(memory.method.integrated, /simulator/);
+  const workerBrief = await worker.call("/work-brief");
+  assert.equal(workerBrief.memory.method.target, body.target);
+  assert.equal(workerBrief.direction, undefined);
+});
+
+test("service suggests independent owners, protects checkout scopes and batches unverified delivery", async t => {
+  const { c, id, worker, lead, human, projectPath } = await fixture(t);
+  const other = c.create({ title: "Sibling", projectPath }).channel.id;
+  const shared = c.tasks.create(other, null, { title: "Private project", id: "PRIVATE", writeScopes: ["src/export"] });
+  c.tasks.update(other, shared.id, null, { action: "accept", version: 1 });
+  const { tasks } = await lead.call("/plan", { tasks: [
+    { title: "Build", kind: "build", writeScopes: ["src/export/ui"], assigneeId: worker.id },
+    { title: "Research", kind: "research", writeScopes: ["docs"] },
+    { title: "Write", writeScopes: ["docs/api.md"] },
+  ] });
+  assert.equal(tasks[0].readiness.state, "waiting");
+  assert.doesNotMatch(JSON.stringify(tasks[0].readiness), /PRIVATE/);
+  await worker.call("/tasks/" + tasks[0].id, { action: "accept", version: 1 }, 409);
+  const plan = (await human("")).direction;
+  assert.equal(plan.suggestions.length, 1);
+  c.tasks.update(other, shared.id, null, { action: "complete", delivery: "implemented", evidence: "Done", version: 2 });
+  await worker.call("/tasks/" + tasks[0].id, { action: "accept", version: 1 });
+  await worker.call("/tasks/" + tasks[0].id, { action: "complete", delivery: "implemented", evidence: "Done", version: 2 });
+  const { direction } = await lead.call("/work-brief");
+  assert.deepEqual(direction.verification.covers, [tasks[0].id]);
+  assert.equal(direction.verification.candidate.memberId, lead.id);
+  const draft = {
+    expectedCoverage: [{ id: tasks[0].id, version: 3 }],
+    tasks: [{ title: "Check export", kind: "verify", covers: direction.verification.covers }],
+  };
+  await human("/plan", { ...draft, expectedCoverage: [{ id: tasks[0].id, version: 2 }] }, 409);
+  await lead.call("/plan", draft);
+  await human("/plan", draft, 409);
+  assert.equal((await lead.call("/work-brief")).direction.verification, null);
+});
+
+test("a mixed team resumes after restart, repairs a failed combined check and proves the milestone", async t => {
+  const { c, id, human, lead, worker, member, restart, projectPath } = await fixture(t);
+  const reviewer = member("Dana", "claude");
+  c.setRoles(id, null, reviewer.id, ["Review & QA"]);
+  const target = "Articles reopen at the same paragraph without a network.";
+  await human("/decisions", { kind: "decree", title: "Privacy", text: "No analytics", reason: "Offline only" });
+  await lead.call("/method", { after: 0, mode: "ios", target, lessons: "Test offline first" });
+  const m = await lead.call("/milestones", { title: "Offline", outcome: target });
+  const stage = "/milestones/" + m.id;
+  const active = await lead.call(stage, { version: m.version, action: "start" });
+  const build = key => ({ id: key, title: key, kind: "build", milestoneId: m.id, assigneeId: worker.id, writeScopes: ["ios/" + key] });
+  const rows = ["Cache", "Scroll"];
+  await lead.call("/plan", { tasks: rows.map(build) });
+  const use = async (call, key, action, extra = {}, status = 200) => {
+    const path = "/tasks/" + key;
+    const { version } = await human(path);
+    return call(path, { action, version, ...extra }, status);
+  };
+  for (const key of rows) {
+    await use(worker.call, key, "accept");
+    await use(worker.call, key, "complete", { delivery: "implemented", evidence: key + " unit tests" });
+  }
+  const batch = (await lead.call("/work-brief")).direction.verification;
+  assert.deepEqual(new Set(batch.covers), new Set(rows));
+  assert.equal(batch.candidate.memberId, reviewer.id);
+  await lead.call("/plan", { tasks: [{ id: "QA", title: target, kind: "verify", covers: batch.covers, milestoneId: m.id, assigneeId: reviewer.id }] });
+  await use(reviewer.call, "QA", "accept");
+  await use(reviewer.call, "QA", "complete", { outcome: "fail", evidence: "Position lost after force quit" });
+  await lead.call("/checkpoint", { after: 0, summary: "Cold restart loses position", next: "Persist the offset" });
+  const { periodId } = lead.grant;
+  await human("/periods/stop-now", { periodId });
+  await restart();
+  const team = [lead, worker, reviewer];
+  await human("/periods/continue", { requestId: "return", stoppedPeriodId: periodId, seatIds: team.map(a => a.seatId) });
+  async function reconnect(agent, nativeSessionId) {
+    const { self } = await agent.call("");
+    const { grant } = await agent.call("/periods/reconnect", { ...self.reconnect, actualCwd: projectPath, nativeSessionId });
+    return (path, body, status) => agent.call(path, { ...body, ...grant }, status);
+  }
+  const manage = await reconnect(lead, "Aya"), implement = await reconnect(worker, "Ben"), verify = await reconnect(reviewer, "Dana");
+  const fresh = await lead.call("/work-brief");
+  assert.equal(fresh.memory.method.target, target);
+  assert.equal(fresh.memory.rules[0].text, "No analytics");
+  assert.equal(fresh.checkpoint.next, "Persist the offset");
+  assert.ok(fresh.direction.alerts.some(a => a.type === "proof"));
+  const close = { version: active.version, action: "complete", evidence: "Cold restart now restores position" };
+  await manage(stage, close, 409);
+  await manage("/plan", { tasks: [build("Persist")] });
+  const retry = await use(manage, "QA", "recheck", { note: "Repeat cold restart after the repair", covers: ["Persist"] });
+  assert.deepEqual(new Set(retry.covers), new Set([...rows, "Persist"]));
+  assert.match(retry.rechecking.evidence, /force quit/);
+  await use(verify, "QA", "accept", {}, 409);
+  await use(implement, "Persist", "accept");
+  await use(implement, "Persist", "complete", { delivery: "implemented", evidence: "Regression passes" });
+  await use(verify, "QA", "accept");
+  await use(verify, "QA", "complete", { outcome: "pass", evidence: "Offline reopen restores paragraph 8 twice" });
+  assert.equal((await manage(stage, close)).status, "done");
+  assert.equal((await human("")).direction.verification, null);
 });

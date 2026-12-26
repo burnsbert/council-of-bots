@@ -265,7 +265,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     if (!matches.length) return;
     const active = matches.some((c) => !c.stoppedAt && (c.agentCount || c.stoppingAt));
     box.append(node("strong", active ? "Another team may be editing this folder." : "Already working in this folder?"));
-    if (active) box.append(node("p", "Task ownership and check reservations apply within one channel. Coordinate before starting another team here."));
+    if (active) box.append(node("p", "Another team uses this folder. Declared write scopes and shared checks can block overlapping work."));
     for (const c of matches) {
       const status = c.stoppedAt ? "Stopped" : c.stoppingAt ? "Stopping" : c.pausedAt ? "Paused" : c.agentCount + " joined";
       const link = node("a", `${c.title} · ${status} →`);

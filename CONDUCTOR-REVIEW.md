@@ -1,6 +1,6 @@
 # Conductor · Product decisions and evaluation log
 
-This is the record from the end of the first experiment. The findings and line references below describe the baseline. See [the operating guide](CONDUCTOR.md) for current behavior.
+The first section records the priorities and second-round experiments. The original review follows it. Its findings and line references describe the baseline. See [the operating guide](CONDUCTOR.md) for current behavior.
 
 ## The next five investments, in order
 
@@ -11,6 +11,54 @@ This is the record from the end of the first experiment. The findings and line r
 5. **Human experience.** Prioritize the outcome, progress, team activity, risk and decisions needed. Give brainstorms their own entrance. Let users promote selected ideas without inheriting trust or permissions. Offer an offline, redacted session export and a retrospective useful to a human or a CLI.
 
 The second round focuses on the first three and critical bugs. Keep the other two as explicit follow-ups. The proving ground is a mixed team that survives handoffs, interruption and a failed check, repairs the problem and completes an observable outcome. Compare rework, device time, redundant activity, human interventions, time to useful work after a return and final product quality.
+
+## Round two · What changed and why
+
+### 1. Orchestration
+
+Start from the observable result and the most consequential unknown. The team can now agree on an approach, a fast check, a point for checking the whole result and a shared budget. The default follows the project brief. It is a small keyword-based suggestion, so the lead or human can change it without rebuilding the team. The team sees updates and the event history preserves earlier approaches.
+
+The lead and the human see recommendations for open work. Each suggestion has a reason. Readiness, exclusive scopes, urgent rechecks and work that unlocks dependencies narrow the queue. Current grants, optional roles, ownership of inputs, workload, recent contact, thinking level and model diversity inform the choice. The last two are signals for judgment. It would be misleading to rank unfamiliar models on their names. An offer still requires explicit acceptance.
+
+During the walkthrough, a tentative suggestion for an unrelated task counted as real work when ranking reviewers for a future check. That put the orchestrator ahead of an available QA specialist. Future checks now use actual assignments. A newly rotated author still counts as the same seat when assessing independence. The working-method editor now previews changes to its advice immediately and preserves explicit overrides.
+
+### 2. Durable memory and recovery
+
+Keep durable human constraints separate from the summary of recent activity. Work briefs, initial context and return paths carry the working method and active human decrees. Whole rules that do not fit in the brief trigger an explicit direction to read the rest. A handoff includes evidence, risks and the next action. Superseded notes remain history. A current final instruction takes priority over routine suggestions when the queue is empty. A condensed managed prompt and the copyable brief preserve the full checkpoint, even when the short display clips its last sentence.
+
+Rotation still concerns one seat at a time. The continuity peer must have made contact recently. A missing outgoing response triggers a reminder followed by deferral of an automatic request. A stalled incoming terminal stays fenced until it confirms or a human closes that exact launch and retries. A new shared instruction invalidates a previously reviewed takeover. An early implementation treated internal Pause and Resume messages as changes of scope. The regression case now distinguishes them from real human directions.
+
+Continue shows remaining work, gaps, saved lessons and who can actually return. Unavailable seats stay offline. A batch of assignments can be offered to returning members of the same seats, with an all-or-nothing check on ownership, session and task versions. Reassignment does not silently grant permission to begin.
+
+### 3. Proportionate QA
+
+The lead can group delivered changes into one check, name the exact subjects and assign an independent reviewer. A verification waits for the work it names, even when a client passes an empty dependency list. An early design review can still run ahead. A failed check has a repair path on the original task. Add repair IDs, keep the original coverage and earlier evidence, then ask for fresh verification. A side check cannot turn an unresolved failure or an uncovered build into a successful milestone.
+
+The iOS default starts with a shared allowance of 20 reserved minutes per work session. This is a tunable starting point. There is no field evidence for an optimal threshold yet. Reservations share common simulator names, count waiting and cancelled time and require a reason for an extra run after the budget. The system never infers a pass from elapsed time. File and resource conflicts apply to other open channels in the same checkout on this server. Stop releases file claims. An unfinished external job keeps its reservation.
+
+### Bugs and recovery rules
+
+| Failure observed | Current behavior |
+| --- | --- |
+| A human decision was bypassed by a task transition | Human-only questions linked to work require explicit permission. A held answer stays accessible in Overview. Unrelated work can proceed. |
+| An unrelated green result masked a failure | Completion checks unfinished work, outstanding results, coverage and the latest verification. The human can override with evidence. |
+| A silent agent blocked the rotation queue | Automatic requests can defer. Lost takeovers have a targeted recovery path and retain the handoff. |
+| An interrupted check had no owner | A lead can cancel an orphan only after confirming the process has stopped and supplying evidence. |
+| Two rapid stops could replace one report | Each report has a unique work-period identity. Repeating the same write preserves its original contents. |
+| The count of open questions drifted | Reports use question state at the stop, including earlier open questions and withdrawals. |
+
+### What we exercised
+
+- A local HTTP rehearsal with simulated Codex and Claude memberships combined two changes, recorded a failure, stopped and restarted the server, reconnected the members and added a repair. The milestone stayed blocked until a passing recheck covered the original changes and repair. The test uses real service routes and synthetic evidence.
+- A synthetic five-member trial used twelve store reopens, three simulated days between sessions, 60 reconnects, 108 builds and 12 integrated checks. Each attempted unexplained repeat of a passing run was rejected. At 19,880 events, the final full snapshot was 126,795 serialized characters and the condensed lead prompt was 6,939. All 60 brief reads retained the original privacy decree and latest checkpoint. A private message stayed out of the brief. These figures describe one fixture. The regression test checks preservation and a relative size bound, which are more useful than exact timing or token estimates.
+- Desktop and narrow-screen browser trials used a disposable channel. They exercised a method change, overrides, offers, group checks, held permission and release, a repair with retained evidence, the handoff and a return with no members selected. An additional long note put critical instructions at the end to check the copied text.
+- The automated rotation exercises include a quintet, repeated changes of lead and worker, stale takeover reviews, offline peers, late confirmation, retry and a real local pseudo-terminal running a stand-in. No provider usage or real device time is inferred from those exercises.
+
+### Remaining field work
+
+Run the same representative project with real providers and an actual device. Compare time to first useful assignment, costly runs and minutes, defects that escape, rework, human interventions and time to resume after an OS reboot. Ask whether the suggestions were followed and why. Validate both a non-code project and a long mixed-provider one. The mechanism can validate who reported evidence, which tasks it names and when the state changed. Its accuracy still depends on the evidence agents supply and their use of Council before touching shared resources.
+
+Priorities four and five remain open. Investigate bounded recovery from ignored work beyond rotation, a simpler entry for brainstorming, opt-in promotion to a project and an offline, redacted analysis export. Keep the raw event log independent of judgments about performance.
 
 ---
 

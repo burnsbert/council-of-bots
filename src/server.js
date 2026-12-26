@@ -136,6 +136,7 @@ export async function startServer({
       "/work-home.js",
       "/work-roles.js",
       "/work-desk.js",
+      "/work-method.js",
       "/work-review.js",
       "/work-rotation.js",
       "/work.css",
@@ -176,7 +177,9 @@ export async function startServer({
       ];
     }),
   );
-  assets.set("/src/rotation-options.js", { content: readFileSync(new URL("./rotation-options.js", import.meta.url)), type: types[".js"] });
+  for (const file of ["rotation-options.js", "method-options.js"]) {
+    assets.set("/src/" + file, { content: readFileSync(new URL("./" + file, import.meta.url)), type: types[".js"] });
+  }
   for (const [route, specifier, type] of [
     ["/vendor/xterm.mjs", "@xterm/xterm/lib/xterm.mjs", types[".js"]],
     ["/vendor/xterm.css", "@xterm/xterm/css/xterm.css", types[".css"]],

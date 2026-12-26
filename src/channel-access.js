@@ -104,7 +104,7 @@ export async function readChannelAccess(input) {
   return { ...data, token };
 }
 const CHANNEL_PATH_RE =
-  /^(?:\/(?:work-brief|checks|plan|checkpoint|rotation|history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|milestones(?:\/M-[0-9]{1,6})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?|periods\/(?:check|wrap-up|reconnect)|help\/reconnect|team\/proposals))?(?:\?[^#\s]*)?$/;
+  /^(?:\/(?:work-brief|checks|plan|checkpoint|method|rotation|history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|milestones(?:\/M-[0-9]{1,6})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?|periods\/(?:check|wrap-up|reconnect)|help\/reconnect|team\/proposals))?(?:\?[^#\s]*)?$/;
 export function isSupportedChannelPath(path) {
   if (typeof path !== "string" || !CHANNEL_PATH_RE.test(path)) return false;
   return !path.split("?", 1)[0].split("/").some((segment) => segment === "." || segment === "..");
@@ -148,11 +148,13 @@ export function initialContext(reply) {
     identityRequest, accessInstructions, textEncoding, workGuidance, projectGuidance, questionGuidance } = reply;
   const { id, title, projectPath, orchestrationOnly, orchestratorId, currentPeriodId, pausedAt } = channel;
   return {
-    sessionAccess, readUrl, self,
+    sessionAccess, readUrl, self, memory: reply.memory,
     context: 'Large project. GET /work-brief for a shared handoff, then open readUrl for unread messages. Use path "" for the full project brief and roster before acting. Retrieve current task versions with GET /tasks/TASK_ID.',
     channel: { id, title, projectPath, orchestrationOnly, orchestratorId, currentPeriodId, pausedAt },
     teamLeadId, identityRequest, textEncoding, accessInstructions, workGuidance, projectGuidance, questionGuidance,
-    ...(catchUp ? { catchUp: { focus: catchUp.focus, afterEventId: catchUp.afterEventId, throughEventId: catchUp.throughEventId } } : {}),
+    ...(catchUp ? { catchUp: { focus: catchUp.focus, afterEventId: catchUp.afterEventId, throughEventId: catchUp.throughEventId,
+      sharedHandoff: catchUp.sharedHandoff, nextStep: catchUp.nextStep?.slice(0, 500),
+      returningTasks: catchUp.tasks?.filter(t => !["completed","cancelled"].includes(t.status)).slice(0, 12).map(t => t.id) } } : {}),
     agents: agents.filter((a) => !a.leftAt).map(({ id, name, roles, phase, engine, model, effort }) =>
       ({ id, name, roles, phase, engine, model, effort })),
   };

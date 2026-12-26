@@ -1,6 +1,7 @@
 import { lastCheckpoint, workBrief } from "./work-brief.js";
 import { memberName } from "./channel-names.js";
-import { publishPlan, checkpoint, recordCheck, checkSummary } from "./work-control.js";
+import { publishPlan, checkpoint, recordCheck, checkSummary, updateMethod } from "./work-control.js";
+import { activeTeam, direction } from "./work-direction.js";
 import { kickoff } from "./channel-kickoff.js";
 import { projectReturn } from "./channel-return.js";
 import { fail, secret } from "./store.js";
@@ -33,6 +34,7 @@ function ordinaryPost(channels, id, agent, action, body) {
   let result;
   if (action === "plan") result = publishPlan(channels, id, agent, body);
   else if (action === "checkpoint") result = checkpoint(channels, id, agent, body);
+  else if (action === "method") result = updateMethod(channels, id, agent, body);
   else if (action === "checks") result = recordCheck(channels, id, agent, body);
   else if (action === "decisions") result = channels.decisions.create(id, agent, body);
   else if (action === "questions") result = channels.questions.create(id, agent, body);
@@ -230,8 +232,13 @@ export async function channelHttp({
       if (isBrowser) snapshot.terminalAvailability = terminalHost.available();
       if (isHuman) {
         snapshot.rotation = channels.rotation.view(id);
+        const team = activeTeam(channels, id, snapshot.channel, snapshot.agents.filter(a => !a.leftAt && channels.periods.grant(id, a.id)), snapshot.tasks);
+        const milestone = snapshot.milestones.find(m => m.status === "active") ?? snapshot.milestones.find(m => m.status === "planned");
+        const checks = checkSummary(channels, id);
+        snapshot.spend = checks.spend;
         snapshot.checkpoint = lastCheckpoint(channels, id, (authorId) =>
           authorId === "human" ? "Human" : snapshot.agents.find((a) => a.id === authorId)?.name || "Former member");
+        snapshot.direction = direction(snapshot.tasks, team, milestone, snapshot.memory.method, checks, channels.now(), snapshot.checkpoint);
         for (const seat of snapshot.seats) {
           seat.run = channels.launch.runView(seat.id);
           const occupant = snapshot.agents.find((a) => a.id === seat.agentId);
@@ -504,7 +511,7 @@ export async function channelHttp({
       json(res, 200, result);
       return true;
     }
-    if (/^(?:decisions|questions|files|tasks|milestones|messages)(?:\/|$)/.test(action) || ["identity","roles","status","plan","checkpoint","checks"].includes(action)) {
+    if (/^(?:decisions|questions|files|tasks|milestones|messages)(?:\/|$)/.test(action) || ["identity","roles","status","plan","checkpoint","checks","method"].includes(action)) {
       const result = channels.atomic(() => {
         if (agent) {
           channels.periods.requireGrant(id, agent.id, body, action);

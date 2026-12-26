@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Channels, channelPauseText, channelResumeText } from "../src/channels.js";
-import { checkpoint, recordCheck } from "../src/work-control.js";
+import { checkpoint, recordCheck, updateMethod } from "../src/work-control.js";
 import { workBrief } from "../src/work-brief.js";
 import { initialContext } from "../src/channel-access.js";
 import { promptPage, promptState } from "../src/work-context.js";
@@ -100,8 +100,11 @@ test("a focused brief preserves acceptance criteria and respects a final handoff
   checkpoint(c, id, lead, { after: 0, summary: "Integrated", next: "Stop here. No further work." });
   c.status(id, lead.id, { work: "All done", phase: "done" });
   for (const actor of [null, lead]) assert.match(workBrief(c, id, actor).next, /Stop here/);
+  assert.match(workBrief(c, id, lead).direction.action, /Stop here/);
+  assert.equal(workBrief(c, id, lead).direction.verification, null);
   c.message(id, null, { text: "Also add export" });
   assert.doesNotMatch(workBrief(c, id, lead).next, /Stop here/);
+  assert.doesNotMatch(workBrief(c, id, lead).direction.action, /Stop here/);
 });
 
 test("continuing without the invited team frees the lead role for a new membership without reviving old grants", (t) => {
@@ -230,7 +233,7 @@ test("current decisions, blocking questions, delivery evidence and missing key f
   rmSync(path);
   const next = reopen();
   const brief = workBrief(next, id, user);
-  assert.match(brief.text, /human answer · BOM\? · Yes Windows only/);
+  assert.match(brief.text, /human answer · work on hold · BOM\? · Yes Windows only/);
   assert.match(brief.text, /decree · Encoding · Use UTF-8/);
   assert.match(brief.text, /Missing · guide.md/);
   assert.doesNotMatch(brief.text, /Use Latin-1|Private file content/);
@@ -409,6 +412,10 @@ test("a passing side check cannot hide a failed outcome, unfinished work or a pe
   assert.throws(() => act("complete"), /unfinished/);
   update("Loss", b, "accept");
   update("Loss", b, "complete", { outcome: "pass", evidence: "Round-trip verified" });
+  assert.throws(() => act("complete"), /Core is unverified/);
+  update("Wait", lead, "edit", { milestoneId: m.id });
+  update("Wait", b, "accept");
+  update("Wait", b, "complete", { outcome: "pass", evidence: "Core import and export verified" });
   assert.equal(act("complete").status, "done");
 });
 
@@ -426,4 +433,186 @@ test("reports in the same minute stay distinct and count open questions at each 
   assert.equal(new Set(records.map(r => r.path)).size, 2);
   assert.equal(c.reports.write(id, first), records[0].path);
   assert.deepEqual(records.map(r => JSON.parse(r.metrics).questions.open), [1,0]);
+});
+
+test("durable instructions survive five later decisions, compressed launch and managed context", t => {
+  const { c, id, member, advance } = fixture(t, { purpose: "iOS photo gallery" });
+  const a = member("Al").self;
+  for (let i = 0; i < 6; i++) {
+    c.decisions.create(id, null, { kind: "decree", title: "Constraint " + i, text: "Keep " + i, reason: "Human instruction" });
+    advance(1000);
+  }
+  const snap = c.snapshot(id, a);
+  for (const view of [workBrief(c, id, a), initialContext({ ...snap, pad: "x".repeat(26000) }), promptState(c, id, a, snap, null, true)]) {
+    assert.equal(view.memory.method.kind, "ios");
+    assert.equal(view.memory.rules.length, 6);
+    assert.ok(view.memory.rules.some(r => r.text === "Keep 0"));
+  }
+  for (let i = 0; i < 6; i++) c.decisions.create(id, null, { kind: "decree", title: "Large", text: "A".repeat(1500), reason: "Rule" });
+  assert.match(workBrief(c, id, a).memory.requiredReading, /decisions/);
+});
+
+test("budget, equivalent simulator reservations and owner loss require deliberate recovery", t => {
+  const { c, id, member, advance } = fixture(t);
+  const a = member("Alice").self, b = member("Ben").self, third = member("Claire").self;
+  c.orchestrator(id,a.id);
+  updateMethod(c, id, a, { after: 0, budgetMinutes: 2, mode: "ios" });
+  const body = { action: "start", name: "Offline", revision: "Build 1 + iOS 18", resource: "iOS Simulator" };
+  const { runId } = recordCheck(c, id, b, body);
+  assert.throws(() => recordCheck(c, id, third, { ...body, name: "Other check", resource: "@iphone-sim" }), /still open/);
+  const cancel = { action: "finish", runId, outcome: "cancelled", confirmedStopped: true, evidence: "Observed exit" };
+  assert.throws(() => recordCheck(c, id, a, cancel), { status: 403 });
+  c.leave(id, b.id);
+  advance(180000);
+  assert.equal(workBrief(c, id, a).spend.overBudget, true);
+  assert.throws(() => recordCheck(c, id, third, cancel), { status: 403 });
+  assert.throws(() => recordCheck(c, id, a, { ...cancel, outcome: "pass" }), { status: 403 });
+  recordCheck(c, id, a, cancel);
+  assert.throws(() => recordCheck(c, id, third, body), /budget/);
+  recordCheck(c, id, third, { ...body, justification: "Required final user path" });
+});
+
+test("stopping a project releases files but its simulator reservation lasts until explicitly reconciled", t => {
+  const { c, id, root, member, add, update } = fixture(t);
+  const first = member("Alice").self;
+  add("FILE", { assigneeId: first.id, writeScopes: ["app"] });
+  update("FILE", first, "accept");
+  const body = { action: "start", resource: "iOS Simulator", name: "Login", revision: "build1" };
+  const { runId } = recordCheck(c, id, first, body);
+  c.periods.stop(id, { periodId: first.grant.periodId }, true);
+  const sibling = c.create({ title: "Other", projectPath: root }).channel.id;
+  const reserve = () => recordCheck(c, sibling, null, { ...body, resource: "iphone-sim" });
+  assert.throws(reserve, /Another work channel/);
+  const uncovered = c.tasks.create(sibling, null, { title: "Independent", writeScopes: ["app/new"] });
+  assert.equal(uncovered.readiness.state, "ready");
+  const waiting = c.tasks.create(sibling, null, { title: "Test", writeScopes: ["@xcode-sim"] });
+  assert.equal(waiting.readiness.state, "waiting");
+  recordCheck(c, id, null, { action: "finish", runId, outcome: "cancelled", evidence: "Process exited" });
+  assert.equal(c.tasks.get(sibling, waiting.id).readiness.state, "ready");
+  reserve();
+});
+
+test("verification waits for every covered change despite edits, and prefers a separate high-effort reviewer", t => {
+  const { c, id, member, add, update } = fixture(t);
+  const lead = member("Alice").self, author = member("Ben").self, qa = member("Claire").self;
+  c.orchestrator(id, lead.id);
+  c.setRoles(id, null, qa.id, ["Review & QA"]);
+  c.updateIdentity(id, qa.id, { model: "independent", effort: "high" });
+  c.updateIdentity(id, author.id, { model: "fast", effort: "medium" });
+  add("BUILD", { assigneeId: author.id, kind: "build" });
+  add("CHECK", { kind: "verify", covers: ["BUILD"], dependsOn: [] });
+  update("CHECK", null, "edit", { dependsOn: [] });
+  assert.throws(() => update("CHECK", qa, "accept"), /unfinished/);
+  update("BUILD", author, "accept");
+  update("BUILD", author, "complete", { evidence: "Unit tests passed", delivery: "implemented" });
+  const choices = workBrief(c, id, lead).direction.suggestions;
+  assert.equal(choices[0].memberId, qa.id);
+  assert.match(choices[0].why, /independent.*second model.*high/);
+  update("CHECK", lead, "accept");
+  assert.equal(c.tasks.get(id, "CHECK").assigneeId, lead.id, "the suggestion is advisory");
+});
+
+test("a condensed prompt carries the whole checkpoint including late risks and marks earlier sessions as history", t => {
+  const { c, id, member } = fixture(t);
+  const lead = member("Alice").self;
+  const risks = "Verify offline restart. ".repeat(15) + "Do not upload drafts.";
+  const next = "Check saved articles. ".repeat(15) + "Use airplane mode.";
+  checkpoint(c, id, lead, { after: 0, summary: "Saved work", risks, next });
+  c.pause(id, true);
+  c.pause(id, false);
+  const { handoff } = promptState(c, id, lead, c.snapshot(id, lead), null, true);
+  assert.equal(handoff.checkpoint.risks, risks);
+  assert.equal(handoff.checkpoint.next, next);
+  assert.equal(handoff.checkpoint.current, true);
+  const periodId = lead.grant.periodId;
+  c.periods.stop(id, { periodId }, true);
+  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: "next", seatIds: [], focus: "Prepare release notes" });
+  const brief = workBrief(c, id);
+  assert.equal(brief.checkpoint.current, false);
+  assert.doesNotMatch(brief.next, /Check saved articles/);
+});
+
+test("a five-member project keeps its rules, evidence and proportional briefs across twelve multi-day returns", t => {
+  const project = fixture(t, { title: "Endurance", purpose: "iOS Reader saves draft notes locally.", teamSetup: true });
+  const { id, root, advance, reopen } = project;
+  let { c } = project;
+  const members = ["Ava", "Ben", "Carole", "Daniel", "Eva"].map((name, index) => c.join(id, {
+    name, engine: index % 2 ? "claude" : "codex", sessionName: "session-" + index, invite: c.channel(id).invite,
+  }).self);
+  const [lead, , , , reviewer] = members;
+  c.orchestrator(id, lead.id);
+  for (const member of members.slice(1)) c.setRoles(id, lead, member.id, [member === reviewer ? "Review & QA" : "Builder"]);
+  const rule = "Every draft stays on device.";
+  c.decisions.create(id, null, { kind: "decree", title: "Privacy", text: rule, reason: "Reader control" });
+  c.message(id, null, { text: "DM-must-remain-private", to: lead.id });
+  updateMethod(c, id, lead, { after: 0, mode: "ios", target: "All edits persist", lessons: "Offline first. Device at integration only." });
+  const update = (key, agent, action, body) => c.tasks.update(id, key, agent, {
+    version: c.tasks.get(id, key).version, action, ...body,
+  });
+  let after = 0;
+  for (let round = 0; round < 12; round++) {
+    // Fill the genuine event store with synthetic background traffic. All
+    // work, checks, stops and reconnects use their production transitions.
+    c.atomic(() => {
+      for (let j = 0; j < 1600; j++) {
+        advance(125);
+        c.event(id, "message", { text: "Synthetic observation " + round + "-" + j + " repeatable input".repeat(6) }, members[j % 5].id);
+      }
+    });
+    const m = c.milestones.create(id, lead, { title: "Iteration " + round, outcome: "All drafts reopen" });
+    const stage = action => c.milestones.update(id, m.id, lead, {
+      version: c.milestones.get(id, m.id).version, action, evidence: "Offline result checked " + round,
+    });
+    stage("start");
+    const covers = [];
+    for (let j = 0; j < 9; j++) {
+      const agent = members[1 + j % 3], key = "FIX-" + round + "-" + j;
+      c.tasks.create(id, lead, { assigneeId: agent.id, id: key, title: "Reader change " + j, kind: "build",
+        writeScopes: ["src/view" + j], milestoneId: m.id });
+      update(key, agent, "accept");
+      update(key, agent, "complete", { delivery: "implemented", evidence: "Targeted case passed for " + key });
+      covers.push(key);
+    }
+    const plan = workBrief(c, id, lead).direction.verification;
+    assert.equal(plan.candidate.memberId, reviewer.id);
+    assert.deepEqual(new Set(plan.covers), new Set(covers));
+    const verify = "DEVICE-" + round;
+    c.tasks.create(id, lead, { assigneeId: reviewer.id, id: verify, kind: "verify", title: "Integrated app", covers, milestoneId: m.id });
+    update(verify, reviewer, "accept");
+    const run = { action: "start", name: "Cold start", resource: "iOS Simulator", revision: "Build " + round + " on iOS 18" };
+    const { runId } = recordCheck(c, id, reviewer, run);
+    advance(4 * 60000);
+    recordCheck(c, id, reviewer, { action: "finish", runId, outcome: "pass", evidence: "Fixture checks cover " + round });
+    assert.throws(() => recordCheck(c, id, members[1], { ...run, resource: "iphone-sim" }), /already passed/);
+    update(verify, reviewer, "complete", { outcome: "pass", evidence: "Verified suite #" + runId });
+    stage("complete");
+    c.decisions.create(id, null, { kind: "decree", title: "Rule " + round, text: "Protect state " + round, reason: "Evidence" });
+    const next = "Start iteration " + (round + 1);
+    after = checkpoint(c, id, lead, { after, summary: "All drafts " + round, next, risks: "Data integrity" }).id;
+    const periodId = c.periods.currentId(id);
+    c.periods.stop(id, { periodId }, true);
+    advance(3 * 86400000);
+    c = reopen();
+    c.periods.continue(id, { requestId: "round-" + round, stoppedPeriodId: periodId, seatIds: members.map(a => a.seatId), focus: next });
+    for (const [j, agent] of members.entries()) {
+      assert.throws(() => c.periods.requireGrant(id, agent.id, agent.grant, "tasks"), { status: 409 });
+      const attempt = c.periods.ownAttempt(id, agent.id);
+      c.periods.reconnect(id, agent, { ...attempt, actualCwd: root, nativeSessionId: "session-" + j });
+    }
+    for (const member of members) {
+      const brief = workBrief(c, id, member);
+      assert.equal(brief.memory.rules.length, round + 2);
+      assert.ok(brief.memory.rules.some(x => x.text === rule));
+      assert.equal(brief.checkpoint.next, next);
+      assert.equal(brief.checkpoint.current, false);
+      assert.equal(brief.spend.runs, 0);
+      assert.match(brief.memory.method.lessons, /Offline first/);
+      assert.doesNotMatch(JSON.stringify(brief), /DM-must-remain-private/);
+    }
+  }
+  const full = c.snapshot(id, lead);
+  const compact = promptState(c, id, lead, full, null, true);
+  assert.equal(full.tasks.length, 120);
+  assert.equal(compact.handoff.checkpoint.eventId, after);
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length / 8);
 });

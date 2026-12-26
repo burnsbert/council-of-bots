@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Channels } from "../src/channels.js";
+import { publishPlan } from "../src/work-control.js";
 import { ChannelSessions } from "../src/channel-sessions.js";
 import { startServer } from "../src/server.js";
 import { rosterAgents } from "../web/channels.js";
@@ -138,6 +139,29 @@ test("returning to the same seat still requires an explicit offer and new accept
   assert.equal(offered.acceptedAt, null);
   const accepted = c.tasks.update(id, task.id, successor, { version: offered.version, action: "accept" });
   assert.equal(accepted.readiness.holdsScopes, true);
+});
+
+test("offering several assignments to a returning seat is atomic and grants no implicit acceptance", async t => {
+  const { channels: c, sessions, id, member } = fixture(t);
+  const other = member("Bob");
+  const first = await sessions.launch(id, { engine: "claude", model: "opus" });
+  const tasks = ["Design", "Build"].map(title => c.tasks.create(id, null, { title, assigneeId: first.id }));
+  await sessions.stop(first.id);
+  const fresh = await sessions.revive(id, first.id);
+  const offers = tasks.map(task => ({ taskId: task.id, version: task.version, seatId: task.assigneeSeatId, memberId: fresh.id }));
+  const plan = { action: "restore", periodId: c.periods.currentId(id), offers };
+  assert.throws(() => publishPlan(c, id, fresh, plan), { status: 403 });
+  assert.throws(() => publishPlan(c, id, null, { ...plan, periodId: "stale" }), { status: 409 });
+  assert.throws(() => publishPlan(c, id, null, { ...plan, offers: [offers[0], { ...offers[1], memberId: other.id }] }), { status: 409 });
+  assert.equal(c.tasks.get(id, tasks[0].id).assigneeId, first.id);
+  const result = publishPlan(c, id, null, plan);
+  assert.equal(result.tasks.length, 2);
+  for (const task of result.tasks) {
+    assert.equal(task.assigneeId, fresh.id);
+    assert.equal(task.status, "assigned");
+    assert.equal(task.acceptedAt, null);
+  }
+  assert.throws(() => publishPlan(c, id, null, plan), { status: 409 });
 });
 
 test("revivals chain, so the latest sees the DMs of every orchestrator before it", async (t) => {

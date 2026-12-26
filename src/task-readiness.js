@@ -3,6 +3,9 @@ import { resourceKey } from "./work-control.js";
 
 const holding = (task) => ["in_progress", "blocked", "handoff_pending"].includes(task.status);
 const inputs = (task) => [...new Set([...(task.dependsOn || []), ...(task.covers || [])])];
+// Draft reviews may start early. Verification must always wait for its subjects,
+// including older tasks which explicitly recorded an empty dependency list.
+const prerequisites = task => task.kind === "verify" ? inputs(task) : task.dependsOn || [];
 
 // Logical, channel-local reservations. Use a common spelling across operating
 // systems, without inspecting (or requiring the existence of) a working tree.
@@ -29,7 +32,8 @@ export function writeScopes(value) {
 // even when one task owns every file in the project.
 function prefixes(scope) {
   const key = scope.toLowerCase();
-  if (key.startsWith("@") || key === ".") return [key];
+  if (key.startsWith("@")) return ["@" + resourceKey(key)];
+  if (key === ".") return [key];
   const keys = ["."];
   for (let i = key.indexOf("/"); i !== -1; i = key.indexOf("/", i + 1)) keys.push(key.slice(0, i));
   keys.push(key);
@@ -50,7 +54,8 @@ export function compareResults(a, b) {
 // One index per snapshot. No derived value is written to a task or event.
 // The two path maps let a large queue look up only actual contenders.
 export class TaskPlan {
-  constructor(tasks, runs = [], questions = []) {
+  constructor(tasks, runs = [], questions = [], external = []) {
+    this.external = external.length ? new TaskPlan([{ id: "other", status: "in_progress", writeScopes: external }]) : null;
     this.approvals = new Map();
     for (const q of questions) {
       if (!q.requiresHuman || q.status === "withdrawn" || (q.status === "human_answered" && q.answer?.allowWork === true)) continue;
@@ -117,13 +122,15 @@ export class TaskPlan {
   }
 
   conflicts(task, was) {
-    if (!task.writeScopes?.length || (!this.exact.size && !this.running.size)) return [];
+    if (!task.writeScopes?.length || (!this.exact.size && !this.running.size && !this.external)) return [];
     const rivals = new Map();
     const activeChecks = [];
     const add = (map) => {
       if (map) for (const [taskId, scope] of map) if (taskId !== was) rivals.set(taskId, scope);
     };
     for (const scope of task.writeScopes) {
+      if (this.external?.conflicts({ id: "local", writeScopes: [scope] }, "local").length)
+        activeChecks.push({ external: true, scope });
       const keys = prefixes(scope);
       for (const key of keys) add(this.exact.get(key));
       add(this.below.get(keys.at(-1)));
@@ -158,7 +165,7 @@ export class TaskPlan {
       }
       return r;
     }
-    for (const id of task.dependsOn || []) {
+    for (const id of prerequisites(task)) {
       const input = this.tasks.get(id);
       let reason = "";
       if (!input) reason = "is missing";
@@ -173,8 +180,8 @@ export class TaskPlan {
       }
     }
     r.conflicts = this.conflicts(task, was);
-    for (const { taskId, runId, scope } of r.conflicts)
-      r.reasons.push(`${taskId || "Check #" + runId} holds ${scope}.`);
+    for (const { taskId, runId, scope, external } of r.conflicts)
+      r.reasons.push(`${external ? "Another work channel in this project" : taskId || "Check #" + runId} holds ${scope}.`);
     if (r.reasons.length) r.state = "waiting";
     else if (task.status === "handoff_pending") r.state = "handoff";
     else if (task.status === "blocked") r.reasons.push(task.blocker?.slice(0, 200) || "Blocked by the owner.");
@@ -191,17 +198,17 @@ export class TaskPlan {
   guard(task, action, was) {
     const previous = this.tasks.get(was);
     const editing = action === "edit" && holding(task);
-    const changedInputs = editing && [...(previous?.dependsOn || [])].sort().join() !== [...(task.dependsOn || [])].sort().join();
+    const changedInputs = editing && [...prerequisites(previous)].sort().join() !== [...prerequisites(task)].sort().join();
     const starting = ["accept", "accept_handoff", "resume"].includes(action) || changedInputs;
-    if (action === "edit" || action === "created") this.assertAcyclic(task, was);
-    if (starting && task.dependsOn?.length) task.startedAfter = this.order;
+    if (action === "edit" || action === "created" || action === "recheck") this.assertAcyclic(task, was);
+    if (starting && prerequisites(task).length) task.startedAfter = this.order;
     if (starting || action === "complete" || editing) {
       // Completion also needs a current claim, including work that was blocked.
       const check = this.readiness({ ...task, status: "in_progress" }, was);
       if (check.conflicts.length || ((!editing || changedInputs) && (check.waitingOn.length || check.approvals)))
         fail(409, check.reasons.join(" "), { readiness: check });
     }
-    if (!holding(task) || !task.dependsOn?.length) delete task.startedAfter;
+    if (!holding(task) || !prerequisites(task).length) delete task.startedAfter;
     if (action === "complete") task.resultOrder = this.order + 1;
   }
 

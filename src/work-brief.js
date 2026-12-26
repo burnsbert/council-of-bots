@@ -1,11 +1,15 @@
-import { channelPauseText, channelResumeText } from "./channels.js";
+import { channelPauseText, channelResumeText } from "./channel-pause.js";
 import { compareResults } from "./task-readiness.js";
 import { assignmentGuidance, awaitingOrchestrator, checkSummary } from "./work-control.js";
 import { workInsights } from "./work-insights.js";
 import { memberName } from "./channel-names.js";
+import { activeTeam, direction } from "./work-direction.js";
+import { methodFor, projectMemory } from "./work-method.js";
+import { outstandingChecks } from "./channel-milestones.js";
 
 const open = (t) => !["completed", "cancelled"].includes(t.status);
 const waiting = (t) => t.readiness?.state === "waiting";
+const onHold = (q) => q.status === "human_answered" && q.requiresHuman && q.blocksTaskIds.length && q.answer?.allowWork !== true;
 const issue = (t) => t.readiness?.reasons.slice(0, 3).join(" ") || t.blocker || "";
 
 function projectState(ch) {
@@ -22,7 +26,15 @@ export function lastCheckpoint(c, id, name) {
     WHERE channelId=? AND type='work.checkpoint' AND recipientId IS NULL ORDER BY id DESC LIMIT 1`, id);
   if (!e) return null;
   const { summary, next, risks } = JSON.parse(e.payload);
-  return { eventId: e.id, author: name(e.authorId), at: e.createdAt, summary, next, risks };
+  // Presence, receipts and a pause followed by a resume do not supersede a
+  // handoff. A new session or a material change in direction or work does.
+  const current = !c.get(`SELECT 1 FROM channel_events WHERE channelId=? AND id>? AND
+    (type GLOB 'task.*' OR type GLOB 'decision.*' OR type GLOB 'question.*' OR type GLOB 'milestone.*'
+     OR type GLOB 'work.check-*' OR type IN ('channel.brief','work.method')
+     OR (type='message' AND authorId='human' AND recipientId IS NULL AND json_extract(payload,'$.text') NOT IN (?,?))) LIMIT 1`,
+    id, e.id, channelPauseText, channelResumeText) && !c.get(`SELECT 1 FROM channel_periods
+      WHERE channelId=? AND firstEventId>? LIMIT 1`, id, e.id);
+  return { eventId: e.id, author: name(e.authorId), at: e.createdAt, summary, next, risks, current };
 }
 
 function lastBroadcast(c, id) {
@@ -84,7 +96,7 @@ function nextStep({ state, agent, ch, lead, awaitingLead, active, seatId, name, 
     }
     if (reservations.length) return `Reconcile open check #${reservations[0].id} with ${name(reservations[0].by)} before launching another run.`;
     if (linked) return `Review ${linked.id} in Q&A. ${linked.title}`;
-    const check = done.find((t) => ["review", "verify"].includes(t.kind));
+    const check = outstandingChecks(done).find(t => !t.milestoneId || t.milestoneId === milestone?.id);
     if (check && (check.outcome === "fail" || check.readiness?.state === "stale"))
       return `Inspect ${check.id} and confirm a fix and fresh evidence before relying on this result.`;
     if (milestone) return `Check the outcome for ${milestone.id} and plan any missing work. ${milestone.outcome}`;
@@ -127,23 +139,23 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   // Only a current grant is evidence that a session can take work. Use the
   // running member's identity, not the seat's preferences for its next start.
   const rotating = c.rotation.current(id);
-  const team = agent && actor === lead && !awaitingLead ? [...members.values()].filter((m) => m.seatId).map((m) => ({
-    id: m.id, name: m.name, roles: c.rolesOf(m), engine: m.engine, model: m.model || null, effort: m.effort || null,
-    phase: m.phase, lastSeen: m.lastSeen, openAssignments: work.filter((t) => t.assigneeId === m.id).length,
-    ...(m.seatId === rotating?.seatId ? { rotating: true } : {}),
-    ...(ch.orchestrationOnly && m.id === ch.orchestratorId ? { coordinationOnly: true } : {}),
-  })) : null;
+  const team = agent && actor === lead && !awaitingLead ? activeTeam(c, id, ch, members.values(), work) : null;
+  const method = methodFor(c, id, ch.purpose);
+  const memory = projectMemory(decisions, method);
+  const plan = team && state === "working" ? direction(tasks, team, milestone, method, checks, asOf, checkpoint) : null;
+  const inherited = new Set();
   for (const task of rotation?.assignments ?? []) owned.add(task.id);
   for (const t of work) {
     if (t.assigneeId === actor || t.handoff?.to === actor) owned.add(t.id);
+    else if (seatId && (t.assigneeSeatId === seatId || t.handoff?.toSeatId === seatId)) inherited.add(t.id);
     for (const dep of t.readiness?.waitingOn ?? []) unblocks.set(dep, (unblocks.get(dep) || 0) + 1);
   }
   // Show the reader's assignments first. Prefer prerequisites that would free
   // other work. Requests and handoffs never transfer ownership implicitly.
-  const rank = (t) => (owned.has(t.id) ? 100 : 0) + (t.handoff || t.status === "blocked" ? 30 : 0) +
+  const rank = (t) => (owned.has(t.id) ? 200 : inherited.has(t.id) ? 100 : 0) + (t.handoff || t.status === "blocked" ? 30 : 0) +
     (t.status === "in_progress" ? 20 : 0) + (waiting(t) ? 0 : 10) + Math.min(unblocks.get(t.id) || 0, 9);
   work.sort((a, b) => rank(b) - rank(a) || b.updatedAt - a.updatedAt);
-  const questionRank = (q) => (q.status === "unanswered" ? 20 : 0) +
+  const questionRank = (q) => (q.status === "unanswered" ? 20 : onHold(q) ? 15 : 0) +
     (q.blocksTaskIds.some((key) => owned.has(key)) ? 10 : 0) + (q.requiresHuman ? 5 : 0) + (q.blocksTaskIds.length ? 1 : 0);
   const questions = c.questions.list(id).filter((q) => q.status !== "withdrawn")
     .sort((a, b) => questionRank(b) - questionRank(a) || (b.answer?.answeredAt ?? b.askedAt) - (a.answer?.answeredAt ?? a.askedAt));
@@ -155,13 +167,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
     truncated = true;
     return line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
   }
-  // A more recent direction or work change takes precedence over the last
-  // checkpoint. Membership, presence updates and receipts do not supersede it.
-  const latest = checkpoint && checkpoint.eventId >= (period?.firstEventId ?? 0)
-    && checkpoint.eventId > (broadcast?.id ?? 0) && !c.get(`SELECT 1 FROM channel_events
-      WHERE channelId=? AND id>? AND (type GLOB 'task.*' OR type GLOB 'decision.*'
-      OR type GLOB 'question.*' OR type GLOB 'milestone.*' OR type GLOB 'work.check-*'
-      OR type='channel.brief') LIMIT 1`, id, checkpoint.eventId) ? checkpoint : null;
+  const latest = checkpoint?.current ? checkpoint : null;
   const delivered = done.length && c.get(`SELECT 1 FROM channel_events
     WHERE channelId=? AND type='task.complete' AND id>=? LIMIT 1`, id, period?.firstEventId ?? 0);
   const next = clip(state === "working" && rotation?.action ? "Check self.rotation. " + rotation.instruction :
@@ -180,6 +186,16 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
     for (const item of items.slice(0, count)) lines.push("• " + clip(describe(item), length));
   }
   const goalAt = lines.length;
+  if (memory.rules.length || memory.moreRules) {
+    lines.push(`Human rules · ${memory.rules.length + memory.moreRules} active. Read memory.rules in full before acting.`);
+    if (memory.requiredReading) lines.push(memory.requiredReading);
+  }
+  if (method.eventId || method.kind !== "general") {
+    lines.push(`Method · ${method.label} · ${clip(method.approach, 145)}`);
+    if (method.target) lines.push("Done when · " + clip(method.target, 150));
+    if (method.lessons) lines.push("What we learned · " + clip(method.lessons, 165));
+  }
+  if (plan?.alerts.length) lines.push("Attention · " + clip(plan.alerts[0].text, 160));
 
   if (milestone) lines.push(`${milestone.id} (${milestone.status}) · ${clip(milestone.title, 65)} · ${clip(milestone.outcome, 125)}`);
   if (broadcast) lines.push(`Human broadcast #${broadcast.id}${broadcast.id < period?.firstEventId ? " (earlier)" : ""} · ${clip(broadcast.text, 180)}`);
@@ -204,7 +220,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
     (r) => `#${r.id} · ${name(r.by)} · ${r.resource} · ${r.name} · ${r.revision}`);
   section("Q&A", questions, 3, 135, (q) => {
     const context = q.blocksTaskIds.length ? ` (${q.blocksTaskIds.join(", ")})` : "";
-    const label = q.answer ? (q.status === "human_answered" ? "human answer" : "working answer") :
+    const label = onHold(q) ? "human answer · work on hold" : q.answer ? (q.status === "human_answered" ? "human answer" : "working answer") :
       (q.requiresHuman ? "human required" : "open");
     const answer = q.answer ? " · " + [q.answer.optionText, q.answer.text].filter(Boolean).join(" ") : "";
     return `${q.id}${context} · ${label} · ${clip(q.title, 60)}${answer}`;
@@ -240,7 +256,8 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const request = agent && c.periods.ownAttempt(id, actor);
   const reconnect = request ? { attemptId: request.attemptId, periodId: request.periodId, seatId: request.seatId, expiresAt: request.expiresAt } : null;
   return {
-    state, asOf, throughEventId, text, next, truncated, checkpoint,
+    state, asOf, throughEventId, text, next, truncated, checkpoint, memory, spend: checks.spend,
+    ...(plan ? { direction: plan } : {}),
     ...(team ? { team } : {}),
     ...(agent ? { self: { id: actor, name: name(actor), grant: c.periods.grant(id, actor), reconnect, ...(rotation ? { rotation } : {}) } }
       : { insights: workInsights(c, id, asOf, periodId) }),

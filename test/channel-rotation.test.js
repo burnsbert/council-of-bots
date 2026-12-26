@@ -502,3 +502,16 @@ for (const joined of [false, true]) test("fence a stalled " + (joined ? "takeove
   accept(successor);
   assert.equal(current(), undefined);
 });
+
+test("a successor must see the new human rule before accepting an otherwise unchanged handoff", async t => {
+  const { c, id, members: [, builder], seats, report, park, advance, claim, self, post, accept } = await fixture(t);
+  report(builder, 2);
+  park(builder);
+  await advance();
+  const successor = claim(seats[1]);
+  const { assignmentKey } = self(successor);
+  c.decisions.create(id, null, { kind: "decree", title: "Privacy", text: "Keep documents local", reason: "Private draft" });
+  assert.throws(() => post(successor, "accept", { assignmentKey, ready: true }), { status: 409 });
+  assert.notEqual(self(successor).assignmentKey, assignmentKey);
+  accept(successor);
+});

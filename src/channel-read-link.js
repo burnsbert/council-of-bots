@@ -89,6 +89,7 @@ export function describeEvent(e, me, nameOf) {
     return line;
   }
   if (e.type === "work.checkpoint") return `Handoff updated by ${who(e.authorId)}. Read /work-brief.`;
+  if (e.type === "work.method") return `Working plan updated by ${who(e.authorId)}. Read memory.method in /work-brief before choosing your next check.`;
   if (e.type === "work.check-start") return `${who(e.authorId)} reserved ${quote(p.resource)} for ${quote(p.name)} (#${e.id}).`;
   if (e.type === "work.check-end") return `Check #${p.runId}: ${oneLine(p.outcome)}. Evidence in /checks.`;
   if (e.type.startsWith("decision.")) {

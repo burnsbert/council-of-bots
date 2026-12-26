@@ -1181,6 +1181,7 @@ export function createChannelUI({
         "rotation.retry": () => "Retrying session rotation.",
         "rotation.failed": () => "Rotation needs attention. Check the team overview.",
         "work.checkpoint": () => `${historicalLabel(e.authorId, null, e.createdAt)} saved handoff #${e.id} · ${p.summary}`,
+        "work.method": () => `${historicalLabel(e.authorId, null, e.createdAt)} updated the working plan · #${e.id}`,
         "work.check-start": () => `${historicalLabel(e.authorId, null, e.createdAt)} reserved ${p.resource} for #${e.id} · ${p.name}`,
         "work.check-end": () => `Check #${p.runId} · ${p.outcome} · ${p.evidence}`,
         "agent.joined": () => `${memberLabel()} joined · ${channelIdentityDetails(p)}`,

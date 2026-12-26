@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { instructionRevision } from "./work-method.js";
 import { fail, secret, string } from "./store.js";
 import { sameDirectory, sameEngine } from "./channel-launch.js";
 import { channelNamePlatform } from "./channel-names.js";
@@ -102,7 +103,7 @@ ${notificationInstructions(api, channelNamePlatform(previous.engine), true, { re
     if (blocker) conflict(blocker);
     const assignments = rotationAssignments(this.c, id, previous.id);
     const assignmentKey = digest(JSON.stringify([body.code, r.id, body.engine, body.model, body.effort,
-      sessionName, body.actualCwd, assignments.map((t) => [t.id, t.version])]));
+      sessionName, body.actualCwd, instructionRevision(this.c, id), assignments.map((t) => [t.id, t.version])]));
     return { r, seat, previous, sessionName, preview: { name: r.nextName, previous: r.name, roles: seat.roles,
       lead: seat.leadKind || (this.c.teamLeadId(id) === previous.id ? "interim" : null),
       handoff: JSON.parse(r.handoff), assignments, assignmentKey } };

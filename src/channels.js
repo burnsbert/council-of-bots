@@ -3,6 +3,8 @@ import { EventEmitter } from "node:events";
 import { randomUUID, createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { join, isAbsolute } from "node:path";
 import { fail, secret, string } from "./store.js";
+import { methodFor, projectMemory } from "./work-method.js";
+import { channelPauseText, channelResumeText } from "./channel-pause.js";
 import { delegationRule, orchestratorGuidance } from "./orchestrator.js";
 import { projectGuidance } from "./project-guidance.js";
 import { ReadReceipts } from "./read-receipts.js";
@@ -59,13 +61,7 @@ export const channelWorkGuidance = [
   "Don't wait on the human except for hard stops such as deploying, publishing, deleting data, pushing anywhere except the work branch, money, credentials or access, or changing the project's goal. Ask in Q&A and continue independent work.",
 ].join("\n\n");
 
-// What every agent is told when the human pauses and unpauses a channel. They
-// go out as ordinary broadcasts, so alerts, read receipts and a launched
-// orchestrator's wake-ups all work as they do for any human message.
-export const channelPauseText =
-  "PAUSE requested by the human. Get to a safe stopping point now: finish or cleanly park what you are doing so nothing is left half-edited, half-committed or half-deployed. Post one short note saying where you stopped and what remains, then stop working and wait. Start no new work until the human unpauses.";
-export const channelResumeText =
-  "The human has unpaused the channel. Resume work: re-read the channel for anything that changed while you were paused, then continue your current responsibility.";
+export { channelPauseText, channelResumeText };
 export const channelQuestionGuidance = `When you need to ask the user a question about this project, ask it in the channel's Q&A tab (the channel_question_create tool, or POST /questions in this channel), not in a message. ${questionFormatGuidance} Set requiresHuman only for hard stops (see the working agreement). If the channel has an orchestrator, it may give a working answer after 10 minutes; with no orchestrator, the human answers. Read the answer in Q&A.`;
 
 export const channelTextEncoding = "Send message JSON as UTF-8. On Windows PowerShell, do not pipe scripts containing Unicode text into python - or node: native stdin pipes can replace punctuation with question marks before JSON is created. Write the script or JSON to an explicitly UTF-8 file and run/read that file, or use Invoke-RestMethod with Content-Type application/json; charset=utf-8 and a body of [System.Text.Encoding]::UTF8.GetBytes($json). A UTF-8 Content-Type cannot repair text already damaged by a pipe. Preserve legitimate question marks; do not guess replacements.";
@@ -524,8 +520,10 @@ export class Channels extends EventEmitter {
       "SELECT * FROM agents WHERE channelId=? ORDER BY leftAt IS NOT NULL,slot IS NULL,slot,joinedAt,id", id,
     ).map((a) => this.publicAgent(this.refreshIdentity(a)));
     const tasks = this.tasks.list(id);
+    const decisions = this.decisions.list(id);
     return {
       channel,
+      memory: projectMemory(decisions, methodFor(this, id, channel.purpose)),
       seats: this.seats.list(id),
       currentPeriod: channel.currentPeriodId ? this.periods.list(id, true)[0] : null,
       teamLeadId: this.teamLeadId(id),
@@ -533,7 +531,7 @@ export class Channels extends EventEmitter {
       operation: this.periods.operation(id),
       tasks,
       questions: this.questions.list(id),
-      decisions: this.decisions.list(id),
+      decisions,
       milestones: this.milestones.list(id, tasks),
       keyFiles: this.files?.keyFiles?.(id) ?? [],
       agents,

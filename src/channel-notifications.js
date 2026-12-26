@@ -279,6 +279,7 @@ export class ChannelNotifications {
     // The team lead / active orchestrator wakes on all relevant channel activity.
     if (context.isLead) return true;
     if (
+      event.type === "work.method" ||
       event.type === "agent.renamed" ||
       event.type === "human.address-changed" ||
       event.type === "channel.orchestrator"

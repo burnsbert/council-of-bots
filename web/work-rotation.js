@@ -161,14 +161,17 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
     }
     const commands = line();
     if (active && ["requested", "accepting"].includes(r.state)) commands.append(submit("Remind", "remind"));
-    if (active && !r.invited && r.state === "failed" && r.handoff) commands.append(submit("Retry rotation", "retry"));
+    if (active && r.recoveryRunId) commands.append(button("Close replacement…", () =>
+      review.edit("Close " + r.nextName + "?", "This ends only the unconfirmed terminal. The saved handoff and work stay reserved for a retry.", [],
+        "Close replacement", () => send("retire-successor", { runId: r.recoveryRunId }))));
+    else if (active && !r.invited && r.state === "failed" && r.handoff) commands.append(submit("Retry rotation", "retry"));
     if (active && r.state === "inviting") {
       const existing = r.expiresAt > Date.now();
       if (r.expiresAt) card.append(note(existing ? "Prompt issued · expires at " + stamp(r.expiresAt) + ". Creating another invalidates it." :
         "Prompt expired. Create a new one without repeating the handoff."));
       commands.append(button(existing ? "Replace prompt" : "Create one-use prompt", openPrompt, "primary"));
     }
-    if (["requested", "parked", "failed", "inviting"].includes(r.state)) {
+    if (!r.recoveryRunId && ["requested", "parked", "failed", "inviting"].includes(r.state)) {
       const cancel = r.state === "failed" && r.handoff ?
         button("End rotation…", () => review.edit("End this rotation?", "This releases the rotation hold. It won’t restart an offline member or transfer unfinished assignments. Check the team afterward.", [], "End rotation", () => send("cancel"))) :
         submit("Cancel rotation", "cancel");
@@ -201,7 +204,8 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
   if (hasInvites) details.append(note("You decide when to replace invited members. Council leaves their apps open and skips local compaction scans."));
   if (!current && active && hasHosted && nextAt > Date.now()) details.append(note("Next automatic rotation no earlier than " + stamp(nextAt) + "."));
   if (active && hasHosted && members.filter((m) => m.online).length < 2)
-    details.append(note("Automatic rotation needs another joined Council terminal or an invited teammate who checked in within five minutes."));
+    details.append(note("Rotation needs another teammate who checked in within five minutes. A running terminal alone is insufficient."));
+  if (!current && last?.state === "cancelled" && last.error) details.append(note(last.name + " · " + last.error));
   // A refreshed member keeps the same place in the team list.
   const order = new Map(state.seats.map((seat, i) => [seat.id, seat.id === channel.leadSeatId ? -1 : i]));
   for (const member of [...members].sort((a, b) => order.get(a.seatId) - order.get(b.seatId))) {

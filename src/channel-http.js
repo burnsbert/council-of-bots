@@ -467,6 +467,11 @@ export async function channelHttp({
       return true;
     }
     if (action === "rotation") {
+      if (body.action === "retire-successor") {
+        human();
+        json(res, 200, await channels.rotation.retireSuccessor(id, body));
+        return true;
+      }
       if (body.action === "invite") {
         human();
         json(res, 200, channels.rotation.invites.issue(id, body, origin));

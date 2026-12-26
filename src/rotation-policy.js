@@ -23,7 +23,7 @@ export function eligibleRuns(c, id, periodId) {
     const terminal = c.terminalHost?.get?.(id, r.seatId);
     return terminal?.launchId === r.runId && terminal.status === "running";
   }).map((r) => ({ ...r, baseName: r.name, name: memberName(r), invited: r.hostKind === "invited",
-    online: r.hostKind === "terminal" || c.now() - r.lastSeen <= 300000 }));
+    online: c.now() - r.lastSeen <= 300000 }));
 }
 
 // Invited members can provide continuity for a hosted teammate while they

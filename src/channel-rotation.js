@@ -11,6 +11,8 @@ import { orchestratorName } from "./settings.js";
 
 const conflict = (message) => fail(409, message);
 const manualRequest = "Requested by you";
+const REMIND_AFTER = 5 * 60000;
+const ATTENTION_AFTER = 20 * 60000;
 const open = (ch) => !ch.archived && ch.endedAt == null && ch.stoppedAt == null && ch.stoppingAt == null && ch.pausedAt == null;
 const assignmentKey = (id, assignments) => createHash("sha256")
   .update(JSON.stringify([id, assignments.map(({ id, version }) => [id, version])])).digest("hex").slice(0, 24);
@@ -92,6 +94,11 @@ export class ChannelRotation {
       for (const m of members) m.blocker = rotationBlocker(c, id, m.agentId, running, tasks);
     }
     const current = project(r);
+    if (current && r.toRunId && (r.state === "failed" || r.state === "accepting" && r.error)) {
+      const live = c.launch.liveRun(r.seatId);
+      if (live?.id === r.toRunId && c.seats.get(id, r.seatId).hostKind === "terminal")
+        current.recoveryRunId = r.toRunId;
+    }
     if (current && c.seats.get(id, r.seatId).hostKind === "invited") {
       current.invited = true;
       current.expiresAt = this.invites.expiry(r);
@@ -220,6 +227,8 @@ export class ChannelRotation {
         } else {
           if (!r || r.id !== rotationId) conflict("This rotation is no longer current.");
           if (action === "cancel") {
+            if (r.toRunId && c.launch.liveRun(r.seatId)?.id === r.toRunId)
+              conflict("Confirm the replacement terminal has exited before ending this rotation.");
             if (!["requested", "parked", "failed", "inviting"].includes(r.state) || this.jobs.has(id))
               conflict("Wait for the current start or exit to settle.");
             this.cancel(r);
@@ -284,7 +293,7 @@ export class ChannelRotation {
       if (input.assignmentKey !== assignmentKey(r.id, assignments))
         conflict("The assignments changed. Read the latest self.rotation and confirm it again.");
       const transferred = acceptAssignments(c, id, { ...r, assignments }, agent.id);
-      c.run("UPDATE channel_rotations SET state='accepted',transferred=?,endedAt=?,updatedAt=? WHERE id=?",
+      c.run("UPDATE channel_rotations SET state='accepted',error=NULL,transferred=?,endedAt=?,updatedAt=? WHERE id=?",
         JSON.stringify(transferred), c.now(), c.now(), r.id);
       c.event(id, "rotation.accepted", { ...fields(r), name: run.name, previous: r.name, transferred }, agent.id);
       return { accepted: true, transferred, instruction: "Read the current task versions and remaining directions before resuming." };
@@ -303,7 +312,9 @@ export class ChannelRotation {
     const runs = eligibleRuns(c, id, periodId);
     if (runs.length < 2) return;
     const selected = workload(c, id, runs, ch.rotationMode).sort(dueFirst)
-      .find((m) => !m.invited && hasPeer(runs, m.seatId) && m.reason && !rotationBlocker(c, id, m.agentId));
+      .find((m) => !m.invited && hasPeer(runs, m.seatId) && m.reason && !rotationBlocker(c, id, m.agentId) &&
+        !c.get(`SELECT 1 FROM channel_rotations r JOIN agents a ON a.id=r.fromAgentId
+          WHERE r.periodId=? AND a.id=? AND r.state='cancelled' AND r.error IS NOT NULL AND r.endedAt>=a.lastSeen`, periodId, m.agentId));
     if (selected) this.request(id, periodId, selected.agentId, selected.reason);
   }
   failRotation(r, message) {
@@ -313,6 +324,46 @@ export class ChannelRotation {
         WHERE id=? AND endedAt IS NULL AND state<>'failed'`, message.slice(0, 400), c.now(), r.id);
       if (changed.changes) c.event(r.channelId, "rotation.failed", fields(r));
     });
+  }
+  // A timeout is never authority to kill a live CLI. This explicit human
+  // operation fences the exact unaccepted start before awaiting process exit.
+  async retireSuccessor(id, input) {
+    const c = this.c;
+    const r = c.atomic(() => {
+      this.active(id, input.periodId);
+      const row = this.current(id);
+      if (!row || row.id !== input.rotationId || !input.runId || row.toRunId !== input.runId ||
+          this.view(id).current?.recoveryRunId !== input.runId || this.jobs.has(id))
+        conflict("That replacement changed. Review the current handoff.");
+      this.failRotation(row, "Replacement stopped before takeover. Confirm exit before retrying.");
+      return row;
+    });
+    const exit = await c.terminalHost.close(id, r.seatId, r.toRunId);
+    if (exit?.launchId !== r.toRunId || exit.status !== "exited")
+      conflict("Exit unconfirmed. Check the terminal before retrying.");
+    return this.view(id);
+  }
+  checkDeadline(r, run) {
+    const c = this.c, id = r.channelId, elapsed = c.now() - r.updatedAt;
+    if (r.state === "joining") {
+      if (run.claimExpiresAt != null && run.claimExpiresAt <= c.now())
+        this.failRotation(r, "The join prompt expired. Inspect the terminal, then close the unclaimed start and retry with the saved handoff.");
+      return;
+    }
+    if (elapsed < REMIND_AFTER || r.error) return;
+    if (elapsed >= ATTENTION_AFTER) {
+      const asking = r.state === "requested";
+      const error = asking ? "No handoff after 20 minutes. The original member still owns its tasks." :
+        "Takeover has waited 20 minutes. Inspect the replacement or close it and retry. Assignments remain reserved.";
+      c.run("UPDATE channel_rotations SET error=? WHERE id=?", error, r.id);
+      if (asking && r.reason !== manualRequest) this.cancel(r);
+      else c.event(id, "rotation.attention", { ...fields(r), error });
+      return;
+    }
+    const type = r.state === "requested" ? "rotation.requested" : "rotation.takeover";
+    if (!c.get(`SELECT 1 FROM channel_events WHERE channelId=? AND type=?
+        AND json_extract(payload,'$.rotationId')=? AND json_extract(payload,'$.reminder')=1`, id, type, r.id))
+      c.event(id, type, { ...fields(r), reminder: true }, null, r.state === "requested" ? r.fromAgentId : r.toAgentId);
   }
   // Revalidate after every asynchronous operation. An unconfirmed exit is never a free seat.
   async replace(r) {
@@ -376,12 +427,13 @@ export class ChannelRotation {
         this.failRotation(r, "The previous rotation was interrupted. Check the terminal before retrying.");
       } else if (["requested", "joining", "accepting"].includes(r.state)) {
         const runId = r.state === "requested" ? r.fromRunId : r.toRunId;
-        const run = c.get("SELECT state FROM channel_seat_runs WHERE id=?", runId);
+        const run = c.get("SELECT state,claimExpiresAt FROM channel_seat_runs WHERE id=?", runId);
         const host = c.terminalHost.get(id, r.seatId);
         if (!run || !["starting", "joined"].includes(run.state) || host?.launchId !== runId || !["starting", "running"].includes(host.status))
           this.failRotation(r, "The expected session is no longer running. Inspect its terminal before continuing.");
         else if (r.state !== "accepting" && c.seats.get(id, r.seatId).version !== r.seatVersion)
           this.failRotation(r, "The seat changed. Cancel this request and review the team.");
+        else c.atomic(() => this.checkDeadline(r, run));
       }
       return;
     }

@@ -127,8 +127,10 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     const fields = [];
     if (q.options.length) fields.push(["optionKey","Choose an option", "", { choices: [["","Write your own answer"], ...q.options.map((o) => [o.key, `${o.key} · ${o.text}`])] }]);
     fields.push(["text", q.options.length ? "Answer or extra context" : "Answer", "", { optional: !!q.options.length, rows: 4, max: 8000 }]);
+    if (q.requiresHuman && q.blocksTaskIds.length) fields.push(["permission", "Permission for " + q.blocksTaskIds.join(", "), "",
+      { choices: [["", "Choose what happens next"], ["hold", "Keep work on hold"], ["allow", "Allow work to proceed"]] }]);
     review.edit(q.title, q.prompt, fields, "Send answer", async (data) => {
-      await api(`/channels/${id}/questions/${q.id}`, { action: "answer", version: q.version, text: data.text, optionKey: data.optionKey || null });
+      await api(`/channels/${id}/questions/${q.id}`, { action: "answer", version: q.version, text: data.text, optionKey: data.optionKey || null, allowWork: data.permission === "allow" });
       await refresh();
     });
   }

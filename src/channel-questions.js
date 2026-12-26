@@ -147,6 +147,8 @@ export class ChannelQuestions {
         action = "endorsed";
         recipientId = "human";
       } else if (input.action === "edit" || input.action === "withdraw") {
+        if (!human && (q.askedBy === "human" || (q.requiresHuman && q.blocksTaskIds.length)))
+          fail(403, "Only the human can change or withdraw this decision.");
         if (!human && actorId !== q.askedBy && !orchestrator) fail(403, "Only the asker, human or orchestrator may change the question");
         if (q.status !== "unanswered") fail(409, "Only unanswered questions can change");
         if (input.action === "edit") {
@@ -184,6 +186,12 @@ export class ChannelQuestions {
         const role = human ? "human" : "orchestrator";
         q.answer = { by: actorId, role, optionKey: option?.key ?? null, optionText: option?.text ?? null,
           text, answeredAt: now, questionVersion: q.version };
+        if (human && q.requiresHuman && q.blocksTaskIds.length) {
+          if (input.allowWork !== undefined && typeof input.allowWork !== "boolean")
+            fail(400, "Choose whether the linked work may proceed.");
+          // Free text, including a negative answer, is never authorisation.
+          q.answer.allowWork = input.allowWork === true;
+        }
         q.status = role + "_answered";
       }
       q.version++;

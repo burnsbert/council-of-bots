@@ -131,6 +131,7 @@ export function createTaskUI({ api, node, getState, getView, refresh, showView, 
       body.dependsOn = parseTaskIds($("channel-task-depends").value);
       body.writeScopes = $("channel-task-scopes").value.split("\n").map((s) => s.trim()).filter(Boolean);
       if (CHECK_KINDS.has(body.kind)) body.covers = parseTaskIds($("channel-task-covers").value);
+      if (body.kind === "verify" && body.covers.length && !body.dependsOn.length) body.dependsOn = body.covers;
     }
     // Blank on a new task asks for the next number.
     if (action === "edit" || (action === "create" && $("channel-task-id").value.trim())) body.id = $("channel-task-id").value;

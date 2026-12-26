@@ -66,7 +66,11 @@ async function fixture(t, count = 3) {
   const report = (agent, compactions) => post(agent, "report", { compactions });
   const park = (agent) => post(agent, "handoff", { safe: true, summary: "private rotation note", next: "Inspect the import", evidence: "unit tests passed", risks: "Empty file" });
   const accept = (agent) => post(agent, "accept", { ready: true, assignmentKey: self(agent).assignmentKey });
-  const advance = async (ms = 2000) => { now += ms; await c.rotation.tick(); };
+  const advance = async (ms = 2000, present = []) => {
+    now += ms;
+    for (const m of present) c.status(id, m.id, { phase: "idle", work: "Standing by" });
+    await c.rotation.tick();
+  };
   return { c, id, host, periodId, members, seats, starts, closes, claim, current, view, self, human, post, report, park, accept, advance };
 }
 
@@ -119,7 +123,7 @@ test("a quintet at the threshold stays staggered for several passes, including t
     assert.equal(starts.length, 6 + i);
     assert.equal(view().members.length, 5);
     if (i === 4) for (const member of members) report(member, 3);
-    await advance(15 * 60000 - 1);
+    await advance(15 * 60000 - 1, members);
     assert.equal(current(), undefined);
     await advance(1);
   }
@@ -184,7 +188,7 @@ test("a rotation never overlaps another, preserves the lead and waits for explic
   assert.equal(c.tasks.get(id, task.id).assigneeId, fresh.id);
   assert.equal(c.tasks.get(id, task.id).readiness.holdsScopes, true);
   assert.equal(view().completed, 1);
-  await advance(14 * 60000);
+  await advance(14 * 60000, [fresh]);
   assert.equal(current(), undefined);
   await advance(60000);
   assert.equal(current().fromAgentId, lead.id);
@@ -316,7 +320,7 @@ test("a long project keeps active members in Insights and pages older notes with
 });
 
 test("manual, light and frequent policies, stale requests, an unavailable engine and recovery", async (t) => {
-  const { c, id, members: [, worker], seats, closes, claim, current, view, human, post, report, park, accept, advance } = await fixture(t, 2);
+  const { c, id, members: [lead, worker], seats, closes, claim, current, view, human, post, report, park, accept, advance } = await fixture(t, 2);
   assert.throws(() => human("configure", { mode: "nope" }), { status: 400 });
   assert.throws(() => post(worker, "configure", { mode: "frequent" }), { status: 403 });
   human("configure", { mode: "light" });
@@ -330,7 +334,7 @@ test("manual, light and frequent policies, stale requests, an unavailable engine
   const old = current().id;
   human("configure", { mode: "manual" });
   report(worker, 6);
-  await advance(3600000);
+  await advance(3600000, [lead]);
   assert.equal(current(), undefined);
   human("request", { agentId: worker.id });
   assert.throws(() => human("cancel", { rotationId: old }), { status: 409 });
@@ -357,13 +361,13 @@ test("activity fallback ignores idle time, status, polling and receipts, and nev
   solo.report(solo.members[0], 10);
   await solo.advance(86400000);
   assert.equal(solo.current(), undefined);
-  const { c, id, members: [, worker], view, current, advance, human } = await fixture(t, 2);
+  const { c, id, members: [lead, worker], view, current, advance, human } = await fixture(t, 2);
   human("configure", { mode: "frequent" });
   for (let i = 0; i < 25; i++) {
     c.status(id, worker.id, { work: "Idle", phase: "idle" });
     c.deliveryPage(worker, 0, 100);
   }
-  await advance(86400000);
+  await advance(86400000, [lead]);
   assert.equal(view().members[1].actions, 0);
   assert.equal(current(), undefined);
   for (let i = 0; i < 20; i++) c.message(id, worker, { text: "Progress " + i });
@@ -404,7 +408,7 @@ test("no unconfirmed exit, stale launch or failed replacement can advance the qu
   assert.equal(current().state, "failed");
   assert.match(current().error, /confirm/i);
   report(lead, 6);
-  await advance(86400000);
+  await advance(86400000, [lead]);
   assert.equal(starts.length, 3);
   assert.equal(current().fromAgentId, worker.id);
   await assert.rejects(c.launch.reserve(id, seats[1].id, { requestId: randomUUID() }), /rotating/);
@@ -452,4 +456,49 @@ test("pause interrupts preflight and stopping the period discards pending rotati
   c.periods.stop(id, { periodId: c.periods.currentId(id) }, true);
   assert.equal(current(), undefined);
   assert.equal(c.rotation.latest(id).state, "cancelled");
+});
+
+test("a process alone does not count as continuity and a silent request defers without closing anyone", async t => {
+  const { c, id, members:[lead, worker, third], report, current, advance, closes } = await fixture(t);
+  await advance(7 * 3600000);
+  report(worker, 3);
+  assert.equal(current(), undefined);
+  await advance(1000, [lead]);
+  assert.equal(current().fromAgentId, worker.id);
+  report(third, 2);
+  await advance(300000);
+  await advance(10000);
+  assert.equal(c.get("SELECT count(*) AS n FROM channel_events WHERE channelId=? AND type='rotation.requested'", id).n, 2);
+  await advance(16 * 60000);
+  assert.equal(current(), undefined);
+  assert.match(c.rotation.latest(id).error, /No handoff/);
+  await advance(15 * 60000, [lead, third]);
+  assert.equal(current().fromAgentId, third.id);
+  assert.deepEqual(closes, []);
+});
+
+for (const joined of [false, true]) test("fence a stalled " + (joined ? "takeover" : "launch") + " before retrying", async t => {
+  const { c, id, periodId, members:[lead,b], seats, park, report, current, view, advance, claim, accept, human, closes } = await fixture(t, 2);
+  report(b, 2);
+  park(b);
+  await advance();
+  const fresh = joined && claim(seats[1]);
+  const opts = { periodId, rotationId: current().id, runId: current().toRunId };
+  await assert.rejects(c.rotation.retireSuccessor(id, opts), { status: 409 });
+  await advance(86400000, [lead]);
+  assert.match(current().error, joined ? /Takeover/ : /expired/);
+  assert.equal(view().current.recoveryRunId, opts.runId);
+  assert.throws(() => human("cancel"), {status: 409});
+  assert.equal(closes.length, 1);
+  await c.rotation.retireSuccessor(id, opts);
+  assert.equal(current().state, "failed");
+  assert.equal(closes.length, 2);
+  if (fresh) assert.equal(c.periods.grant(id, fresh.id), null);
+  human("retry");
+  await advance();
+  await assert.rejects(c.rotation.retireSuccessor(id, opts), { status: 409 });
+  const successor = claim(seats[1]);
+  assert.equal(successor.rotation.handoff.summary, "private rotation note");
+  accept(successor);
+  assert.equal(current(), undefined);
 });

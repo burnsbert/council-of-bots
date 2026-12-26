@@ -3,6 +3,25 @@ import { compareResults } from "./task-readiness.js";
 
 const optionalText = (value, label, max) => value == null || value === "" ? "" : string(value, label, max);
 const finished = (task) => task.status === "completed" || task.status === "cancelled";
+
+// A new pass may refresh stale coverage. Failed checks need a deliberate
+// recheck of the original task, even if another test covers the same code.
+export function outstandingChecks(tasks) {
+  const checked = tasks.filter((t) => t.status === "completed" && t.outcome);
+  const key = (t) => JSON.stringify([t.milestoneId, t.kind, [...(t.covers ?? [])].sort()]);
+  const passes = new Map();
+  for (const t of checked) {
+    if (t.outcome !== "pass" || !t.covers?.length || t.readiness.state === "stale") continue;
+    const old = passes.get(key(t));
+    if (!old || compareResults(t, old) > 0) passes.set(key(t), t);
+  }
+  return checked.filter((t) => {
+    if (t.outcome === "fail") return true;
+    if (t.readiness.state !== "stale") return false;
+    const newer = passes.get(key(t));
+    return !newer || compareResults(newer, t) <= 0;
+  });
+}
 // The event each action writes, as milestone.<name>.
 const EVENT = {
   create: "created", edit: "edited", move: "moved", start: "started", complete: "completed", drop: "dropped", reopen: "reopened",
@@ -51,8 +70,15 @@ export class ChannelMilestones {
     const mine = tasks.filter((t) => t.milestoneId && t.milestoneId.toLowerCase() === m.id.toLowerCase());
     const verify = mine.filter((t) => t.kind === "verify" && t.status === "completed" && t.outcome)
       .sort((a, b) => compareResults(b, a))[0];
+    const blockers = [
+      ...mine.filter((t) => !finished(t)).map((t) => ({ id: t.id, reason: "unfinished" })),
+      ...outstandingChecks(mine).map((t) => ({ id: t.id, reason: t.outcome === "fail" ? "failed" : "stale" })),
+      ...mine.filter((t) => t.status === "completed" && !t.outcome && t.readiness.state === "stale")
+        .map((t) => ({ id: t.id, reason: "stale" })),
+    ];
     return {
       ...m,
+      blockers,
       tasks: { total: mine.filter((t) => t.status !== "cancelled").length, finished: mine.filter((t) => t.status === "completed").length },
       lastVerify: verify ? { taskId: verify.id, outcome: verify.readiness.state === "stale" ? "stale" : verify.outcome } : null,
       ...(m.tentative ? { tentative: { ...m.tentative, contested: this.contested(m.tentative, team.others) } } : {}),
@@ -176,8 +202,10 @@ export class ChannelMilestones {
         case "complete": {
           if (m.status !== "active") fail(409, "Only the active milestone can be completed");
           m.evidence = string(input.evidence, "Completion evidence", 8000);
-          const { lastVerify } = this.view(channelId, m.id);
-          const verified = lastVerify?.outcome === "pass";
+          const { lastVerify, blockers } = this.view(channelId, m.id);
+          const verified = lastVerify?.outcome === "pass" && !blockers.length;
+          if (!human && blockers.length)
+            fail(409, `Cannot complete ${m.id}. ${blockers.slice(0, 6).map((b) => b.id + " is " + b.reason).join(", ")}. Finish outstanding work or request a focused recheck.`, { blockers });
           if (!human && lastVerify?.outcome === "stale")
             fail(409, `The latest verify task, ${lastVerify.taskId}, is stale. Recheck the changed work or ask the human to complete the milestone anyway.`);
           if (!verified && !human) fail(409, lastVerify ? `The latest verify task, ${lastVerify.taskId}, failed. Fix the work and verify it again, or ask the human to complete the milestone anyway` : "Add a verify task to this milestone and complete it with a pass first, or ask the human to complete the milestone anyway");
@@ -278,7 +306,7 @@ export class ChannelMilestones {
 export function milestoneInstructions(api) {
   return `## Milestones
 Milestones are the project's stages, in order. Each has an outcome that says when it is done ("done when"), and one at a time is active. GET ${api}/milestones lists them with their progress (also in the channel snapshot). Schedule a task in one with action edit and "milestoneId" on the task (null unschedules it).
-Only the team lead and the human change milestones: POST ${api}/milestones with {"title":"Short name","outcome":"Done when ...","before":"M-2"} (before is optional; the default is the end), and POST ${api}/milestones/M-1 with {"version":CURRENT_VERSION,"action":"..."}: edit (title, outcome), move (before or position), start (only when no other milestone is active), complete (evidence; the latest completed verify task in it must have passed), drop (note; its unfinished tasks become unscheduled) or reopen (note). Nothing starts the next milestone automatically: the lead replans, then starts the next one.
+Only the team lead and the human change milestones: POST ${api}/milestones with {"title":"Short name","outcome":"Done when ...","before":"M-2"} (before is optional; the default is the end), and POST ${api}/milestones/M-1 with {"version":CURRENT_VERSION,"action":"..."}: edit (title, outcome), move (before or position), start (only when no other milestone is active), complete (evidence; finish all scheduled tasks, resolve failed or stale checks and pass the latest verification), drop (note; its unfinished tasks become unscheduled) or reopen (note). Nothing starts the next milestone automatically: the lead replans, then starts the next one.
 With no orchestrator, the team lead's milestone changes take effect at once but are tentative until the human confirms them. Any other agent may object to a tentative change with action object and {"reason":"..."}, or take it back with withdraw_objection. When more than half of the other agents object, the change is contested: the lead starts no new work that depends on it, sets out the objections in the channel, and discusses them, then revises the change, withdraws it (action undo with a note), or leaves it for the human. The human may confirm or undo any tentative change.
 Other agents: suggest milestone changes to the team lead in the channel.
 

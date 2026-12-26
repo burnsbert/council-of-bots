@@ -129,11 +129,11 @@ export class ChannelTasks {
   get(channelId, id) {
     const task = this.raw(channelId, id);
     const related = task.dependsOn?.length || task.writeScopes?.length || task.covers?.length;
-    return new TaskPlan(related ? this.rows(channelId) : [task], this.runningChecks(channelId, [task])).view(task);
+    return new TaskPlan(related ? this.rows(channelId) : [task], this.runningChecks(channelId, [task]), this.channels.questions.list(channelId)).view(task);
   }
   list(channelId) {
     this.channels.channel(channelId);
-    const tasks = this.rows(channelId), plan = new TaskPlan(tasks, this.runningChecks(channelId, tasks));
+    const tasks = this.rows(channelId), plan = new TaskPlan(tasks, this.runningChecks(channelId, tasks), this.channels.questions.list(channelId));
     return tasks.map((task) => plan.view(task));
   }
   kind(value) {
@@ -189,17 +189,18 @@ export class ChannelTasks {
     let result;
     c.db.exec("SAVEPOINT channel_tasks_change");
     try {
-      const affected = ["complete", "reopen", "edit", "cancel"].includes(action) ||
+      const affected = ["complete", "reopen", "recheck", "edit", "cancel"].includes(action) ||
         (["accept", "assign"].includes(action) && task.writeScopes?.length);
       const related = affected || task.dependsOn?.length || task.writeScopes?.length || task.covers?.length;
       const rows = related ? this.rows(task.channelId) : [];
       const runs = this.runningChecks(task.channelId, [...rows, task]);
-      const previous = new TaskPlan(rows, runs);
+      const questions = c.questions.list(task.channelId);
+      const previous = new TaskPlan(rows, runs, questions);
       previous.guard(task, action, was);
       if (before) events.push(...before());
       const others = rows.filter((t) => t.id !== was).map((t) => this.renameInputs(t, was, task.id));
       if (was !== task.id) this.renameQuestions(task.channelId, was, task.id);
-      const plan = new TaskPlan([...others, task], runs);
+      const plan = new TaskPlan([...others, task], runs, was === task.id ? questions : c.questions.list(task.channelId));
       const payload = { task, note, actorId };
       if (affected) {
         const recipients = plan.affected(previous, task.id, actorId);
@@ -234,7 +235,7 @@ export class ChannelTasks {
     const given = typeof input.id === "string" ? input.id.trim() : input.id;
     const id = given == null || given === "" ? this.nextId(channelId) : this.cleanId(channelId, given);
     const kind = this.kind(input.kind), covers = this.references(channelId, "covers", input.covers, id);
-    const dependsOn = this.references(channelId, "dependsOn", input.dependsOn, id);
+    const dependsOn = this.references(channelId, "dependsOn", input.dependsOn ?? (kind === "verify" ? covers : []), id);
     const scopes = writeScopes(input.writeScopes);
     const milestoneId = this.channels.milestones.schedulable(channelId, input.milestoneId);
     if (covers.length && !CHECK_KINDS.has(kind)) fail(400, "Only review and verify tasks name the tasks they check (covers)");
@@ -266,7 +267,9 @@ export class ChannelTasks {
     const ownerOrHuman = () => { if (!human && !owner) fail(403, "Only the task owner or human can do this"); };
     const ownerOrManager = () => { if (!manager && !owner) fail(403, "Only the task owner, the team lead or the human can do this"); };
     let before = null;
-    if (terminal.has(task.status) && action !== "reopen") fail(409, "Reopen this task before changing it");
+    if (terminal.has(task.status) && !["reopen", "recheck"].includes(action)) fail(409, "Reopen this task before changing it");
+    if (!human && task.rechecking && (action === "cancel" || action === "edit"))
+      fail(403, "Only the human can change or cancel an outstanding recheck.");
     // Existing assignments can still be delegated after a promotion or mode change.
     if (["accept", "accept_handoff", "complete"].includes(action) || (owner && action === "resume"))
       this.requireWorker(channelId, actorId);
@@ -397,6 +400,7 @@ export class ChannelTasks {
           task.evidence = string(input.evidence, "Completion evidence", 8000);
           task.delivery = delivery(undefined);
         }
+        delete task.rechecking;
         task.completedAt = this.channels.now(); task.status = "completed"; task.blocker = "";
         break;
       }
@@ -405,8 +409,15 @@ export class ChannelTasks {
         if (!note) fail(400, "Explain the cancellation");
         task.status = "cancelled"; task.handoff = null;
         break;
+      case "recheck":
       case "reopen":
-        if (!human) fail(403, "Only the human can reopen completed or cancelled work");
+        if (action === "recheck") {
+          if (!manager) fail(403, "Only the lead or human can request a recheck");
+          if (!CHECK_KINDS.has(task.kind) || task.status !== "completed" ||
+              !["failed", "stale"].includes(this.get(channelId, was).readiness.state))
+            fail(409, "Only failed or outdated reviews and verifications can be rechecked.");
+          task.rechecking = { previous: task.outcome, evidence: task.evidence, requestedBy: actorId, note };
+        } else if (!human) fail(403, "Only the human can reopen completed or cancelled work");
         if (!terminal.has(task.status)) fail(409, "Task is already open");
         if (!note) fail(400, "Explain what remains to be done");
         task.status = "open"; task.assigneeId = null; task.acceptedAt = task.acceptedBy = null;
@@ -455,6 +466,6 @@ Every task has exactly one ID, unique in this channel, such as ${prefix}-7: the 
 GET ${api}/tasks/TASK_ID for its current version. POST to that URL with {"version":CURRENT_VERSION,"action":"accept"} to explicitly accept your assignment or claim an open task. Only the assignee can accept. A read receipt or message acknowledgment never accepts a task. Use action decline with note if you cannot take an assignment.
 The team lead (see Team lead below) controls the whole task list; everyone else keeps to their own tasks and tells the team lead about duplicates or stale tasks.
 Give a task a kind when one fits, with "kind" on create or edit: research, requirements, design, build, review or verify. Leave it out (or send null) when none fits. A research, requirements or design task finishes with a document: complete it with "file" (the document's path) or "fileId", and the server registers it in the Files tab. A review or verify task names the tasks it checks in "covers" (task IDs) and completes with "outcome" pass or fail plus evidence. Whoever built the work should not be the one who checks it.
-Task actions: edit (title/description/id/kind/covers/milestoneId), assign (assigneeId; only the human or the team lead can override accepted ownership, with note), block (note required), resume, handoff (to: member ID or human, note: work done, files owned, remaining steps, dependencies and evidence). The current owner stays responsible until the recipient sends accept_handoff. Only that recipient may accept_handoff or decline_handoff (note required); the owner, team lead or human may cancel_handoff. Do not start overlapping work before the handoff is accepted. Use action complete with evidence and delivery: implemented, committed, live, or not_applicable. Evidence should identify checks, artifacts, commits and remaining deployment work as applicable; do not label implemented changes as live. Owner, team lead or human may cancel with note; only the human may reopen with note. Every task change requires the current version. On 409, fetch the task and reconcile; do not blindly retry or overwrite another agent's changes.
+Task actions: edit (title/description/id/kind/covers/milestoneId), assign (assigneeId; only the human or the team lead can override accepted ownership, with note), block (note required), resume, handoff (to: member ID or human, note: work done, files owned, remaining steps, dependencies and evidence). The current owner stays responsible until the recipient sends accept_handoff. Only that recipient may accept_handoff or decline_handoff (note required); the owner, team lead or human may cancel_handoff. Do not start overlapping work before the handoff is accepted. Use action complete with evidence and delivery: implemented, committed, live, or not_applicable. Evidence should identify checks, artifacts, commits and remaining deployment work as applicable; do not label implemented changes as live. Owner, team lead or human may cancel with note; only the human may reopen with note. Use action recheck with a note as lead to reopen a failed or stale check for fresh evidence. A human-only question blocking work needs explicit approval before work can proceed. Every task change requires the current version. On 409, fetch the task and reconcile; do not blindly retry or overwrite another agent's changes.
 To explicitly acknowledge a received message without taking responsibility, POST ${api}/messages/MESSAGE_EVENT_ID/ack with {"note":"Optional clarification"}. This records only your acknowledgment, not consent, task acceptance or completion. It is idempotent. For responsibility, accept the actual task. Task and acknowledgment events appear in channel history; process them along with messages. On leave, hand off or tell the human which tasks need reassignment. An ended or archived channel keeps task history read-only.\n\n`;
 }

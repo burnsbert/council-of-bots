@@ -460,3 +460,30 @@ test("a first return visit includes the last work period; a saved visit cursor s
   const nextVisit = (await call("/periods/return?afterEventId=" + previousVisit)).data;
   assert.deepEqual(nextVisit.changes.map((change) => change.kind), ["brief"]);
 });
+
+test("human gates block actual HTTP actions, including after a negative reply, without freezing other tasks", async (t) => {
+  const { c, call, id, alice, bob } = await fixture(t);
+  c.orchestrator(id, alice.self.id);
+  const create = (key) => c.tasks.create(id, null, { id: key, title: "Publish", assigneeId: bob.self.id });
+  create("SEND"); create("FREE");
+  const ask = () => c.questions.create(id, null, { title: "Release?", prompt: "Ready?", requiresHuman: true, blocksTaskIds: ["SEND"] });
+  const question = ask();
+  const update = (action, key = "SEND") => call("/tasks/" + key, { action, version: c.tasks.get(id, key).version,
+    delivery: "implemented", evidence: "Done", ...bob.self.grant }, bob.token);
+  const answer = (q, allowWork) => call("/questions/" + q.id, { version: c.questions.get(id, q.id).version, action: "answer", text: "Decision", allowWork });
+  for (const action of ["edit", "withdraw"]) {
+    assert.equal((await call("/questions/" + question.id, { action, requiresHuman: false, version: question.version, ...alice.self.grant }, alice.token)).status, 403);
+  }
+  assert.equal((await update("accept")).status, 409);
+  assert.equal((await update("accept", "FREE")).status, 200);
+  assert.equal((await answer(question, false)).status, 200);
+  assert.deepEqual(c.tasks.get(id, "SEND").readiness.approvals, [question.id]);
+  assert.equal((await update("accept")).status, 409);
+  await answer(question, true);
+  assert.equal((await update("accept")).status, 200);
+  const late = ask();
+  await answer(late);
+  assert.equal((await update("complete")).status, 409);
+  await answer(late, true);
+  assert.equal((await update("complete")).status, 200);
+});

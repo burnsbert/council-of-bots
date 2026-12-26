@@ -50,7 +50,15 @@ export function compareResults(a, b) {
 // One index per snapshot. No derived value is written to a task or event.
 // The two path maps let a large queue look up only actual contenders.
 export class TaskPlan {
-  constructor(tasks, runs = []) {
+  constructor(tasks, runs = [], questions = []) {
+    this.approvals = new Map();
+    for (const q of questions) {
+      if (!q.requiresHuman || q.status === "withdrawn" || (q.status === "human_answered" && q.answer?.allowWork === true)) continue;
+      for (const id of q.blocksTaskIds) {
+        if (!this.approvals.has(id)) this.approvals.set(id, []);
+        this.approvals.get(id).push(q.id);
+      }
+    }
     this.tasks = new Map();
     this.order = 0;
     this.exact = new Map();
@@ -82,6 +90,8 @@ export class TaskPlan {
       this.stale.get(id).add(input);
     };
     for (const task of tasks) {
+      if (task.status === "completed" && this.approvals.has(task.id))
+        for (const id of this.approvals.get(task.id)) invalidate(task.id, id);
       if (task.status !== "completed" || (!task.dependsOn?.length && !task.covers?.length)) continue;
       for (const id of inputs(task)) {
         const previous = this.tasks.get(id);
@@ -132,6 +142,11 @@ export class TaskPlan {
       holdsScopes: current && !!task.writeScopes?.length,
     };
     if (task.status === "cancelled") return r;
+    const approvals = this.approvals.get(was);
+    if (approvals) {
+      r.approvals = approvals;
+      r.reasons.push(`Waiting for explicit human approval on ${approvals.join(", ")}. Keep unrelated work moving.`);
+    }
     if (task.status === "completed") {
       if (this.stale.has(task.id)) {
         r.state = "stale";
@@ -183,7 +198,7 @@ export class TaskPlan {
     if (starting || action === "complete" || editing) {
       // Completion also needs a current claim, including work that was blocked.
       const check = this.readiness({ ...task, status: "in_progress" }, was);
-      if (check.conflicts.length || ((!editing || changedInputs) && check.waitingOn.length))
+      if (check.conflicts.length || ((!editing || changedInputs) && (check.waitingOn.length || check.approvals)))
         fail(409, check.reasons.join(" "), { readiness: check });
     }
     if (!holding(task) || !task.dependsOn?.length) delete task.startedAfter;

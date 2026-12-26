@@ -382,3 +382,48 @@ test("the session picker can reach older sessions and return without losing proj
   assert.equal(older.newerId, newest.periods.at(-1).id);
   assert.deepEqual(older.project, newest.project);
 });
+
+test("a passing side check cannot hide a failed outcome, unfinished work or a pending recheck", (t) => {
+  const { c, id, add, member, update } = fixture(t);
+  const lead = member("Alice").self, b = member("Ben").self;
+  c.orchestrator(id, lead.id);
+  const m = c.milestones.create(id, null, { title: "Publish", outcome: "No data loss" });
+  const act = action => c.milestones.update(id, m.id, lead, { action, version: c.milestones.get(id, m.id).version, evidence: "Verified" });
+  act("start");
+  add("Core", { milestoneId: m.id, assigneeId: b.id });
+  add("Wait", { kind: "verify", covers: ["Core"], assigneeId: b.id });
+  assert.throws(() => update("Wait", b, "accept"), /unfinished/);
+  for (const key of ["Loss","Font"]) {
+    add(key, { kind: "verify", milestoneId: m.id, assigneeId: b.id });
+    update(key, b, "accept");
+    update(key, b, "complete", { outcome: key === "Loss" ? "fail" : "pass", evidence: key });
+  }
+  assert.throws(() => act("complete"), /unfinished.*failed/);
+  update("Core", b, "accept");
+  update("Core", b, "complete", { delivery: "implemented", evidence: "New implementation" });
+  assert.throws(() => act("complete"), /Loss is failed/);
+  assert.throws(() => update("Loss", b, "recheck", { note: "Retry" }), {status: 403});
+  const retry = update("Loss", lead, "recheck", { note: "Test after repair" });
+  assert.equal(retry.rechecking.evidence, "Loss");
+  assert.throws(() => update("Loss", lead, "cancel", { note: "Ignore" }), { status: 403 });
+  assert.throws(() => act("complete"), /unfinished/);
+  update("Loss", b, "accept");
+  update("Loss", b, "complete", { outcome: "pass", evidence: "Round-trip verified" });
+  assert.equal(act("complete").status, "done");
+});
+
+test("reports in the same minute stay distinct and count open questions at each stop", (t) => {
+  const { c, id, advance } = fixture(t);
+  const first = c.periods.currentId(id);
+  const q = c.questions.create(id, null, { title: "Budget", prompt: "How much?" });
+  c.periods.stop(id, { periodId: first, retro: true });
+  advance(5000);
+  c.periods.continue(id, { stoppedPeriodId: first, requestId: "next", seatIds: [] });
+  assert.equal(c.reports.metrics(id, c.periods.currentId(id)).questions.open, 1);
+  c.questions.update(id, q.id, null, { version: q.version, action: "withdraw" });
+  c.periods.stop(id, { periodId: c.periods.currentId(id), retro: true });
+  const records = c.all("SELECT * FROM channel_session_reports ORDER BY rowid");
+  assert.equal(new Set(records.map(r => r.path)).size, 2);
+  assert.equal(c.reports.write(id, first), records[0].path);
+  assert.deepEqual(records.map(r => JSON.parse(r.metrics).questions.open), [1,0]);
+});

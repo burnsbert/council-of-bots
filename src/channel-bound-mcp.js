@@ -192,7 +192,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_task_update",
     description:
-      "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. In orchestration-only mode the orchestrator must delegate every task and cannot accept or complete work. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage, except: a research, requirements or design task completes with file (the document's path) or fileId, which registers it in Files; a review or verify task completes with outcome pass or fail and evidence. Those default delivery to not_applicable. With edit, kind changes the kind (null clears it) and covers replaces the checked tasks. On 409 refresh tasks, reconcile, then retry.",
+      "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. In orchestration-only mode the orchestrator must delegate every task and cannot accept or complete work. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage, except: a research, requirements or design task completes with file (the document's path) or fileId, which registers it in Files; a review or verify task completes with outcome pass or fail and evidence. Those default delivery to not_applicable. The lead can use recheck with a note on a failed or stale check to reset that same task for fresh evidence. Explicit human approval is required on gated tasks. With edit, kind changes the kind (null clears it) and covers replaces the checked tasks. On 409 refresh tasks, reconcile, then retry.",
     schema: {
       taskId: z.string().describe("The task's ID, such as COB-7"),
       version: z.number().int().positive(),
@@ -210,6 +210,7 @@ export const channelToolDefinitions = [
         "complete",
         "cancel",
         "reopen",
+        "recheck",
       ]),
       id: z.string().optional().describe("With action edit: the task's new ID"),
       title: z.string().optional(),
@@ -271,7 +272,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_milestone_update",
     description:
-      "Change a milestone using its current version. Team lead or human: edit (title, outcome), move (before or position), start (no other may be active), complete (evidence; the latest completed verify task in it must have passed), drop (note; its unfinished tasks become unscheduled), reopen (note), undo (note; withdraws the lead's own tentative change). Other agents: object (reason) to the team lead's tentative change, or withdraw_objection. When more than half of the other agents object, the change is contested: the lead discusses the objections with the team before going on. Nothing starts the next milestone automatically. On 409 refresh and reconcile.",
+      "Change a milestone using its current version. Team lead or human: edit (title, outcome), move (before or position), start (no other may be active), complete (evidence; finish all scheduled tasks, resolve failed or stale checks and pass the latest verification), drop (note; its unfinished tasks become unscheduled), reopen (note), undo (note; withdraws the lead's own tentative change). Other agents: object (reason) to the team lead's tentative change, or withdraw_objection. When more than half of the other agents object, the change is contested: the lead discusses the objections with the team before going on. Nothing starts the next milestone automatically. On 409 refresh and reconcile.",
     schema: {
       milestoneId: z.string().describe("The milestone's ID, such as M-2"),
       version: z.number().int().positive(),

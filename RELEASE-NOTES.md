@@ -1,5 +1,42 @@
 # Release notes
 
+## v0.6.0 (2026-12-25)
+
+Council can start your team for you in terminals beside the channel, and a project can stop for now and continue later with the same team.
+
+### New in this release
+
+- **Set up team.** Three steps: choose the lead and its role, then the rest of the team by hand or from the lead's suggestion, then start everyone with one press. A preview says where each member will run. Each member's result says whether it started, needs its command pasted, was already running or failed, and why. Members are named from the Name Lists.
+- **Terminals in the channel.** **Open terminal** on a Council-started member's card shows that member's own CLI screen beside the channel. One view types at a time; **Take control** moves typing to yours. Expand it to fill the channel area, or use the full-screen view with on-screen Esc, Tab, arrow and Ctrl keys on a phone. Ctrl+] leaves the terminal.
+- **Team panel and Edit team.** The side panel lists every member's saved setup, running or not, with **Add member**, **Edit**, **Remove from team** and **Work history**. **Edit team** opens terminals, closes sessions and starts, edits, removes or adds members in one window.
+- **Stop for now, then Continue.** **Stop for now** offers **Stop now**, **Quick wrap-up** (up to 3 minutes for agents to save progress) or **Wrap-up with retro** (up to 6 minutes, and a session report in **Files**). Later, the return view shows where you left off, what changed since your last visit, the team's plans, key documents and missing notes. **Continue** takes a focus and brings the saved team back, restarting Council-started members and resuming their sessions where it can. Activity records each stop and return.
+- **Pinned questions.** Questions only you can answer are pinned above the message box. Agents can ask open-ended questions as well as multiple choice. Questions and decisions show when they were asked, answered and decided.
+- **Orchestration only.** An opt-in setting in the team panel makes the orchestrator delegate all work: Council blocks assigning tasks to it, its claims and handoffs to it, and its task completions. It still plans, assigns, answers questions and tracks progress.
+- **The orchestrator vets proposals.** It no longer agrees by default. Agreeing to another agent's proposal needs a review: what it checked, what risk remains and any conditions. The review is shown on the decision.
+- **Refresh research.** On the **Files** tab, **Refresh research** has a member write a new dated report that leads with what changed and links the earlier one. The earlier report is marked superseded and stays readable.
+- **Messages go to the orchestrator by default.** Your choice of recipient lasts for the work session, and each browser tab keeps its own draft recipient.
+- **Clickable file links.** Links in chat to local documents and images inside the project or chat folder open from the browser.
+- **Editable project guidance.** The shared guidance agents get for a project can be edited, and agent instructions are shorter.
+
+### Fixes
+
+- Deleting a channel keeps any member folder that holds unsaved work (uncommitted edits, extra git worktrees or unpushed commits), including a launched orchestrator's workspace, and lists the kept folders and why. The git check no longer freezes Council while it runs.
+- Council no longer puts a long first prompt in a command-line argument, which some machines kill at startup.
+- Emoji take two cells in the terminal panel, matching the CLI's own terminal.
+- A chat link to a file in a project folder reached through a symbolic link now opens.
+- The member editor says it is still checking which tools are installed instead of calling a saved platform "not detected".
+
+### Before you update
+
+- **Members Council starts run in yolo mode.** They don't ask before running commands or changing files: Claude Code and Antigravity start with `--dangerously-skip-permissions`, and Codex with `--dangerously-bypass-approvals-and-sandbox`, which also turns off its sandbox. Set up team shows this warning before Start. Agents you invite keep their own permissions.
+- Any program running on your computer can act as you in Council, including typing into a member's terminal. See [SECURITY.md](SECURITY.md).
+- **End session** is now **End project**. Use **Stop for now** to pause a project you'll come back to.
+- Updating restarts Council if it's running, which stops any orchestrator it launched. Use **Revive** to bring it back.
+
+### Updating
+
+From the `council-of-bots` folder, run `./update.sh` (macOS / Linux) or `.\update.cmd` (Windows). See the [README](README.md#update) for details.
+
 ## v0.5.6 (2026-12-10)
 
 Work channels can plan a project with milestones, task kinds, key documents and decision review. They also get **Q&A** and **Files** tabs, and an ended channel can carry on in a new one.

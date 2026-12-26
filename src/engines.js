@@ -520,23 +520,34 @@ export function parseAntigravityModels(output) {
 }
 export class EngineCatalog {
   constructor() {
-    this.cache = null;
-    this.loading = null;
+    this.entries = new Map();
+    this.pending = new Map();
+  }
+  // One slow CLI must not hold up an unrelated team. Share a provider probe
+  // across the quick picker, the full catalog and concurrent launch requests.
+  async lookup(id, refresh = false) {
+    if (!Object.hasOwn(engineNames, id)) return undefined;
+    if (this.pending.has(id)) return this.pending.get(id);
+    const entry = this.entries.get(id);
+    if (!refresh && entry && Date.now() - entry.at < 300000) return entry.engine;
+    if (refresh) this.entries.delete(id);
+    const request = this.discover(id);
+    this.pending.set(id, request);
+    try {
+      const engine = await request;
+      this.entries.set(id, { engine, at: Date.now() });
+      return engine;
+    } finally {
+      this.pending.delete(id);
+    }
   }
   async list(refresh = false) {
-    if (!refresh && this.cache && Date.now() - this.cache.at < 300000)
-      return this.cache.engines;
-    if (this.loading) return this.loading;
-    this.loading = Promise.all(
-      Object.keys(engineNames).map((id) => this.discover(id)),
-    );
-    try {
-      const engines = await this.loading;
-      this.cache = { at: Date.now(), engines };
-      return engines;
-    } finally {
-      this.loading = null;
-    }
+    const ids = Object.keys(engineNames);
+    const engines = await Promise.all(ids.map((id) => this.lookup(id, refresh)));
+    // A quick picker refresh can overtake a slower full discovery.
+    return Promise.all(ids.map((id, i) =>
+      this.pending.get(id) || this.entries.get(id)?.engine || engines[i],
+    ));
   }
   async discover(id) {
     let p;
@@ -795,7 +806,7 @@ export class EngineCatalog {
     }
   }
   async resolve(engine, model, effort) {
-    const found = (await this.list()).find((e) => e.id === engine);
+    const found = await this.lookup(engine);
     if (!found?.installed || found.error)
       throw new Error(found?.error || "Engine unavailable");
     if (found.auth === "required")

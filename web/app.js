@@ -1615,7 +1615,11 @@ async function select() {
   $("room-purpose-banner").hidden = true;
   $("room").hidden = !id;
   const channelId = new URLSearchParams(location.hash.slice(1)).get("channel");
-  $("welcome").hidden = !!id || !!channelId;
+  $("welcome").hidden = !!id || !!channelId || location.hash !== "#conversations";
+  $("work-home").hidden = !!id || !!channelId || !$("welcome").hidden;
+  if (!$("work-home").hidden) void channelUI.home.detect();
+  if (!$("welcome").hidden) loadEngines(false).catch(() => {});
+  $("rail").classList.remove("expanded");
   await channelUI.select(channelId);
   await lobby();
   if (generation !== loadGeneration || !id) return;
@@ -2841,6 +2845,7 @@ async function discoverEngines(refresh = false) {
       true;
   try {
     engines = (await api("/engines", refresh ? {} : undefined)).engines;
+    channelUI.home.setCatalog(engines);
     const pickDefault = (current) => {
       if (engines.find((e) => e.id === current)?.installed) return current;
       return (
@@ -3872,6 +3877,10 @@ setInterval(() => {
     refresh(roomId, loadGeneration).catch(() => {});
 }, 10000);
 
+$("nav-expand").onclick = () => {
+  $("rail").classList.toggle("expanded");
+  $("nav-expand").setAttribute("aria-expanded", String($("rail").classList.contains("expanded")));
+};
 const folderPicker = createFolderPicker({ api });
 folderPicker.attach($("project-path"), $("project-path-browse"));
 const channelUI = createChannelUI({
@@ -3895,8 +3904,6 @@ safely(async () => {
   await loadPersonas();
   loadNameLists().catch(() => {});
   await select();
-  // Quietly detect installed local CLIs for the welcome status bar.
-  loadEngines(false).catch(() => {});
 })();
 
 let restartingServer = false;

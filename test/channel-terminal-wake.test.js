@@ -47,8 +47,22 @@ async function fixture(t, { join: joinSeat = true, folder = "", codexLead = fals
     seenScreen: PROMPT.join("\n"), screenAt: clock - QUIET_MS,
     screen: { lines: () => run.shown }, shown: PROMPT, child: { write: (d) => writes.push(d) } };
   const wake = new TerminalWake(c, { screens: new Map([[seat.id, run]]) }, { now: () => clock, later: (fn) => fn() });
-  return { c, id, agentId, run, wake, writes, now: () => clock, tick: (ms = 0) => { clock += ms; wake.tick(); }, read: () => c.run("UPDATE agents SET readThrough=(SELECT MAX(id) FROM channel_events WHERE channelId=?) WHERE id=?", id, agentId) };
+  return { c, id, agentId, run, wake, writes, call, now: () => clock, tick: (ms = 0) => { clock += ms; wake.tick(); }, read: () => c.run("UPDATE agents SET readThrough=(SELECT MAX(id) FROM channel_events WHERE channelId=?) WHERE id=?", id, agentId) };
 }
+
+test("an idle terminal follows its read link to the changed brief and a released reservation", async t => {
+  const { c, id, agentId, call, writes, tick } = await fixture(t);
+  await call("/brief", { purpose: "New acceptance criterion" });
+  tick();
+  assert.equal(writes.length, 2);
+  const first = await fetch(writes[0].split(" ").at(-1));
+  assert.match(await first.text(), /updated the project brief.*work-brief/);
+  c.event(id, "work.ready", { taskIds: ["Parser"], notifyAgentIds: [agentId] });
+  tick(QUIET_MS);
+  assert.equal(writes.length, 4);
+  const next = await fetch(writes[2].split(" ").at(-1));
+  assert.match(await next.text(), /Parser.*tasks/);
+});
 
 test("an idle terminal member is woken once for something new addressed to it, with its read link", async (t) => {
   const { c, id, agentId, writes, tick, read } = await fixture(t);

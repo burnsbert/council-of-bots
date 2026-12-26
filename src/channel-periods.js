@@ -4,6 +4,8 @@ import { isAbsolute } from "node:path";
 import { fail, string } from "./store.js";
 import { retroFields, retroRequest } from "./channel-session-report.js";
 import { projectGuidance } from "./project-guidance.js";
+import { methodFor, projectMemory } from "./work-method.js";
+import { holdsReservation } from "./work-control.js";
 
 const STOP_WINDOW = 180000,
   // Stop / With Retro: wrap-up notes plus a retrospective take longer.
@@ -100,9 +102,9 @@ export class ChannelPeriods {
       null
     );
   }
-  list(channelId) {
+  list(channelId, activeOnly = false) {
     return this.channels
-      .all("SELECT * FROM channel_periods WHERE channelId=? ORDER BY startedAt DESC,rowid DESC", channelId)
+      .all(`SELECT * FROM channel_periods WHERE channelId=? ${activeOnly ? "AND endedAt IS NULL" : ""} ORDER BY startedAt DESC,rowid DESC`, channelId)
       .map((row) => ({
         ...row,
         gaps: JSON.parse(row.gaps),
@@ -134,6 +136,8 @@ export class ChannelPeriods {
       ch = c.writable(id),
       grant = this.grant(id, agentId);
     if (ch.stoppedAt != null) fail(409, sessionNotice(ch), { code: "period_stopped" });
+    if (action !== "rotation" && ch.stoppingAt == null && this.channels.rotation?.waiting(id, agentId))
+      fail(409, "This session is in a handoff. Check self.rotation in /work-brief before acting.", { code: "rotation_pending" });
     const missing = input.periodId === undefined && input.grantVersion === undefined;
     const valid =
       grant &&
@@ -156,6 +160,7 @@ export class ChannelPeriods {
         c.now() >= stop.deadlineAt ||
         !(
           action === "messages" ||
+          (action === "checks" && input.action === "finish") ||
           /^messages\/\d+\/ack$/.test(action) ||
           action === "periods/wrap-up" ||
           finalTask
@@ -361,6 +366,8 @@ export class ChannelPeriods {
         stop.periodId,
       );
       c.run("UPDATE channels SET stoppingAt=NULL,stoppedAt=?,pausedAt=NULL WHERE id=?", at, id);
+      const released = tasks.filter(holdsReservation).flatMap(t => t.writeScopes ?? []);
+      for (const event of c.tasks.releaseEvents(ch, released)) c.emit("event", event);
       // The report never holds up the stop: a failed write leaves the stop closed, without one.
       if (stop.retro) try { c.reports.write(id, stop.periodId); } catch (error) { console.error(`Session report for ${id} failed: ${error.message}`); }
       return this.stopOperation({ ...stop, closedAt: at });
@@ -521,7 +528,7 @@ export class ChannelPeriods {
       );
       if (prior) {
         if (prior.selected !== selected || prior.focus !== focus)
-          fail(409, "A different Continue operation already exists", { periodId: prior.periodId });
+          fail(409, "A different Continue operation already exists", { code: "already_continued", periodId: prior.periodId });
         return this.continueOperation(prior.periodId);
       }
       if (ch.stoppedAt == null || this.lastStop(id)?.periodId !== predecessor)
@@ -542,6 +549,7 @@ export class ChannelPeriods {
         { periodId, stoppedPeriodId: predecessor, focus, seatIds: body.seatIds },
         "human",
       );
+      c.tasks.reconcileReservations(id);
       for (const seat of seats) this.startAttempt(id, periodId, seat, requestId);
       return this.continueOperation(periodId);
     });
@@ -748,12 +756,16 @@ export class ChannelPeriods {
       periodId,
     );
     const after = last?.lastEventId ?? 0;
+    const decisions = c.decisions.list(id).filter((d) => d.status === "active");
+    const handoff = c.get("SELECT id,payload FROM channel_events WHERE channelId=? AND type='work.checkpoint' AND recipientId IS NULL ORDER BY id DESC LIMIT 1", id);
     const throughEventId = c.get("SELECT COALESCE(MAX(id),0) AS n FROM channel_events WHERE channelId=?", id).n;
     return {
       brief: ch.purpose,
       projectGuidance: projectGuidance(c.root),
       focus: c.get("SELECT focus FROM channel_periods WHERE id=?", periodId).focus,
-      decisions: c.decisions.list(id).filter((d) => d.status === "active"),
+      decisions,
+      memory: projectMemory(decisions, methodFor(c, id, ch.purpose)),
+      sharedHandoff: handoff ? { ...JSON.parse(handoff.payload), eventId: handoff.id } : null,
       questions: c.questions.list(id).filter((q) => q.status === "unanswered"),
       tasks: c.tasks.list(id).filter((t) => t.assigneeSeatId === seatId || t.handoff?.toSeatId === seatId),
       keyFiles: c.files.keyFiles(id),

@@ -34,6 +34,12 @@ export class ChannelSessionReports {
     const runs = c.all("SELECT state,agentId FROM channel_seat_runs WHERE periodId=? AND requestId IS NOT NULL AND COALESCE(reason,'')<>'Replaced by a new start'", periodId);
     const notes = c.all("SELECT note FROM channel_stop_notes WHERE periodId=?", periodId);
     const asked = count("type='question.created'"), answered = count("type='question.answered'");
+    const open = c.get(`SELECT count(*) AS n FROM (
+      SELECT json_extract(payload,'$.question.status') status,
+        row_number() OVER (PARTITION BY json_extract(payload,'$.question.id') ORDER BY id DESC) rank
+      FROM channel_events WHERE channelId=? AND id<? AND type LIKE 'question.%'
+        AND type <> 'question.working_answer_due'
+    ) WHERE rank=1 AND status='unanswered'`, channelId, to).n;
     return {
       durationMs: (stopping?.createdAt ?? c.now()) - period.startedAt,
       members: c.get("SELECT count(DISTINCT agentId) AS n FROM channel_period_bindings WHERE periodId=?", periodId).n,
@@ -41,12 +47,14 @@ export class ChannelSessionReports {
       tasks: { created: count("type='task.created'"), completed: count("type='task.complete'"), blocked: count("type='task.block'"), cancelled: count("type='task.cancel'") },
       decisions: { created: count("type='decision.created'"), revised: count("type='decision.revise'"), flagged: count("type='decision.flag'") },
       milestones: { started: count("type='milestone.started'"), completed: count("type='milestone.completed'") },
-      questions: { asked, answered, open: Math.max(0, asked - answered) },
+      questions: { asked, answered, open },
       starts: { requested: runs.length, joined: runs.filter((r) => r.agentId).length, failed: runs.filter((r) => r.state === "failed").length },
       wrapUps: { saved: notes.filter((n) => n.note).length, missing: notes.filter((n) => !n.note).length },
     };
   }
   write(channelId, periodId) {
+    const saved = this.channels.get("SELECT path FROM channel_session_reports WHERE channelId=? AND periodId=?", channelId, periodId);
+    if (saved) return saved.path;
     const c = this.channels, channel = c.channel(channelId), m = this.metrics(channelId, periodId);
     const rows = c.all("SELECT seatId,note FROM channel_stop_notes WHERE periodId=? ORDER BY rowid", periodId)
       .map((r) => ({ name: c.seats.get(channelId, r.seatId).name, note: r.note ? JSON.parse(r.note) : null }));
@@ -80,8 +88,8 @@ export class ChannelSessionReports {
     }
     const folder = join(realpathSync(c.root), "channel-files", channelId);
     mkdirSync(folder, { recursive: true });
-    const path = join(folder, `session-report-${date}.md`);
-    writeFileSync(path, lines.join("\n") + "\n");
+    const path = join(folder, `session-report-${date}-${periodId}.md`);
+    writeFileSync(path, lines.join("\n") + "\n", { flag: "wx" });
     c.run("INSERT OR REPLACE INTO channel_session_reports VALUES(?,?,?,?,?)", periodId, channelId, at, JSON.stringify(m), path);
     c.files.store(channelId, path, { title: `Session report ${date.slice(0, 10)}`, category: "report", description: "What went well and poorly in this work session, with its numbers", taskId: null, by: null, byName: "Council of Bots", publish: true });
     return path;

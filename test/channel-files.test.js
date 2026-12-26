@@ -10,6 +10,17 @@ import { once } from "node:events";
 import { channelFolder } from "../src/session-access.js";
 
 const status = (code) => (error) => error.status === code;
+const directoryLink = (target, path) => symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
+function fileLink(t, target, path) {
+  try {
+    symlinkSync(target, path, "file");
+    return true;
+  } catch (error) {
+    if (process.platform !== "win32" || error.syscall !== "symlink" || error.code !== "EPERM") throw error;
+    t.skip("Windows denied file symlink creation. Directory junction checks run separately.");
+    return false;
+  }
+}
 
 function fixture(t, { project = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "council-files-"));
@@ -80,8 +91,15 @@ test("files outside the channel folder and project folder cannot be registered o
   const secret = put(outside, "secret.md", "secret");
   assert.throws(() => files.register(id, alice, { path: secret }), status(403));
   assert.throws(() => files.register(id, alice, { path: "../../../etc/hosts" }), status(403));
-  // A link inside the folder that points out of it is refused too.
-  symlinkSync(secret, join(folder, "link.md"));
+  directoryLink(outside, join(folder, "links"));
+  assert.throws(() => files.register(id, alice, { path: "links/secret.md" }), status(403));
+  assert.equal(files.list(id).some((f) => f.path === realpathSync(secret) || f.relPath.startsWith("..")), false);
+});
+
+test("an escaping file symlink cannot be registered or discovered", (t) => {
+  const { id, files, folder, outside, put, alice } = fixture(t);
+  const secret = put(outside, "secret.md", "secret");
+  if (!fileLink(t, secret, join(folder, "link.md"))) return;
   assert.throws(() => files.register(id, alice, { path: "link.md" }), status(403));
   const listed = files.list(id);
   assert.equal(listed.some((f) => f.path === realpathSync(secret) || f.relPath.startsWith("..")), false, "an escaping link is not discovered");
@@ -95,13 +113,32 @@ test("files in the project folder may be registered and read when the channel ha
   assert.equal(files.content(id, f.id).text, "# Design");
 });
 
+test("content re-checks a registered file when a parent directory is swapped for a link", (t) => {
+  const { id, files, folder, outside, put, alice } = fixture(t);
+  const dir = join(folder, "current");
+  put(dir, "notes.md", "first");
+  const f = files.register(id, alice, { path: "current/notes.md" });
+  assert.equal(files.content(id, f.id).text, "first");
+  rmSync(dir, { recursive: true });
+  put(outside, "notes.md", "stolen");
+  directoryLink(outside, dir);
+  assert.throws(() => files.content(id, f.id), status(403));
+  rmSync(dir);
+  put(folder, "other/notes.md", "other");
+  directoryLink(join(folder, "other"), dir);
+  assert.throws(() => files.content(id, f.id), status(403));
+  rmSync(dir);
+  assert.throws(() => files.content(id, f.id), status(404));
+  assert.equal(files.list(id).find((x) => x.id === f.id).missing, true);
+});
+
 test("content re-checks the file on every read and refuses one swapped for an escaping link", (t) => {
   const { id, files, folder, outside, put, alice } = fixture(t);
   put(folder, "notes.md", "first");
   const f = files.register(id, alice, { path: "notes.md" });
   assert.equal(files.content(id, f.id).text, "first");
   rmSync(join(folder, "notes.md"));
-  symlinkSync(put(outside, "x.md", "stolen"), join(folder, "notes.md"));
+  if (!fileLink(t, put(outside, "x.md", "stolen"), join(folder, "notes.md"))) return;
   assert.throws(() => files.content(id, f.id), status(403));
   // A link to another file inside the folder is still not the file that was listed.
   rmSync(join(folder, "notes.md"));
@@ -212,7 +249,7 @@ test("a channel folder redirected elsewhere fails closed for listing, registerin
   // An agent swaps the whole channel folder for a link to another folder.
   put(outside, "notes.md", "elsewhere"); put(outside, "HANDOFF.md");
   rmSync(folder, { recursive: true });
-  symlinkSync(outside, folder);
+  directoryLink(outside, folder);
   assert.throws(() => files.list(id), status(403));
   assert.throws(() => files.findHandoffFiles(id), status(403));
   assert.throws(() => files.register(id, alice, { path: "notes.md" }), status(403));

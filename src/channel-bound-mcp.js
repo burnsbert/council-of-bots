@@ -9,6 +9,10 @@ import { fileGuidance } from "./channel-file-guidance.js";
 import { isSupportedChannelPath } from "./channel-access.js";
 import { packageVersion } from "./version.js";
 
+const schedulingFields = {
+  dependsOn: z.array(z.string()).optional().describe("Prerequisite task IDs. Wait for successful completion."),
+  writeScopes: z.array(z.string()).optional().describe("Exclusive project-relative files, directories or @resource names while accepted."),
+};
 const ACCESS_FILE_FIELD = z
   .string()
   .optional()
@@ -102,6 +106,80 @@ export const channelToolDefinitions = [
     method: "POST",
   },
   {
+    name: "channel_work_brief",
+    description: "Compact shared handoff with self.grant, self.reconnect and any self.rotation instructions. Leads also get team with current models, thinking levels, roles and workload for assignments. Does not mark messages read. Get current tasks and unread directions before working.",
+    schema: {}, action: "/work-brief", method: "GET",
+  },
+  {
+    name: "channel_set_title",
+    description: "Orchestrator only. When self.naming is present, name the channel once from the project brief. Send self.naming.titleRequestId and the current grant. Use a short, specific title without secrets.",
+    schema: { titleRequestId: z.number().int().positive(), title: z.string().min(1).max(80) },
+    action: "/title", method: "POST",
+  },
+  {
+    name: "channel_rotation",
+    description: "Invited and Council terminal members. Use self.grant and self.rotation from channel_work_brief. Report observed session compactions. For handoff, finish jobs, edits, checks and task handoffs first, then send rotationId, safe=true, summary and next. Omit secrets and DMs. Stay parked. Council closes hosted terminals only. Invited members wait for the human’s replacement or cancellation. To accept in a hosted terminal, review the handoff and assignments, then send rotationId, assignmentKey and ready=true.",
+    schema: {
+      periodId: z.string(), grantVersion: z.number().int().positive(),
+      action: z.enum(["report", "handoff", "accept"]),
+      compactions: z.number().int().nonnegative().optional().describe("Total observed in this session. Never estimate."),
+      rotationId: z.string().optional(),
+      safe: z.literal(true).optional(),
+      summary: z.string().min(1).max(1800).optional(), next: z.string().min(1).max(800).optional(),
+      evidence: z.string().max(1000).optional(), risks: z.string().max(1000).optional(),
+      assignmentKey: z.string().optional(), ready: z.literal(true).optional(),
+    },
+    action: "/rotation",
+  },
+  {
+    name: "channel_method",
+    description: "Lead only. Refine the shared method from channel_work_brief.memory.method. Use its eventId as after. Omitted fields persist. Capture discoveries and rejected approaches in lessons. No private text.",
+    schema: {
+      after: z.number().int().nonnegative(), mode: z.enum(["auto","general","software","ios","research","design","incident"]).optional(),
+      target: z.string().max(400).optional(), approach: z.string().max(600).optional(), quick: z.string().max(400).optional(),
+      integrated: z.string().max(500).optional(), lessons: z.string().max(1600).optional(),
+      budgetMinutes: z.number().int().min(0).max(10080).nullable().optional(),
+    },
+    action: "/method",
+  },
+  {
+    name: "channel_checkpoint",
+    description: "Lead only. Save a rolling, public handoff. Use the latest work brief's checkpoint.eventId as after, or 0 for the first. Never include DMs or secrets.",
+    schema: { after: z.number().int().nonnegative(), summary: z.string(), next: z.string(), risks: z.string().optional() },
+    action: "/checkpoint",
+  },
+  {
+    name: "channel_plan",
+    description: "Lead only. Create up to 16 related tasks together or none. Reference earlier tasks by $ref in dependsOn and covers. Checks default to waiting on covers. Assignees still accept explicitly.",
+    schema: {
+      tasks: z.array(z.object({
+        ...schedulingFields, ref: z.string().optional(), id: z.string().optional(),
+        title: z.string(), description: z.string().optional(), assigneeId: z.string().optional(),
+        kind: z.enum(["research","requirements","design","build","review","verify"]).optional(),
+        covers: z.array(z.string()).optional(), milestoneId: z.string().optional(),
+      })).min(1).max(16),
+    },
+    action: "/plan",
+  },
+  {
+    name: "channel_checks",
+    description: "List running and recent expensive checks and evidence. Verify the exact revision and environment before reuse.",
+    schema: { before: z.number().int().positive().optional().describe("Use the previous page's before ID for older results") },
+    action: (a) => a.before ? `/checks?before=${a.before}` : "/checks", method: "GET",
+  },
+  {
+    name: "channel_check",
+    description: "Reserve an expensive check before running (name, resource, revision identifying code and environment, repeatReason for repeats). Finish by runId with outcome and evidence. This tool does not execute tests or stop processes.",
+    schema: {
+      action: z.enum(["start","finish"]), name: z.string().optional(), resource: z.string().optional(),
+      justification: z.string().max(400).optional().describe("What justifies a run beyond the session budget"),
+      confirmedStopped: z.boolean().optional().describe("Lead only for cancelling an orphaned run after observing external job exit"),
+      revision: z.string().max(160).optional(), repeatReason: z.string().max(400).optional(), runId: z.number().int().positive().optional(),
+      outcome: z.enum(["pass","fail","cancelled"]).optional(), evidence: z.string().optional(),
+    },
+    action: "/checks",
+  },
+  {
     name: "channel_tasks",
     description:
       "Read shared tasks and their versions. Reading does not accept an assignment.",
@@ -114,6 +192,7 @@ export const channelToolDefinitions = [
     description:
       "Create a shared task; assignment awaits the assignee's explicit acceptance. Do not copy private messages into tasks. Every task has exactly one ID, unique in this channel: leave id out to get the next number under the prefix set in Settings, or pass one that follows this project's own naming convention, such as a ticket ID. Never put an ID, step number or plan code in the title. Give a kind when one fits: research, requirements or design tasks finish with a document; review or verify tasks name the tasks they check in covers and finish with a pass or fail; build is everything else that produces the product. Leave kind out when none fits.",
     schema: {
+      ...schedulingFields,
       kind: z.enum(["research", "requirements", "design", "build", "review", "verify"]).nullable().optional().describe("What kind of work this is; leave it out (or null) when none fits"),
       covers: z.array(z.string()).optional().describe("Review and verify tasks only: the IDs of the tasks being checked"),
       milestoneId: z.string().optional().describe("The planned or active milestone it belongs to, such as M-2"),
@@ -132,7 +211,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_task_update",
     description:
-      "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. In orchestration-only mode the orchestrator must delegate every task and cannot accept or complete work. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage, except: a research, requirements or design task completes with file (the document's path) or fileId, which registers it in Files; a review or verify task completes with outcome pass or fail and evidence. Those default delivery to not_applicable. With edit, kind changes the kind (null clears it) and covers replaces the checked tasks. On 409 refresh tasks, reconcile, then retry.",
+      "Change a task using its current version. Only assignee may accept; only handoff recipient may accept_handoff. The team lead (the orchestrator, or the oldest agent when there is none) controls any task: edit, block, resume, complete, cancel, reassign with a note, cancel_handoff. In orchestration-only mode the orchestrator must delegate every task and cannot accept or complete work. Handoffs retain the old owner until accepted. Completion requires evidence and delivery stage, except: a research, requirements or design task completes with file (the document's path) or fileId, which registers it in Files; a review or verify task completes with outcome pass or fail and evidence. Those default delivery to not_applicable. The lead can use recheck with a note on a failed or stale check to reset that same task for fresh evidence. On recheck, covers adds repair task IDs and preserves earlier subjects. Explicit human approval is required on gated tasks. With edit, kind changes the kind (null clears it) and covers replaces the checked tasks. On 409 refresh tasks, reconcile, then retry.",
     schema: {
       taskId: z.string().describe("The task's ID, such as COB-7"),
       version: z.number().int().positive(),
@@ -150,6 +229,7 @@ export const channelToolDefinitions = [
         "complete",
         "cancel",
         "reopen",
+        "recheck",
       ]),
       id: z.string().optional().describe("With action edit: the task's new ID"),
       title: z.string().optional(),
@@ -161,6 +241,7 @@ export const channelToolDefinitions = [
       delivery: z
         .enum(["implemented", "committed", "live", "not_applicable"])
         .optional(),
+      ...schedulingFields,
       kind: z.enum(["research", "requirements", "design", "build", "review", "verify"]).nullable().optional().describe("What kind of work this is; leave it out (or null) when none fits"),
       covers: z.array(z.string()).optional(),
       outcome: z.enum(["pass", "fail"]).optional().describe("Completing a review or verify task: did the work pass?"),
@@ -210,7 +291,7 @@ export const channelToolDefinitions = [
   {
     name: "channel_milestone_update",
     description:
-      "Change a milestone using its current version. Team lead or human: edit (title, outcome), move (before or position), start (no other may be active), complete (evidence; the latest completed verify task in it must have passed), drop (note; its unfinished tasks become unscheduled), reopen (note), undo (note; withdraws the lead's own tentative change). Other agents: object (reason) to the team lead's tentative change, or withdraw_objection. When more than half of the other agents object, the change is contested: the lead discusses the objections with the team before going on. Nothing starts the next milestone automatically. On 409 refresh and reconcile.",
+      "Change a milestone using its current version. Team lead or human: edit (title, outcome), move (before or position), start (no other may be active), complete (evidence; finish all scheduled tasks, resolve failed or stale checks and pass the latest verification), drop (note; its unfinished tasks become unscheduled), reopen (note), undo (note; withdraws the lead's own tentative change). Other agents: object (reason) to the team lead's tentative change, or withdraw_objection. When more than half of the other agents object, the change is contested: the lead discusses the objections with the team before going on. Nothing starts the next milestone automatically. On 409 refresh and reconcile.",
     schema: {
       milestoneId: z.string().describe("The milestone's ID, such as M-2"),
       version: z.number().int().positive(),
@@ -394,6 +475,12 @@ export const channelToolDefinitions = [
     },
     action: (a) => `/files/${a.fileId}`,
     method: "POST",
+  },
+  {
+    name: "channel_period_check",
+    description: "Before a costly or external stage, verify your original work grant is still active. Stop on error.",
+    schema: { periodId: z.string(), grantVersion: z.number().int().positive() },
+    action: "/periods/check",
   },
   {
     name: "channel_period_wrap_up",

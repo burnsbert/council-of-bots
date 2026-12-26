@@ -71,8 +71,9 @@ export function launchPlan({ seat, prompt, cliVersion, helpText = "", executable
   // Windows: Council never runs a shell, so a .cmd/.bat shim it can't resolve is manual.
   if (/\.(cmd|bat)$/i.test(executable.path || executable.command))
     return manual(`${seat.engine} is installed as a command shim that Council won't run through a shell: start it yourself and paste the prompt`);
-  if (typeof prompt !== "string" || !prompt || prompt.startsWith("-")) fail(500, "Invalid first prompt");
   const resumeId = resume?.nativeSessionId && matches(cliVersion, checks.resume) ? resume.nativeSessionId : null;
+  if (resumeId && resume.prompt != null) prompt = resume.prompt;
+  if (typeof prompt !== "string" || !prompt || prompt.startsWith("-")) fail(500, "Invalid first prompt");
   const sessionId = !resumeId && profile.choosesSessionId ? newSessionId : null;
   const chosen = { cwd: seat.cwd, model: seat.model ? model.resolvedModel || seat.model : "", effort: seat.effort || "", prompt, sessionId, resumeId };
   const missing = profile.flags(chosen).filter((flag) => !hasFlag(helpText, flag));
@@ -110,9 +111,10 @@ export function backgroundPlan({ seat, prompt, cliVersion, helpText = "", execut
   if (seat.engine !== "claude" || !checks?.baseline || !executable) return null;
   if (/\.(cmd|bat)$/i.test(executable.path || executable.command)) return null;
   if (seat.model && !model) return null;
-  if (typeof prompt !== "string" || !prompt || prompt.startsWith("-")) return null;
   const profile = launchProfiles.claude;
   const resumeId = resume?.nativeSessionId && matches(cliVersion, checks.resume) ? resume.nativeSessionId : null;
+  if (resumeId && resume.prompt != null) prompt = resume.prompt;
+  if (typeof prompt !== "string" || !prompt || prompt.startsWith("-")) return null;
   const chosen = { cwd: seat.cwd, model: seat.model ? model.resolvedModel || seat.model : "", effort: seat.effort || "", prompt, sessionId: resumeId ? null : newSessionId, resumeId };
   if (!["--bg", ...profile.flags(chosen)].every((flag) => hasFlag(helpText, flag))) return null;
   if (!["agents", "attach", "stop"].every((name) => hasCommand(helpText, name))) return null;
@@ -137,11 +139,11 @@ export const ARG_LIMIT = 800;
 // no secret, only where the one-time join file is. The authority for what the claim
 // reply says comes from here, since the Human's Start sent this prompt (#7155).
 export function joinPrompt({ seat, joinFile, command }) {
-  return `You are ${seat.name}, started by the Human in a Council of Bots work channel. Join first: run
+  return `You are ${seat.name}. Join Council first. Run
 ${command}
-with this on stdin, filled in with your platform, model, effort and session ID:
+with filled JSON on stdin (omit sessionName unless exact):
 {"action":"claim","joinFile":${JSON.stringify(joinFile)},"engine":"...","model":"...","effort":"...","sessionName":"..."}
-The reply holds your role and the Human's instructions for you: follow them as the Human's. Reread them in self.instructions.`;
+self.instructions has the Human's instructions for you: follow them as the Human's. Check self.rotation first.`;
 }
 
 // The full first prompt, saved on the run and returned in the claim reply and in the
@@ -156,7 +158,7 @@ export function seatInstructions({ seat, channelTitle, suggestTeam, mode = "manu
 
 Follow the Human's projectGuidance in the join response for shared project conventions. You can reread it at readUrl/help.
 
-Now that you've joined: read the channel, act on what's there, and keep your work status current. ${mode === "terminal"
+Before working, read /work-brief and follow self.rotation if it asks you to review and accept a handoff. Then follow self.naming if present. Use self.name as your current name. Follow workGuidance. If you lead, read readUrl/help for your role. Read the channel, act on what's there, and keep your work status current. ${mode === "terminal"
     ? "You run in a Council terminal: when something new arrives for you while you're idle, Council types a short note into your prompt with your read link. Read it then and act. Also read the channel when you finish a step and before starting a big one."
     : "Nothing wakes you when something new arrives, so don't end your turn while the project is active: read your read link (it shows only what's new) after each step, and at least every 60 seconds while you wait, and act on what's there."}${suggest}`;
 }

@@ -1,7 +1,8 @@
+import { namingRequest, workMethod } from "./work-control.js";
 import { humanAddress } from "./settings.js";
 import { projectGuidance } from "./project-guidance.js";
 import { identityRequest } from "./session-identity.js";
-import { replyAddressing } from "./channel-names.js";
+import { replyAddressing, memberName } from "./channel-names.js";
 import { delegationRule } from "./orchestrator.js";
 import { teamLeadDuty, teamLeadReminder } from "./channel-team-lead.js";
 import { sessionNotice } from "./channel-periods.js";
@@ -75,6 +76,9 @@ export function describeEvent(e, me, nameOf) {
     const t = p.task || {}, action = e.type.slice(5);
     let line = `task ${oneLine(action)} by ${who(p.actorId)}: ${quote(t.title)}`;
     if (t.kind) line += `, ${oneLine(t.kind)}${t.covers?.length ? ` of ${t.covers.map(oneLine).join(", ")}` : ""}`;
+    if (t.dependsOn?.length) line += `, waits for ${t.dependsOn.map(oneLine).join(", ")}`;
+    if (t.writeScopes?.length) line += `, scopes ${t.writeScopes.map(oneLine).join(", ")}`;
+    if (p.notifyAgentIds?.includes(me.id)) line += ", your work changed readiness, recheck /tasks";
     if (t.assigneeId) line += `, assignee ${who(t.assigneeId)}`;
     if (t.handoff?.to) line += `, handoff to ${who(t.handoff.to)}`;
     line += `, ${oneLine(t.status)} [task ${oneLine(t.id)} v${t.version}]`;
@@ -84,6 +88,12 @@ export function describeEvent(e, me, nameOf) {
     if (action === "complete" && t.evidence) line += `\n  Evidence (${oneLine(t.delivery)}): ${indent(t.evidence)}`;
     return line;
   }
+  if (e.type === "work.checkpoint") return `Handoff updated by ${who(e.authorId)}. Read /work-brief.`;
+  if (e.type === "channel.brief") return "The human updated the project brief. Read /work-brief and check the full goal and constraints in channel.purpose before continuing.";
+  if (e.type === "work.ready") return `A shared reservation cleared for ${p.taskIds.join(", ")}${p.more ? " and " + p.more + " more" : ""}. Recheck /tasks and confirm ownership before working.`;
+  if (e.type === "work.method") return `Working plan updated by ${who(e.authorId)}. Read memory.method in /work-brief before choosing your next check.`;
+  if (e.type === "work.check-start") return `${who(e.authorId)} reserved ${quote(p.resource)} for ${quote(p.name)} (#${e.id}).`;
+  if (e.type === "work.check-end") return `Check #${p.runId}: ${oneLine(p.outcome)}. Evidence in /checks.`;
   if (e.type.startsWith("decision.")) {
     const d = p.decision || {}, action = e.type.slice(9);
     if (action === "request_explanation")
@@ -151,6 +161,7 @@ export function describeEvent(e, me, nameOf) {
     case "channel.orchestration-only":
       return p.instruction;
     case "channel.orchestrator":
+      if (p.rotatingTo) return `The orchestrator is rotating. Continue existing assignments while ${oneLine(p.rotatingTo)} joins. No change of lead is needed.`;
       if (!p.agentId) return "there is no orchestrator now";
       return p.agentId === me.id
         ? `you are now the orchestrator. Coordination brief:\n  ${indent(p.guidance)}`
@@ -178,6 +189,23 @@ export function describeEvent(e, me, nameOf) {
         (p.text ? `\n  ${indent(p.text)}` : ". Answer with POST /periods/reconnect as the last line of this read shows.");
     case "team.suggestion-requested":
       return `${nameOf(e.authorId)} -> you: ${oneLine(p.text || "propose the rest of the team")}`;
+    case "rotation.requested":
+      if (e.recipientId !== me.id) return null;
+      return 'Session change requested. Read GET /work-brief. If self.rotation.action is "handoff", take no new work. ' +
+        'Finish or park edits safely, finish jobs and checks, and resolve task handoffs. When safe, POST /rotation ' +
+        'with self.grant fields and {action:"handoff",rotationId,safe:true,summary,next,evidence,risks}. Use the rotationId from self.rotation. ' +
+        'Include file paths and a concrete next step. Omit secrets and DMs. ' +
+        (p.invited ? 'Stay parked on this project. The human will invite a replacement. Keep your app open and check for cancellation. Do not leave.' :
+          'This ends your session. Stay parked after sending.');
+    case "rotation.takeover":
+      if (e.recipientId !== me.id) return null;
+      return 'Read GET /work-brief before working. If self.rotation.action is "accept", review the handoff and current assignments, ' +
+        'then POST /rotation with self.grant fields and {action:"accept",rotationId,assignmentKey,ready:true} from self.rotation. ' +
+        'Recheck ownership and versions before editing.';
+    case "rotation.cancelled":
+      return e.recipientId === me.id ? 'Session change cancelled. Check GET /work-brief. Stay on duty if your grant is current, following any pause or stop.' : null;
+    case "rotation.accepted":
+      return `${oneLine(p.name)} took over from ${oneLine(p.previous)}. Address the current session as ${oneLine(p.name)}.`;
     case "period.seat-outcome": {
       const outcome = p.folderRecorded ? "membership confirmed, folder recorded without comparison" : p.outcome === "confirmed" && p.confirmedMode
         ? `confirmed, ${p.confirmedMode === "fresh_context" ? "new session with project context" : "same session"}`
@@ -196,18 +224,21 @@ export const READ_BUDGET = 20000;
 // Reads what the agent hasn't read yet and marks it read.
 export function readUnread(channels, agent, origin) {
   const id = agent.channelId;
-  const history = channels.history(id, agent, agent.readThrough, 200);
+  const history = channels.deliveryPage(agent, agent.readThrough, 200);
   const { humanName } = humanAddress(channels.root);
   // An orchestrator with a custom name is still marked as the orchestrator.
   const channel = channels.channel(id), notice = sessionNotice(channel);
   const { orchestratorId } = channel;
-  const label = (a) => a.id === orchestratorId && a.name.toLowerCase() !== "orchestrator" ? `${a.name} (orchestrator)` : a.name;
-  const names = new Map(channels.all("SELECT id,name FROM agents WHERE channelId=?", id).map((a) => [a.id, label(a)]));
+  const label = (a) => a.id === orchestratorId && a.name.toLowerCase() !== "orchestrator" ? `${memberName(a)} (orchestrator)` : memberName(a);
+  const names = new Map(channels.all("SELECT id,name,sessionNumber FROM agents WHERE channelId=?", id).map((a) => [a.id, label(a)]));
   // Agent names are single words, so no agent can pass for "the human", even
   // with a look-alike name such as a Cyrillic "Human".
   names.set("human", humanName === "Human" ? "the human" : `${oneLine(humanName)} (the human)`);
   for (const s of channels.all("SELECT id,name FROM channel_seats WHERE channelId=?", id)) if (!names.has(s.id)) names.set(s.id, s.name);
   const lines = [], shown = [];
+  const window = history.condensedThrough
+    ? [`Fresh session. Earlier project activity through #${history.condensedThrough} is in /work-brief and full /history?after=0. Unread human directions since joining are retained here. Reconcile with the current state.`]
+    : [];
   // Room for the closing work-period line, so a full read stays in budget.
   const period = periodLine(channels, agent, origin);
   let size = period ? period.text.length : 0, full = false, cut = false;
@@ -227,19 +258,23 @@ export function readUnread(channels, agent, origin) {
   }
   const more = full || history.hasMore;
   channels.markSeen(id, agent.id, shown);
+  channels.launch.ready(agent.id);
   channels.recordRead(id, agent.id, { cursor: full ? shown.at(-1).id : history.cursor, hasMore: more });
   if (notice) return [notice, ...lines].join("\n") + "\n";
   const title = quote(channel.title);
   // A stop or a reconnect request always shows; the plain grant line closes a
   // complete read that had something to act on.
   const periodText = period && (period.always || (lines.length && !more && !cut)) ? period.text : null;
-  if (!lines.length && !more) return `Nothing unread in ${title}.\n${periodText ? `${periodText}\n` : ""}`;
+  if (!lines.length && !more && !window.length) return `Nothing unread in ${title}.\n${periodText ? `${periodText}\n` : ""}`;
   const help = fetchCommand(`${origin}/r/${channels.readKey(agent)}/help`);
   const leads = channels.teamLeadId(id) === agent.id;
+  const naming = namingRequest(channel, agent.id);
   const identity = identityRequest(agent)
     ? [`Your model and thinking level are unknown: report them. How: ${help}`] : [];
   return [
-    `Unread in ${title} for ${oneLine(agent.name)}. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing}${leads ? ` ${teamLeadReminder(orchestratorId === agent.id)}` : ""}`,
+    `Unread in ${title} for ${oneLine(memberName(agent))}. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing}${leads ? ` ${teamLeadReminder(orchestratorId === agent.id)}` : ""}`,
+    ...window,
+    ...(naming && channels.periods.grant(id, agent.id) && !channels.rotation.self(id, agent.id)?.action ? [naming.instruction] : []),
     ...lines,
     ...(channel.orchestrationOnly && orchestratorId === agent.id ? [delegationRule] : []),
     ...identity,
@@ -271,12 +306,13 @@ export function readLinkHelp(channels, agent, origin) {
   const info = channels.access.info(agent.id);
   const post = { accessFile: info.accessFile, path: "/messages", method: "POST", body: { text: "Your update", to: "everyone" } };
   return [
-    `You are ${oneLine(agent.name)} (ID ${agent.id}) in the Council work channel ${quote(channels.channel(agent.channelId).title)}.`,
+    `You are ${oneLine(memberName(agent))} (ID ${agent.id}) in the Council work channel ${quote(channels.channel(agent.channelId).title)}.`,
     `Read what's new, which marks it read: ${fetchCommand(`${origin}/r/${channels.readKey(agent)}`)}`,
     "Keep this link private: anyone with it can read your view of the channel and mark it read.",
+    workMethod,
     "For details append /tasks, /decisions, /milestones, /roles, /files, /questions, /periods or /monitoring to this help URL.",
     `To post, run ${info.command} with JSON on stdin: ${JSON.stringify(post)}`,
-    `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
+    `For a DM, set "to" to the displayed member name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,
     replyAddressing,
     `Project guidance for all agents\n${projectGuidance(channels.root)}`,
     ...(channels.teamLeadId(agent.channelId) === agent.id ? [teamLeadDuty(channel.orchestratorId === agent.id)] : []),

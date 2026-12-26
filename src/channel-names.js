@@ -1,5 +1,11 @@
 import { readFileSync, readdirSync } from "node:fs";
 
+// The seat and editable first name stay stable. A fresh context gets a separate
+// membership, so earlier messages keep their original author.
+export function memberName({ name, baseName, sessionNumber }) {
+  return sessionNumber > 1 ? `${baseName ?? name}-${sessionNumber}` : name;
+}
+
 // Slot A-L is independent of platform. These names identify work sessions,
 // not personas, and are distinct across platforms and the default library.
 // The orchestrator doesn't hold a slot, so it doesn't count toward the limit.

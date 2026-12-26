@@ -22,6 +22,27 @@ async function fixture(t) {
   t.after(async () => { await app.close(); rmSync(root, { recursive: true, force: true }); });
   const c = app.channels, project = join(root, "project");
   mkdirSync(project);
+  // These tests deliberately send malformed and repeated HTTP claims. On
+  // Windows the file contains DPAPI ciphertext, not the value for the wire.
+  // Retain only this fixture's generated test inputs in memory, keyed by the
+  // exact encoded value saved on disk. The claimSeat test below exercises
+  // real protected file decoding without this stand-in.
+  const claims = new Map(), write = c.launch.writeJoinFile.bind(c.launch);
+  c.launch.writeJoinFile = async (channelId, run, claim) => {
+    const file = await write(channelId, run, claim);
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    if (process.platform === "win32") {
+      assert.equal(saved.protection, "dpapi-current-user");
+      assert.ok(saved.claim && !JSON.stringify(saved).includes(claim));
+    } else {
+      assert.equal(saved.protection, "owner-only-file");
+      assert.equal(statSync(file).mode & 0o777, 0o600, "owner-only on macOS and Linux");
+      assert.ok(saved.claim === claim);
+    }
+    claims.set(saved.claim, claim);
+    return file;
+  };
+  const fileClaim = (file) => claims.get(JSON.parse(readFileSync(file, "utf8")).claim);
   const id = c.create({ title: "Claims", projectPath: project }).channel.id;
   async function call(path, body, token = app.control) {
     const response = await fetch(app.url + "/api/channels/" + id + path, {
@@ -32,27 +53,26 @@ async function fixture(t) {
     return { status: response.status, data: await response.json() };
   }
   const seat = (await call("/seats", { name: "Ada", engine: "claude", model: "opus" })).data;
-  return { root, app, c, id, call, seat, project };
+  return { root, app, c, id, call, seat, project, fileClaim };
 }
 const claimBody = (start, over = {}) => ({ startId: start.startId, claim: start.claim, engine: "claude_code", model: "claude-opus-5-5", effort: "high", sessionName: "sess-1", ...over });
 
 test("a reserved run is claimed once: a new member bound to the seat, its access file written by the server, the join file gone", async (t) => {
-  const { c, id, call, seat } = await fixture(t);
+  const { c, id, call, seat, fileClaim } = await fixture(t);
   const start = await c.launch.reserve(id, seat.id, { requestId: "r1", cliVersion: "2.1.345" });
   assert.equal(start.startId.length, 36);
   const joinFile = start.joinFile;
   assert.ok(joinFile.includes(join("session-access", "pending")));
-  assert.equal(statSync(joinFile).mode & 0o777, 0o600, "owner-only on macOS and Linux");
   const saved = JSON.parse(readFileSync(joinFile, "utf8"));
+  const claim = fileClaim(joinFile);
   assert.equal(saved.startId, start.startId);
-  assert.equal(saved.protection, "owner-only-file");
   const run = c.get("SELECT * FROM channel_seat_runs WHERE id=?", start.startId);
   assert.equal(run.agentId, null);
   assert.equal(run.state, "starting");
-  assert.notEqual(run.claimHash, saved.claim, "only a hash of the claim is stored");
+  assert.ok(run.claimHash && run.claimHash !== claim, "only a hash of the claim is stored");
   assert.equal(c.seats.get(id, seat.id).agentId, null);
 
-  const claimed = await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim: saved.claim }, { actualCwd: seat.cwd }), null);
+  const claimed = await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim }, { actualCwd: seat.cwd }), null);
   assert.equal(claimed.status, 201, JSON.stringify(claimed.data));
   assert.equal(claimed.data.token, undefined, "the token never leaves the server");
   const member = claimed.data.self;
@@ -69,15 +89,15 @@ test("a reserved run is claimed once: a new member bound to the seat, its access
   assert.equal(after.readyAt, null);
   assert.equal(c.seats.get(id, seat.id).agentId, member.id);
 
-  const again = await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim: saved.claim }, { actualCwd: seat.cwd }), null);
+  const again = await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim }, { actualCwd: seat.cwd }), null);
   assert.equal(again.status, 409, "single use");
 });
 
 test("the claim checks the secret, the engine, the folder, the seat and expiry, and Renew keeps the same run", async (t) => {
-  const { c, id, call, seat, root, app } = await fixture(t);
+  const { c, id, call, seat, root, app, fileClaim } = await fixture(t);
   // A Council terminal start: a second Start is refused (an unused paste-a-command one is replaced instead).
   const start = await c.launch.reserve(id, seat.id, { requestId: "r1", mode: "terminal" });
-  const claim = JSON.parse(readFileSync(start.joinFile, "utf8")).claim;
+  const claim = fileClaim(start.joinFile);
   const ok = { ...start, claim };
   const refused = async (seatId, body) => { const r = await call(`/seats/${seatId}/claim`, body, null); return `${r.status} ${r.data.code}`; };
   assert.equal(await refused(seat.id, claimBody({ ...start, claim: "0".repeat(64) }, { actualCwd: seat.cwd })), "403 claim_invalid");
@@ -96,8 +116,8 @@ test("the claim checks the secret, the engine, the folder, the seat and expiry, 
   const renewed = await call(`/seats/${seat.id}/renew-claim`, { startId: start.startId }, app.browserToken);
   assert.equal(renewed.status, 200);
   assert.equal(renewed.data.startId, start.startId);
-  const fresh = JSON.parse(readFileSync(start.joinFile, "utf8")).claim;
-  assert.notEqual(fresh, claim);
+  const fresh = fileClaim(start.joinFile);
+  assert.ok(fresh && fresh !== claim);
   assert.equal((await call(`/seats/${seat.id}/claim`, claimBody(ok, { actualCwd: seat.cwd }), null)).status, 403, "the old secret is spent");
   assert.equal((await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim: fresh }, { actualCwd: seat.cwd }), null)).status, 201);
   assert.equal((await call(`/seats/${seat.id}/renew-claim`, { startId: start.startId }, app.browserToken)).status, 409, "nothing to renew once claimed");
@@ -116,10 +136,8 @@ test("an agent cannot renew; the first history read marks the run ready; the hel
   assert.ok(c.get("SELECT readyAt FROM channel_seat_runs WHERE id=?", start.startId).readyAt);
 });
 
-const fileClaim = (file) => JSON.parse(readFileSync(file, "utf8")).claim;
-
 test("a failed access-file write keeps the claimed member and the same claim delivers again; join-file cleanup can't fail a claim", async (t) => {
-  const { c, id, call, seat } = await fixture(t);
+  const { c, id, call, seat, fileClaim } = await fixture(t);
   const start = await c.launch.reserve(id, seat.id, { requestId: "d1" });
   const body = claimBody({ ...start, claim: fileClaim(start.joinFile) }, { actualCwd: seat.cwd });
   const remember = c.access.remember.bind(c.access);
@@ -141,7 +159,7 @@ test("a failed access-file write keeps the claimed member and the same claim del
 });
 
 test("renewals are serialized per run, and a failed join-file write leaves the previous claim usable", async (t) => {
-  const { c, id, call, seat, app } = await fixture(t);
+  const { c, id, call, seat, app, fileClaim } = await fixture(t);
   const start = await c.launch.reserve(id, seat.id, { requestId: "n1" });
   const before = fileClaim(start.joinFile);
   const write = c.launch.writeJoinFile.bind(c.launch);
@@ -149,7 +167,7 @@ test("renewals are serialized per run, and a failed join-file write leaves the p
   const failed = await call(`/seats/${seat.id}/renew-claim`, { startId: start.startId }, app.browserToken);
   assert.equal(failed.status, 500);
   c.launch.writeJoinFile = write;
-  assert.equal(fileClaim(start.joinFile), before);
+  assert.ok(fileClaim(start.joinFile) === before);
   let calls = 0;
   c.launch.writeJoinFile = async (...args) => { const slow = calls++ === 0; await new Promise((r) => setTimeout(r, slow ? 60 : 0)); return write(...args); };
   const both = await Promise.all([1, 2].map(() => call(`/seats/${seat.id}/renew-claim`, { startId: start.startId }, app.browserToken)));
@@ -169,7 +187,7 @@ test("renewals are serialized per run, and a failed join-file write leaves the p
 });
 
 test("a claim on the orchestrator lead seat appoints the orchestrator under the Settings name in the same transaction", async (t) => {
-  const { c, id, call, root } = await fixture(t);
+  const { c, id, call, root, fileClaim } = await fixture(t);
   const lead = (await call("/seats", { name: "Lead", engine: "claude" })).data;
   c.run("UPDATE channel_seats SET leadKind='orchestrator' WHERE id=?", lead.id);
   c.run("UPDATE channels SET leadSeatId=? WHERE id=?", lead.id, id);
@@ -183,7 +201,7 @@ test("a claim on the orchestrator lead seat appoints the orchestrator under the 
 });
 
 test("the reported native ID is compared with the one requested, and a Continue claim settles its attempt", async (t) => {
-  const { c, id, call, seat } = await fixture(t);
+  const { c, id, call, seat, fileClaim } = await fixture(t);
   const other = (await call("/seats", { name: "Ben", engine: "claude" })).data;
   const wanted = "11111111-2222-4333-8444-555555555555";
   const resumed = await c.launch.reserve(id, seat.id, { requestId: "m1", launchMode: "resume", requestedNativeId: wanted });
@@ -215,12 +233,12 @@ test("engines match by known alias or by exact ID, never because both are unknow
 });
 
 test("a seat Council starts keeps the platform, model and thinking level the Human chose; the member shows the level it was started with", async (t) => {
-  const { c, id, call } = await fixture(t);
+  const { c, id, call, fileClaim } = await fixture(t);
   const seat = (await call("/seats", { name: "Lead", engine: "claude", model: "haiku", effort: "low" })).data;
   const start = await c.launch.reserve(id, seat.id, { requestId: "r-low", cliVersion: "2.1.345" });
-  const saved = JSON.parse(readFileSync(start.joinFile, "utf8"));
+  const claim = fileClaim(start.joinFile);
   // Claude can't see its own thinking level, so it reports "default"; Council passed --effort low.
-  const claimed = await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim: saved.claim }, { model: "Haiku 5.5 (claude-haiku-5-5)", effort: "default", actualCwd: seat.cwd }), null);
+  const claimed = await call(`/seats/${seat.id}/claim`, claimBody({ ...start, claim }, { model: "Haiku 5.5 (claude-haiku-5-5)", effort: "default", actualCwd: seat.cwd }), null);
   assert.equal(claimed.status, 201, JSON.stringify(claimed.data));
   const memberId = claimed.data.self.id;
   assert.equal(c.agent(id, memberId).effort, "low", "the member shows the level Council started it with");

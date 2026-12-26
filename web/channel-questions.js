@@ -154,7 +154,16 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
     submit.type = "submit";
     const error = node("p", "", "channel-help");
     error.setAttribute("role", "alert");
-    controls.append(label, submit);
+    controls.append(label);
+    const disposition = question.requiresHuman && question.blocksTaskIds.length ? node("select") : null;
+    if (disposition) {
+      const choice = node("label", "Permission for " + question.blocksTaskIds.join(", "));
+      disposition.required = true;
+      disposition.append(new Option("Choose what happens next", ""), new Option("Keep work on hold", "hold"), new Option("Allow work to proceed", "allow"));
+      choice.append(disposition);
+      controls.append(choice);
+    }
+    controls.append(submit);
     form.append(controls, error);
     form.onsubmit = async (event) => {
       event.preventDefault();
@@ -170,6 +179,7 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
         await api(`/channels/${channelId}/questions/${question.id}`, {
           action: working ? "countermand" : "answer", version: question.version,
           optionKey, text: text.value.trim(),
+          ...(disposition ? { allowWork: disposition.value === "allow" } : {}),
         });
         if (getState()?.channel.id === channelId) await refresh();
       } catch (err) {
@@ -228,6 +238,8 @@ export function createQuestionUI({ api, node, getState, refresh, readOnly, orche
     // The answer in force is always shown in full.
     if (question.answer) {
       const box = node("div", undefined, "channel-question-answer");
+      if (question.requiresHuman && question.blocksTaskIds.length)
+        box.append(node("strong", question.answer.allowWork ? "Work approved" : "On hold · update your answer to allow work"));
       box.append(node("p", answerLabel(question.answer), "channel-question-answer-label"), node("p", formatAnswer(question.answer), "channel-question-answer-text"));
       card.append(box);
     }

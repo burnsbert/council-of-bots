@@ -13,6 +13,62 @@ import { engineNames } from "../src/engines.js";
 import { describeEvent } from "../src/channel-read-link.js";
 import { Channels } from "../src/channels.js";
 
+test("advanced setup requires a brief and protects the human's name, even if it matches the temporary label", async (t) => {
+  const f = await fixture(t);
+  const create = body => f.call("/api/channels", body, f.app.browserToken);
+  for (const purpose of [undefined, "  \n", 42]) assert.equal((await create({ title: "Portal", purpose })).status, 400);
+  assert.equal(f.app.channels.list().length, 0);
+  const purpose = "Customer portal";
+  const { channel } = (await create({ purpose, title: purpose })).data;
+  assert.equal(channel.titleRequestId, null);
+  const member = await f.joinAgent(channel.id, "Alice");
+  const path = "/api/channels/" + channel.id;
+  await f.call(path + "/orchestrator", { agentId: member.self.id });
+  assert.equal((await f.call(path, undefined, member.token)).data.self.naming, undefined);
+  assert.equal((await f.call(path + "/title", { title: "Different", titleRequestId: 1 }, member.token)).status, 409);
+});
+
+test("invited orchestrators can only name an active channel from the latest brief until a human intervenes", async (t) => {
+  const f = await fixture(t);
+  const { channel } = (await f.call("/api/channels", {
+    purpose: "# Better onboarding\nHelp new users get started.", teamSetup: false,
+  }, f.app.browserToken)).data;
+  const path = "/api/channels/" + channel.id;
+  assert.equal(channel.title, "Better onboarding");
+  assert.ok(channel.titleRequestId);
+  await f.restart();
+  const member = await f.joinAgent(channel.id, "Alice");
+  const brief = async () => (await f.call(path + "/work-brief", undefined, member.token)).data;
+  const propose = (requestId, title = "New User Setup", grant = member.self.grant) =>
+    f.call(path + "/title", { title, titleRequestId: requestId, ...grant }, member.token);
+  assert.equal((await brief()).self.naming, undefined);
+  assert.equal((await propose(channel.titleRequestId)).status, 403, "team lead is not orchestrator");
+  assert.equal((await f.call(path + "/orchestrator", { agentId: member.self.id })).status, 200);
+  const first = (await brief()).self.naming.titleRequestId;
+  assert.equal(first, channel.titleRequestId);
+  assert.match(await (await fetch(member.readUrl)).text(), /POST \/title/);
+  assert.equal((await propose(first, "Line\nBreak")).status, 400);
+  assert.equal((await propose(first, "x".repeat(81))).status, 400);
+  assert.equal((await propose(first, "Wrong grant", { ...member.self.grant, grantVersion: 999 })).status, 409);
+  await f.call(path + "/pause", { paused: true });
+  assert.equal((await brief()).self.naming, undefined);
+  assert.equal((await propose(first)).status, 409);
+  await f.call(path + "/pause", { paused: false });
+  assert.equal((await f.call(path + "/brief", { purpose: " " })).status, 400);
+  const purpose = "Improve first-run import";
+  const edited = await f.call(path + "/brief", { purpose });
+  assert.equal(edited.data.channel.title, purpose);
+  const second = (await brief()).self.naming.titleRequestId;
+  assert.notEqual(second, first);
+  assert.equal((await f.call(path + "/brief", { purpose })).data.channel.titleRequestId, second);
+  assert.equal((await propose(first)).status, 409);
+  assert.equal((await f.call(path + "/rename", { title: purpose })).status, 200);
+  assert.equal((await propose(second)).status, 409);
+  assert.equal((await brief()).self.naming, undefined);
+  await f.call(path + "/brief", { purpose: "One more revision" });
+  assert.equal(f.app.channels.channel(channel.id).title, purpose);
+});
+
 test("human channel menus can rename archived and ended channels without changing identity", async (t) => {
   const f = await fixture(t), id = await f.create(), path = `/api/channels/${id}`;
   const member = await f.joinAgent(id, "Alice");
@@ -729,6 +785,7 @@ test("optional managed orchestrator is event-driven, supports rename, and fences
 });
 
 test("channel-bound MCP exposes only scoped communication tools and revoked members cannot post", async (t) => {
+  const prompts = [];
   const f = await fixture(t, {
     catalog: {
       resolve: async () => ({
@@ -738,11 +795,11 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     },
     sessionFactory: () => ({
       start: async () => {},
-      turn: async () => "[quiet]",
+      turn: async (raw) => { prompts.push(JSON.parse(raw)); return "[quiet]"; },
       stop: async () => {},
     }),
   });
-  const id = await f.create();
+  const id = (await f.call("/api/channels", { purpose: "Build an offline reading list." })).data.channel.id;
   const launched = await f.call(`/api/channels/${id}/launch`, {
     engine: "codex",
     model: "model",
@@ -764,6 +821,9 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
   assert.deepEqual((await client.listTools()).tools.map((t) => t.name).sort(), [
     "channel",
     "channel_acknowledge",
+    "channel_check",
+    "channel_checkpoint",
+    "channel_checks",
     "channel_decision_create",
     "channel_decision_update",
     "channel_decisions",
@@ -773,20 +833,26 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_history",
     "channel_identity",
     "channel_message",
+    "channel_method",
     "channel_milestone_create",
     "channel_milestone_update",
     "channel_milestones",
+    "channel_period_check",
     "channel_period_reconnect",
     "channel_period_wrap_up",
+    "channel_plan",
     "channel_question_create",
     "channel_question_update",
     "channel_questions",
     "channel_roles",
+    "channel_rotation",
+    "channel_set_title",
     "channel_status",
     "channel_task_create",
     "channel_task_update",
     "channel_tasks",
     "channel_team_propose",
+    "channel_work_brief",
   ]);
   const result = await client.callTool({
     name: "channel_message",
@@ -803,6 +869,24 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     assert.equal(response.isError, undefined, response.content[0].text);
     return JSON.parse(response.content[0].text);
   };
+  const brief = await call("channel_work_brief");
+  assert.equal(brief.self.id, launched.data.id);
+  assert.match(prompts[0].task, /^First, name this channel/);
+  assert.deepEqual(prompts[0].self.naming, brief.self.naming);
+  assert.equal(brief.next, brief.self.naming.instruction);
+  const title = "Offline Reading List";
+  assert.equal((await call("channel_set_title", { ...brief.self.grant, titleRequestId: brief.self.naming.titleRequestId, title })).title, title);
+  assert.equal((await call("channel_work_brief")).self.naming, undefined);
+  assert.equal((await call("channel_period_check", brief.self.grant)).active, true);
+  assert.equal((await call("channel_checks")).total, 0);
+  await call("channel_method", { ...brief.self.grant, after: brief.memory.method.eventId, mode: "research", target: "Verify sources" });
+  assert.equal((await call("channel_work_brief")).memory.method.target, "Verify sources");
+  const { runId } = await call("channel_check", { ...brief.self.grant, action: "start", name: "Integration", revision: "test", resource: "vm" });
+  await call("channel_check", { ...brief.self.grant, action: "finish", runId, outcome: "pass", evidence: "Two assertions" });
+  assert.equal((await call("channel_checks")).recent[0].evidence, "Two assertions");
+  assert.equal((await call("channel_checks", { before: runId })).recent.length, 0);
+  const handoff = await call("channel_checkpoint", { ...brief.self.grant, after: 0, summary: "Fixture tested", next: "Check scoped tasks" });
+  assert.equal((await call("channel_work_brief")).checkpoint.eventId, handoff.id);
   const created = await call("channel_task_create", { title: "Scoped task", assigneeId: launched.data.id });
   const task = created;
   assert.equal(task.status, "assigned");
@@ -825,6 +909,11 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
   assert.equal(revised.current.number, 2);
   const retired = await call("channel_decision_update", { decisionId: decision.id, version: revised.version, action: "retire", reason: "The contract was dropped" });
   assert.equal(retired.status, "retired");
+  const batch = await call("channel_plan", { ...brief.self.grant, tasks: [
+    { title: "Check endpoint", ref: "$api", writeScopes: ["src/api"] },
+    { title: "Review implementation", kind: "review", covers: ["$api"] },
+  ] });
+  assert.deepEqual(batch.tasks[1].readiness.waitingOn, [batch.tasks[0].id]);
   const instruction = f.app.channels.message(id, null, { text: "Review the task" });
   await call("channel_acknowledge", { messageId: instruction.id, note: "Understood" });
   assert.equal(f.app.channels.history(id, null).events.find((e) => e.id === instruction.id).acknowledgments[0].actorId, launched.data.id);
@@ -1331,6 +1420,9 @@ test("project record upgrade twice preserves existing identities, private events
     const c = new Channels(root, { identityResolver: { resolve: () => ({}) } });
     try {
       const active = c.snapshot("active"), finished = c.snapshot("finished");
+      assert.equal(active.channel.title, "Active");
+      assert.equal(active.channel.titleRequestId, null, "never ask to rename an existing project");
+      assert.equal(finished.channel.titleRequestId, null);
       assert.equal(active.seats.length, 3);
       assert.equal(active.agents.find((a) => a.id === "left").seatId, null);
       assert.equal(active.seats.find((s) => s.hostKind === "managed").agentId, null);

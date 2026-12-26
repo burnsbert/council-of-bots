@@ -37,6 +37,7 @@ export class ChannelLead {
     const c = this.channels;
     return c.atomic(() => {
       c.writable(channelId);
+      c.rotation.guardLead(channelId, seatId);
       const seat = c.seats.get(channelId, seatId), kind = input.leadKind;
       if (!KINDS.includes(kind)) fail(400, "leadKind must be orchestrator or directed");
       if (seat.retiredAt != null) refuse(409, "retired_seat", "This seat was removed");
@@ -67,6 +68,7 @@ export class ChannelLead {
     const c = this.channels;
     return c.atomic(() => {
       c.writable(channelId);
+      c.rotation.guardLead(channelId, seatId);
       const seat = c.seats.get(channelId, seatId);
       if (input.version !== seat.version) refuse(409, "stale_seat", `${seat.name} changed since you looked; review it and try again`);
       if (!seat.leadKind) refuse(409, "not_lead", `${seat.name} isn't the lead`);
@@ -84,6 +86,7 @@ export class ChannelLead {
     return c.atomic(() => {
       const { seat } = this.current(channelId);
       if (!seat || seat.leadKind !== "orchestrator" || seat.hostKind === "managed") return { closeSeat: null };
+      c.rotation.guardLead(channelId, seat.id);
       if (replace !== true)
         refuse(409, "orchestrator_exists", `${seat.name} is the orchestrator seat. Launching a hidden orchestrator replaces it; confirm to replace.`);
       const member = c.seats.get(channelId, seat.id).agentId;

@@ -3,6 +3,7 @@ import { constants, createReadStream, existsSync, fstatSync, lstatSync, openSync
 import { extname, isAbsolute, join, relative, resolve, sep, basename } from "node:path";
 import { fail, string } from "./store.js";
 import { channelFolder } from "./session-access.js";
+import { memberName } from "./channel-names.js";
 
 export const PREVIEW_LIMIT = 512 * 1024;
 export const CATEGORIES = ["requirements", "research", "notes", "tech-design", "reference", "image", "design", "project-plan", "report", "handoff", "review", "other"];
@@ -115,7 +116,7 @@ export class ChannelFiles {
     const taskId = input.taskId == null || input.taskId === "" ? null : this.channels.tasks.get(channelId, string(input.taskId, "taskId", 40)).id;
     const title = input.title == null || input.title === "" ? null : string(input.title, "title", 200);
     const description = input.description == null || input.description === "" ? "" : string(input.description, "description", 2000);
-    const name = actorId === "human" ? "Human" : this.channels.agent(channelId, actorId).name;
+    const name = actorId === "human" ? "Human" : memberName(this.channels.agent(channelId, actorId));
     return this.store(channelId, path, { title, category, description, taskId, by: actorId, byName: name }).file;
   }
   // Server-side registration of a handoff the server itself wrote, for
@@ -164,7 +165,7 @@ export class ChannelFiles {
     const c = this.channels, actorId = c.tasks.actor(channelId, agent);
     if (actorId !== "human" && actorId !== c.teamLeadId(channelId)) fail(403, "Only the team lead or the human can choose key documents; ask the team lead");
     if (!["set_key", "unset_key", "supersede"].includes(input.action)) fail(400, "action must be set_key, unset_key or supersede");
-    const name = actorId === "human" ? "Human" : c.agent(channelId, actorId).name;
+    const name = actorId === "human" ? "Human" : memberName(c.agent(channelId, actorId));
     const events = [];
     let result;
     c.db.exec("SAVEPOINT channel_files_change");

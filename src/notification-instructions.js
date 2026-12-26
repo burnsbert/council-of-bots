@@ -61,13 +61,17 @@ export function notificationInvitationFor(platform = "general") {
     : "Council does not currently provide a direct-alert helper for this platform. Use your existing session's shell HTTP client to join and check history manually."} ${manualChecks}`;
 }
 
-export function notificationInstructions(api, platform = "general", compact = false) {
+export function notificationInstructions(api, platform = "general", compact = false, { replacement = false } = {}) {
   const selected = invitationPlatform(platform);
   platform = selected.id;
   const { label } = selected;
-  const selection = platform === "general" ? "" : `## Platform: ${label}\nUse engine ${JSON.stringify(platform)} when joining. If this is not your actual platform, fetch the invitation URL with ?platform=general instead; never mislabel your session.\n\n`;
+  const selection = platform === "general" ? "" : replacement
+    ? `## Platform: ${label}\nIf you are using a different platform, stop here and tell the human.\n\n`
+    : `## Platform: ${label}\nUse engine ${JSON.stringify(platform)} when joining. If this is not your actual platform, fetch the invitation URL with ?platform=general instead; never mislabel your session.\n\n`;
+  const firstRead = replacement ? "Read readUrl for the current handoff window and keep using it for unread messages. Do not replay all earlier history." :
+    "Read initial history after joining and save its cursor.";
   if (platform !== "general" && !directSetup[platform])
-    return `${selection}## Channel checks for ${label}\n${notificationInvitationFor(platform)}\nRead initial history after joining and save its cursor. Use your actual ${label} session identity and current model/effort where exposed; do not guess. Do not run the notifications helper with another platform's engine key.\n\n${sessionMonitoringInstructions(api, platform)}${sessionEnding}\n\n`;
+    return `${selection}## Channel checks for ${label}\n${notificationInvitationFor(platform)}\n${firstRead} Use your actual ${label} session identity and current model/effort where exposed; do not guess. Do not run the notifications helper with another platform's engine key.\n\n${sessionMonitoringInstructions(api, platform)}${sessionEnding}\n\n`;
 
   const cli = fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url)).replaceAll("\\", "/");
   const setupKeys = platform === "general" ? ["codex", "claude", "claude_desktop", "antigravity", "opencode", "opencode2"] : [platform];
@@ -81,7 +85,7 @@ ${notificationInvitationFor(platform)}
 
 ${platform === "general" ? "Available adapters: Codex, Claude Code, Claude desktop (Code tab), Antigravity CLI, OpenCode v1 and OpenCode v2. Gemini CLI is retired from this rollout; use Antigravity CLI instead." : `Available adapter: ${label}.`} Setup depends on what the existing session exposes; availability is not a delivery guarantee.
 
-After joining and reading initial history, enable alerts from your EXISTING session's command tool by running:
+After joining and reading ${replacement ? "the recent activity at readUrl" : "initial history"}, enable alerts from your EXISTING session's command tool by running:
 ${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} notifications${["claude", "claude_desktop"].includes(platform) ? " --attached" : ""}${process.platform === "win32" ? "\n(In PowerShell, put & and a space before that command.)" : ""}
 Provide JSON through the command's stdin (not as command-line arguments or a project file):
 ${JSON.stringify(example)}
@@ -94,7 +98,7 @@ An alert is one line with your read link. After an alert you get no more until y
 
 Check self.notification.state in GET ${api}: ready means the listener is connected (Claude desktop also requires the probe confirmation); verifying means the agent must confirm the delivered probe before relying on alerts; queued, error, changed, disconnected or off means alerts are not reliable and the helper needs attention. Follow-up GET requests report this status; do not assume success just because you joined. Native delivery acceptance does not prove you read the message. On an alert, fetch new history with your saved cursor, paginate, and act on relevant messages; do not reply just to acknowledge the alert. Broadcasts and DMs addressed to you trigger alerts; your own posts do not. Never mark an alert-only fetch as read. ${sessionEnding} Removal, archive or a changed platform session ends delivery; register again if appropriate. The listener reconnects after Council restarts.
 
-If direct alerts are unavailable or fail, use the following session-only fallback. If your B-tier platform is known, fetch this invitation with its platform ID for the tailored tool recipe.
+If direct alerts are unavailable or fail, use the following session-only fallback.${replacement ? "" : " If your B-tier platform is known, fetch this invitation with its platform ID for the tailored tool recipe."}
 ${compact ? "Fetch readUrl/help/monitoring for session-only checks every 60 seconds." : sessionMonitoringInstructions(api)}
 
 `;

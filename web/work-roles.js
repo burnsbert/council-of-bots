@@ -13,8 +13,52 @@ export function validateRoles(roles = []) {
   return kept.length > 2 ? "An agent can have up to 2 roles" : "";
 }
 
-// Keep the same editor before launch and on the live roster, including
-// invited sessions. Labels are always inserted as text.
+const suggestions = [
+  "Builder", "UX/Front-end Developer", "Data/Backend Developer", "Review & QA",
+  "Research & Design", "Researcher", "Product & Requirements", "UX Designer",
+  "Architect", "DevOps", "Data Analyst", "Writer", "Editor",
+];
+
+// Keep a saved custom label (including its spelling) in its own menu. Only
+// exclude the other role on this member. Two workers may share any specialty.
+export function roleChoices(roles, index) {
+  const current = roles[index], other = roles[1 - index]?.toLowerCase();
+  const choices = suggestions.filter(role => role.toLowerCase() !== other);
+  if (current && !choices.includes(current)) {
+    const match = choices.findIndex(role => role.toLowerCase() === current.toLowerCase());
+    if (match < 0) choices.unshift(current);
+    else choices[match] = current;
+  }
+  return choices;
+}
+
+export function setupRolePicker(node, { id, title, roles, save }, index) {
+  const select = node("select", undefined, index ? "wh-second-role" : "wh-first-role");
+  select.id = id;
+  select.setAttribute("aria-label", `${index ? "Second" : "First"} role for ${title}`);
+  const current = roles[index] || "";
+  const empty = roles.length === 2 ? "Remove this role" : index ? "+ Add role" : "No role";
+  const custom = new Option("Custom role…");
+  select.add(new Option(empty, ""));
+  for (const label of roleChoices(roles, index)) select.add(new Option(label, label));
+  select.add(custom);
+  select.value = current;
+  select.title = current || (index ? "Add a second role" : "Choose a role");
+  select.onchange = () => {
+    if (select.selectedOptions[0] === custom) {
+      select.value = current;
+      editRoles(node, id, title, roles, save, index);
+      return;
+    }
+    const next = [...roles];
+    next[index] = select.value;
+    save(next.filter(Boolean));
+  };
+  return select;
+}
+
+// Live roster, including invited sessions. Custom roles in setup use the
+// same editor and validation.
 export function primaryRolesButton(node, { id, title, roles, save, compact = false }) {
   const button = node("button", undefined, "wh-role");
   button.id = id;
@@ -28,7 +72,7 @@ export function primaryRolesButton(node, { id, title, roles, save, compact = fal
   return button;
 }
 
-function editRoles(node, id, title, roles, save) {
+function editRoles(node, id, title, roles, save, index = 0) {
   const editor = node("dialog", undefined, "channel-dialog work-modal");
   editor.id = "wh-roles";
   editor.setAttribute("aria-labelledby", "wh-roles-title");
@@ -83,5 +127,5 @@ function editRoles(node, id, title, roles, save) {
   };
   document.body.append(editor);
   editor.showModal();
-  first.select();
+  (index ? second : first).select();
 }

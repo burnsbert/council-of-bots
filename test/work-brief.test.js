@@ -33,6 +33,29 @@ function fixture(t, options = {}) {
   };
 }
 
+test("build suggestions distinguish UI and backend specialties without restricting assignments", t => {
+  const { c, id, member, add, update } = fixture(t);
+  const lead = member("Aya").self, front = member("Ben").self, back = member("Cora").self;
+  c.orchestrator(id, lead.id);
+  c.setOrchestrationOnly(id, true);
+  c.setRoles(id, lead, front.id, ["UX/Front-end Developer"]);
+  c.setRoles(id, lead, back.id, ["Builder", "Data/Backend Developer"]);
+  add("Schema", { kind: "build", title: "Add a database migration for draft versions" });
+  add("Editor", { kind: "build", title: "Show the saved version", writeScopes: ["frontend/editor"] });
+  const choices = workBrief(c, id, lead).direction.suggestions;
+  assert.deepEqual(choices.map(s => s.memberId), [back.id, front.id]);
+  assert.match(choices[0].why, /Data\/Backend Developer/);
+  assert.match(choices[1].why, /UX\/Front-end Developer/);
+  update("Schema", lead, "assign", { assigneeId: front.id });
+  assert.equal(update("Schema", front, "accept").status, "in_progress");
+  // The specialist is busy. Available capacity still outweighs role fit.
+  assert.equal(workBrief(c, id, lead).direction.suggestions[0].memberId, back.id);
+  update("Schema", front, "complete", { delivery: "implemented", evidence: "Migration passed" });
+  c.setRoles(id, lead, front.id, ["Data/Backend Developer"]);
+  c.setRoles(id, lead, back.id, ["UX/Front-end Developer"]);
+  assert.equal(workBrief(c, id, lead).direction.suggestions[0].memberId, back.id);
+});
+
 test("leads see live model, thinking level, roles and workload even after a context reset, without restricting assignments", (t) => {
   const { c, id, member, update } = fixture(t);
   const lead = member("Pat").self, builder = member("Sam").self, other = member("Eve").self;

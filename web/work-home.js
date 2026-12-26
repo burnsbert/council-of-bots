@@ -1,13 +1,13 @@
 import { policies } from "../src/rotation-options.js";
 import { effortOptions } from "./channel-team.js";
-import { primaryRolesButton, validateRoles } from "./work-roles.js";
+import { setupRolePicker, validateRoles } from "./work-roles.js";
 
 // Choices belong to positions. Two members can share a role and use different models.
 const roles = ["Orchestrator", "Builder", "Review & QA", "Builder", "Research & Design"];
 const profiles = [
   { id: "solo", label: "Solo", roles: roles.slice(0, 1), detail: "Start with a working lead. Add specialists when the work splits." },
   { id: "pair", label: "Duo", roles: roles.slice(0, 2), detail: "One lead and one builder." },
-  { id: "team", label: "Trio", roles: roles.slice(0, 3), detail: "Add an independent reviewer." },
+  { id: "team", label: "Trio", roles: roles.slice(0, 3), detail: "One lead, a builder and an independent reviewer." },
   { id: "quartet", label: "Quartet", roles: roles.slice(0, 4), detail: "Two builders can own separate parts of the project." },
   { id: "quintet", label: "Quintet", roles, detail: "Add research and design to a pair of builders and a reviewer." },
   { id: "invite", label: "Invite", roles: [], detail: "Bring sessions you already have open. They keep their permissions." },
@@ -17,8 +17,9 @@ const platformIds = Object.keys(platforms);
 const engineFor = (i, available = platformIds) => available.length ? available[i % available.length] : "codex";
 const member = (p, i) => ({ engine: p?.engine || engineFor(i), model: p?.model || "", effort: p?.effort || "" });
 const $ = (id) => document.getElementById(id);
+const defaultProfile = "team"; // Trio, unless the human pinned another team.
 
-export function quickTeam(id, choices = []) {
+export function quickTeam(id = defaultProfile, choices = []) {
   const profile = profiles.find((p) => p.id === id);
   return profile.roles.map((role, i) => ({ ...member(choices[i], i), ...(i ? { roles: choices[i]?.roles ?? [role] } : {}) }));
 }
@@ -75,6 +76,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
         <div class="wh-roster">
           <div class="work-line"><h2>Team roles</h2><div id="wh-profiles" class="work-switch" role="group" aria-label="Team size"></div></div>
           <p id="wh-detail" class="work-note"></p>
+          <div id="wh-columns" aria-hidden="true"><span>Role</span><span>Platform</span><span>Model</span><span>Thinking</span></div>
           <div id="wh-seats"></div>
           <div class="work-line wh-options"><label id="wh-delegation"><input id="wh-delegate" type="checkbox"> Lead delegates all tasks</label>
           <div class="wh-presets"><button id="wh-pin" type="button" class="work-link">Make default</button>
@@ -94,22 +96,28 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       <section class="wh-return"><div class="work-line"><h2 id="wh-recent-heading">Recent work</h2><button id="wh-classic" class="work-link">Conversations &amp; tools ↗</button></div><div id="wh-recent"></div></section>
     </div>`;
   const form = $("wh-form"), seats = $("wh-seats"), goal = $("wh-goal");
-  let profile = profiles.find((p) => p.id === "pair"), catalog = [], launch = null, busy = false, detected = false, detecting = false;
-  const team = roles.map(() => ({}));
+  let profile, team, catalog = [], launch = null, busy = false, detected = false, detecting = false;
   // Remember only choices the human explicitly saved. Folder, brief, title,
   // permissions, request ID and the decision to launch are never persisted.
   const presetKey = "council.work-team.v1";
   const rotation = $("wh-rotation");
   for (const [id, policy] of Object.entries(policies)) rotation.add(new Option(policy.label, id));
-  rotation.value = "balanced";
   let pinned = "";
   const currentTeam = () => JSON.stringify({
     profile: profile.id, members: quickTeam(profile.id, team),
     delegate: profile.roles.length > 1 && $("wh-delegate").checked,
     rotationMode: rotation.value,
   });
-  try {
-    const saved = JSON.parse(localStorage.getItem(presetKey));
+  function restoreTeam() {
+    // Even visually identical rows have handlers bound to the previous draft.
+    seats.replaceChildren();
+    profile = profiles.find(p => p.id === defaultProfile);
+    team = roles.map(() => ({}));
+    $("wh-delegate").checked = false;
+    rotation.value = "balanced";
+    pinned = "";
+    let saved;
+    try { saved = JSON.parse(localStorage.getItem(presetKey)); } catch { return; }
     const found = profiles.find((p) => p.id === saved?.profile);
     if (found && found.roles.length && Array.isArray(saved.members) && saved.members.length === found.roles.length &&
         saved.members.every((m) => m && Object.hasOwn(platforms, m.engine) && typeof m.model === "string" && typeof m.effort === "string")) {
@@ -123,7 +131,8 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       if (Array.from(rotation.options).some((o) => o.value === saved.rotationMode)) rotation.value = saved.rotationMode;
       pinned = currentTeam();
     }
-  } catch { /* Browser storage is optional. */ }
+  }
+  restoreTeam();
   function pinLabel() {
     const saved = pinned === currentTeam();
     $("wh-pin").textContent = saved ? "Clear default" : "Make default";
@@ -159,6 +168,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
   const platform = (p) => catalog.find((e) => e.id === p.engine);
   function renderChoices() {
     const invite = !profile.roles.length;
+    $("wh-columns").hidden = invite;
     $("wh-warning").hidden = invite;
     $("wh-stage").hidden = invite;
     $("wh-path").required = !invite;
@@ -166,7 +176,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     $("wh-start").textContent = invite ? "Create & invite →" : profile.roles.length === 1 ? "Start lead →" : "Start team →";
     const customized = profile.roles.some((role, i) => i && team[i].roles && (team[i].roles.length !== 1 || team[i].roles[0] !== role));
     $("wh-detail").textContent = profile.roles.length < 2 ? profile.detail :
-      (customized ? "Roles guide assignments." : profile.detail + " Edit or clear any worker’s roles.") + " Names come from your Name Lists.";
+      (customized ? "" : profile.detail + " ") + "Choose up to two roles per worker. Names come from your Name Lists.";
     $("wh-delegation").hidden = profile.roles.length < 2;
     $("wh-shifts").hidden = profile.roles.length === 1;
     $("wh-detect").hidden = invite;
@@ -177,7 +187,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     while (seats.children.length > profile.roles.length) seats.lastChild.remove();
     profile.roles.forEach((suggested, i) => {
       const p = team[i];
-      const role = i ? (p.roles ?? [suggested]).join(" · ") || "Add roles" : suggested;
+      const roles = p.roles ?? [suggested];
       const planned = p.engine || engineFor(i);
       const engine = platform({ engine: planned });
       // Keep the native picker open when an unrelated CLI finishes probing.
@@ -186,17 +196,22 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       if (previous?.choiceKey === key) return;
       const row = node("div", undefined, "wh-member");
       row.setAttribute("role", "group");
-      row.setAttribute("aria-label", `Team member ${i + 1}`);
+      const title = `Team member ${i + 1}`;
+      row.setAttribute("aria-label", title);
       row.choiceKey = key;
       const status = node("small", ""), copy = node("div", undefined, "wh-person");
-      copy.append(i ? primaryRolesButton(node, {
-        id: `wh-edit-roles-${i}`, title: [`Team member ${i + 1}`, platforms[planned], p.model, p.effort].filter(Boolean).join(" · "),
-        roles: p.roles ?? [suggested],
-        save(roles) { p.roles = roles; renderChoices(); },
-      }) : node("strong", role), status);
+      copy.append(bot(i));
+      if (i) {
+        const picker = index => setupRolePicker(node, {
+          id: `wh-role-${i}-${index}`, title: [title, platforms[planned], p.model, p.effort].filter(Boolean).join(" · "),
+          roles, save(next) { p.roles = next; renderChoices(); },
+        }, index);
+        copy.append(picker(0));
+        if (roles.length) copy.append(picker(1));
+      } else copy.append(node("strong", suggested));
       const pick = (what, values, value, onChange) => {
         const input = node("select");
-        input.setAttribute("aria-label", `${p.roles?.length === 0 ? "Member " + (i + 1) : role} ${what}`);
+        input.setAttribute("aria-label", [title, ...roles, what].join(" · "));
         input.append(...values.map(([key, label]) => new Option(label, key)));
         input.value = value;
         input.onchange = () => { onChange(input.value); renderChoices(); };
@@ -214,11 +229,13 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       levels.disabled = levels.length < 2 || engine?.id === "antigravity";
       status.textContent = !engine && !detected ? "Detecting tools…" : ready(engine) ? "Installed" : engine?.auth === "required" ? "Sign in first" : engine?.installed ? "Check setup" : "Not detected";
       status.className = ready(engine) ? "work-ok" : "";
-      row.append(bot(i), copy, select, models, levels);
+      const tool = node("div", undefined, "wh-platform");
+      tool.append(select, status);
+      row.append(copy, tool, models, levels);
       if (previous) {
-        const focus = [...previous.querySelectorAll("button,select")].indexOf(document.activeElement);
+        const focus = [...previous.querySelectorAll("select")].indexOf(document.activeElement);
         previous.replaceWith(row);
-        if (focus >= 0) row.querySelectorAll("button,select")[focus]?.focus();
+        if (focus >= 0) row.querySelectorAll("select")[focus]?.focus({ preventScroll: true });
       } else seats.append(row);
     });
   }
@@ -299,12 +316,12 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     form.inert = true;
     issue();
     const label = body.start ? $("wh-start") : invite ? $("wh-start") : $("wh-stage");
-    const old = label.textContent;
     label.textContent = body.start ? "Starting…" : "Creating…";
     try {
       const result = await api("/channels/kickoff", { ...body, requestId: launch.requestId });
       launch = null;
       goal.value = $("wh-path").value = $("wh-title").value = "";
+      restoreTeam();
       showMatches();
       const id = result.snapshot.channel.id;
       onLaunch(result, invite);
@@ -313,9 +330,10 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     } catch (error) {
       issue(error.status ? error.message : "Connection lost. Check Work channels or retry unchanged to recover the same launch.");
     } finally {
-      label.textContent = old;
+      $("wh-stage").textContent = "Save team for later";
       busy = form.inert = false;
       if (!detecting && catalog.length) setCatalog(catalog);
+      else renderChoices();
     }
   };
   renderChoices();

@@ -46,7 +46,7 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 .bot-3 { color:var(--bot-rose) }
 .bot-4 { color:var(--bot-violet) }
 .bot-3,.bot-4 { background:color-mix(in srgb,currentColor 9%,transparent); border-color:color-mix(in srgb,currentColor 26%,transparent) }
-.wh-wrap { width:min(790px, 90%); margin:0 auto; padding:clamp(34px,7vh,100px) 0 52px }
+.wh-wrap { width:min(1040px, 94%); margin:0 auto; padding:clamp(28px,5vh,72px) 0 52px }
 .wh-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:24px }
 #work-home h1 { font-size:clamp(30px,4.5cqw,42px); font-weight:600; letter-spacing:-.045em; margin-top:6px }
 #wh-crew { display:flex; align-items:center; gap:8px }
@@ -73,9 +73,17 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 #wh-matches p { color:var(--muted); margin:4px 0 6px }
 #wh-matches a { display:block; margin-top:5px; color:var(--accent) }
 .wh-roster { padding:22px 24px 14px }
-.wh-member { display:grid; grid-template-columns:40px minmax(124px,1.1fr) 1.1fr 1.32fr .83fr; align-items:center; gap:12px; padding:12px 0; border-top:1px solid var(--line) }
+.wh-member,#wh-columns { display:grid; grid-template-columns:minmax(256px,1.5fr) 1fr 1.36fr .88fr; align-items:start; gap:14px }
+#wh-columns { font-size:12px; font-weight:550; color:var(--muted); margin:18px 0 7px }
+#wh-columns span:first-child { padding-left:52px }
+.wh-member { padding:11px 0; border-top:1px solid var(--line) }
 .wh-member select { min-width:0; padding:8px 6px; font-size:13px; background-color:var(--bg); text-overflow:ellipsis }
-.wh-person { display:flex; min-width:0; flex-direction:column; gap:3px; overflow-wrap:anywhere }
+.wh-person { display:grid; grid-template-columns:40px minmax(0,1fr); gap:2px 12px; align-items:center }
+.wh-person select.wh-first-role { font-weight:550 }
+.wh-person select.wh-second-role { grid-column:2; width:auto; field-sizing:content; max-width:100%; justify-self:start; font-size:12px; color:var(--text-secondary); padding:2px 0; border-color:transparent; background-color:var(--surface); cursor:pointer }
+.wh-person select.wh-second-role:hover,.wh-person select.wh-second-role:focus { color:var(--accent); border-color:var(--line-strong) }
+.wh-platform { min-width:0; padding-top:2px }
+.wh-member > select { margin-top:2px }
 .wh-role { display:flex; align-items:center; gap:6px; align-self:flex-start; max-width:100%; text-align:left; background:none; padding:2px 0; margin:-2px 0; color:inherit; font:inherit; white-space:normal; border:none }
 .wh-role svg { color:var(--muted); flex:none }
 .wd-agent .wh-role { display:inline-flex; vertical-align:baseline; gap:4px; color:var(--text-secondary) }
@@ -84,8 +92,8 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 #wh-roles .work-note { margin:0 }
 #wh-roles-clear { margin-right:auto }
 #wh-roles-member { margin-bottom:5px }
-.wh-person small { color:var(--faint); font-size:11px }
-.work-ok,.work-pass,.wh-person .work-ok { color:var(--green) }
+.wh-platform small { display:block; margin:6px 0 0 3px; color:var(--faint); font-size:11px }
+.work-ok,.work-pass,.wh-platform .work-ok { color:var(--green) }
 .wh-options { margin-top:4px; min-height:28px; flex-wrap:wrap }
 .wh-presets { display:flex; gap:14px; margin-left:auto }
 .wh-presets .work-link { font-size:12px }
@@ -280,6 +288,25 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 #wd-chat #channel-to { width:auto; flex:1 }
 #wd-chat .channel-send-row small { font-size:11px }
 #wd-chat #channel-message { font-size:14px; min-height:84px }
+/* Keep the default Trio and launch actions together on shorter displays. */
+@media (max-height:940px) {
+  .wh-wrap { padding-top:24px }
+  .wh-head { margin-bottom:16px }
+  #wh-columns { margin:10px 0 4px }
+  .wh-member { padding:8px 0 }
+  .wh-submit { padding-block:12px 14px }
+}
+@media (max-height:850px) {
+  @container (min-width:761px) {
+    .wh-wrap { padding-top:16px }
+    .wh-head { margin-bottom:12px }
+    #work-home h1 { font-size:35px }
+    .wh-intent,.wh-roster { padding-block:14px 10px }
+    #wh-goal { height:81px; min-height:72px }
+    .wh-fields { margin-top:6px }
+    .wh-member { padding:6px 0 }
+  }
+}
 @container (max-width:930px) {
   #wd-project { align-items:flex-start; flex-direction:column; padding:15px 18px 6px; gap:9px }
   .wd-heading { max-width:100% }
@@ -289,7 +316,7 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
   #wd-main .work-metrics div { padding:8px }
   .wd-agent { grid-template-columns:auto 1fr }
   .wd-agent-actions { grid-column:2; flex-direction:row; gap:10px }
-  .wh-member { gap:7px; grid-template-columns:40px 1fr 1.2fr 1.3fr .9fr }
+  .wh-member,#wh-columns { gap:8px; grid-template-columns:252px 1fr 1.24fr .82fr }
 }
 @container (max-width:760px) {
   .work-deck { display:block; overflow-y:auto }
@@ -299,9 +326,10 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
   #wd-project { padding-left:12px; padding-right:12px }
   #wd-main { overflow:visible; padding-bottom:18px }
   #wd-chat { height:500px; border-top:1px solid var(--line); border-left:0 }
-  .wh-member { grid-template-columns:40px 1fr 1fr 1fr }
-  .wh-member .wh-person { grid-column:span 3 }
-  .wh-member select:first-of-type { grid-column:span 2 }
+  #wh-columns { display:none }
+  .wh-member { grid-template-columns:1.1fr 1.25fr .95fr }
+  .wh-person { grid-column:1 / -1; grid-template-columns:40px minmax(0,1fr) minmax(0,1fr) }
+  .wh-person select.wh-second-role { grid-column:3 }
   #wh-crew { display:none }
   #wd-nav { gap:16px }
   .work-switch button { padding:5px 9px }
@@ -319,9 +347,9 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
   #wh-goal { font-size:16px }
   .wh-fields { flex-wrap:wrap }
   #wh-title { width:100% }
-  .wh-member { grid-template-columns:40px minmax(0,1fr) 112px }
-  .wh-member .wh-person,.wh-member select:first-of-type { grid-column:auto }
-  .wh-member select:nth-of-type(2) { grid-column:span 2 }
+  .wh-member { gap:6px; grid-template-columns:1.12fr 1.1fr .9fr }
+  .wh-person { grid-template-columns:40px minmax(0,1fr); column-gap:8px }
+  .wh-person select.wh-second-role { grid-column:2; min-height:30px }
   #wh-advanced { width:100%; justify-content:flex-start }
   .wh-submit button { padding:8px 11px }
   .work-line { flex-wrap:wrap }

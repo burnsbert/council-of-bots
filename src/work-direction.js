@@ -8,6 +8,17 @@ const roles = {
   review: /review|qa\b|test/i, verify: /review|qa\b|test|verif/i,
 };
 
+// A small preference between developers, only for clearly one-sided work.
+// Mixed tasks keep the ordinary ranking by inputs, model and workload.
+function buildSpecialty(task) {
+  if (task.kind && task.kind !== "build") return null;
+  const text = [task.title, ...(task.writeScopes ?? [])].join(" ").replaceAll("_", " ");
+  const front = /\b(front[ -]?end|ui|ux|interface|layout|css|accessibility|screens?|components?)\b/i.test(text);
+  const back = /\b(back[ -]?end|api|endpoints?|database|sql|schema|migrations?|server|data pipeline)\b/i.test(text);
+  if (front === back) return null;
+  return front ? /\bfront[ -]?end\b/i : /\bback[ -]?end\b/i;
+}
+
 export function activeTeam(c, id, ch, members, tasks) {
   const rotating = c.rotation.current(id);
   const load = new Map();
@@ -25,12 +36,14 @@ export function activeTeam(c, id, ch, members, tasks) {
 // A second model is useful for checks. Familiarity is useful for dependent builds.
 function recommend(task, team, index, proposed, now) {
   const check = ["review", "verify"].includes(task.kind);
+  const specialty = buildSpecialty(task);
   const inputs = [...(task.covers ?? []), ...(task.dependsOn ?? [])].map(id => index.get(id)).filter(Boolean);
   const authors = new Set(inputs.map(t => t.assigneeId).filter(Boolean));
   for (const m of team) if (inputs.some(t => t.assigneeSeatId === m.seatId)) authors.add(m.id);
   const authorModels = team.filter(m => authors.has(m.id) && m.model).map(m => m.model);
   const candidates = team.filter(m => !m.coordinationOnly && !m.rotating && m.phase !== "blocked");
   const ranked = candidates.map(m => {
+    const specialist = specialty && m.roles.find(r => specialty.test(r));
     const match = m.roles.find(r => roles[task.kind]?.test(r));
     const independent = check && authors.size > 0 && !authors.has(m.id);
     const different = independent && authorModels.length && m.model && !authorModels.includes(m.model);
@@ -40,9 +53,9 @@ function recommend(task, team, index, proposed, now) {
     const count = m.openAssignments + (proposed.get(m.id) ?? 0);
     const quiet = now - m.lastSeen > 5 * 60000;
     const score = (independent ? 100 : 0) + (different ? 2 : 0) + (context ? 3 : 0) +
-      (match ? 5 : 0) + (deep ? 3 : 0) - count * 6 - (quiet ? 20 : 0) - (m.phase === "working" ? 1 : 0);
+      (match ? 5 : 0) + (specialist ? 1 : 0) + (deep ? 3 : 0) - count * 6 - (quiet ? 20 : 0) - (m.phase === "working" ? 1 : 0);
     const why = [independent ? "independent of the covered work" : check && authors.has(m.id) ? "self-check only" : "",
-      different && "second model", match, context && "owns an input",
+      different && "second model", specialist || match, context && "owns an input",
       [m.model || m.engine, m.effort].filter(Boolean).join(" · "), count ? count + " open or proposed" : "no assignments",
       quiet && "confirm availability"].filter(Boolean).join(" · ");
     return { score, memberId: m.id, name: m.name, why };

@@ -11,6 +11,25 @@ import { EngineCatalog } from "../src/engines.js";
 import { startServer } from "../src/server.js";
 import { saveSettings } from "../src/settings.js";
 import { matchingProjects, quickTeam } from "../web/work-home.js";
+import { roleChoices } from "../web/work-roles.js";
+
+test("quick setup defaults to Trio and offers optional specialties without changing member identities", () => {
+  const team = quickTeam();
+  assert.deepEqual(team, quickTeam("team"));
+  assert.deepEqual(team.map(m => m.roles), [undefined, ["Builder"], ["Review & QA"]]);
+  const front = "UX/Front-end Developer", back = "Data/Backend Developer";
+  const choices = roleChoices(["Builder"], 0);
+  for (const label of ["Builder", "Review & QA", "Research & Design", front, back]) assert.ok(choices.includes(label));
+  assert.ok(!choices.some(label => /orchestrator|team lead/i.test(label)));
+  assert.ok(!roleChoices(["builder"], 1).some(label => label.toLowerCase() === "builder"));
+  assert.deepEqual(roleChoices(["builder"], 0).filter(label => label.toLowerCase() === "builder"), ["builder"]);
+  assert.ok(roleChoices([front, "Accessibility"], 1).includes("Accessibility"));
+  assert.ok(!roleChoices([front, back], 0).includes(back));
+  team[1] = { ...team[1], model: "sample", effort: "high", roles: [front, "Review & QA"] };
+  team[2].roles = [back];
+  assert.deepEqual(quickTeam("quartet", team).slice(0, 3), team);
+  assert.deepEqual(quickTeam("pair", [{ roles: ["Builder"] }, { roles: [] }]).map(m => m.roles), [undefined, []]);
+});
 
 test("folder suggestions include saved and stopped work without matching adjacent projects or archived channels", () => {
   const win = { projectPath: "D:\\My Work\\Reader", agentCount: 2 };

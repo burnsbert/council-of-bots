@@ -310,13 +310,14 @@ export class ChannelSessions {
       // This managed session already received its role guidance at startup.
       delete snapshot.channel.orchestratorGuidance;
       if (snapshot.channel.orchestrationOnly) snapshot.channel.orchestratorGuidance = delegationRule;
+      const task = history.condensedThrough
+        ? `Start from the current handoff. Activity through #${history.condensedThrough} is condensed except unread human directions since joining. Reconcile them against the latest decisions. Read earlier context with channel_history as needed. Act on pending work only.`
+        : history.events.some((e) => e.id <= p.contextThrough)
+        ? `Catch up on this channel's earlier history: events up to #${p.contextThrough} are context only, since the orchestrator you replace already handled them. Act only on what still needs it or is new; otherwise return [quiet].`
+        : "Review new context; coordinate only where useful. Update status and send focused messages as needed.";
       const reply = await p.session.turn(
         JSON.stringify({
-          task: history.condensedThrough
-            ? `Start from the current handoff. Activity through #${history.condensedThrough} is condensed except unread human directions since joining. Reconcile them against the latest decisions. Read earlier context with channel_history as needed. Act on pending work only.`
-            : history.events.some((e) => e.id <= p.contextThrough)
-            ? `Catch up on this channel's earlier history: events up to #${p.contextThrough} are context only, since the orchestrator you replace already handled them. Act only on what still needs it or is new; otherwise return [quiet].`
-            : "Review new context; coordinate only where useful. Update status and send focused messages as needed.",
+          task: snapshot.self.naming ? `${snapshot.self.naming.instruction} ${task}` : task,
           ...promptState(this.channels, p.channelId, self, snapshot, p.catchUp, !!history.condensedThrough),
           history,
           grant,

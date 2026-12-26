@@ -100,12 +100,13 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
 
   function controls(state) {
     const { channel: c } = state;
-    const next = JSON.stringify([c.title, phase(c), c.projectPath, c.currentPeriodId, state.terminalAvailability, tab, $("channel-show-terminal").hidden, $("channel-invite").disabled, $("channel-period-continue").hidden, $("channel-stop").hidden]);
+    const pendingName = !!c.titleRequestId && !c.endedAt;
+    const next = JSON.stringify([c.title, pendingName, phase(c), c.projectPath, c.currentPeriodId, state.terminalAvailability, tab, $("channel-show-terminal").hidden, $("channel-invite").disabled, $("channel-period-continue").hidden, $("channel-stop").hidden]);
     if (next === headerKey) return;
     headerKey = next;
     $("wd-title").textContent = c.title;
-    $("wd-title").title = c.title;
-    $("wd-phase").textContent = phase(c);
+    $("wd-title").title = pendingName ? "The orchestrator will name this channel from the brief. You can rename it at any time." : c.title;
+    $("wd-phase").textContent = phase(c) + (pendingName ? " · Temporary name" : "");
     $("wd-path").textContent = c.projectPath || "Work channel";
     $("wd-path").title = c.projectPath || "";
     const buttons = $("wd-controls");

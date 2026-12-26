@@ -6,6 +6,21 @@ import { uncoveredChanges } from "./work-coverage.js";
 
 const short = (v, label, max) => v == null || v === "" ? "" : string(v, label, max);
 const actorOf = (agent) => agent?.id ?? "human";
+
+export function channelTitle(value) {
+  return value == null || (typeof value === "string" && !value.trim()) ? "" : string(value, "Channel name", 160);
+}
+
+// A pending name belongs to the channel, not to the session that started it.
+export function namingRequest(channel, agentId) {
+  if (!channel.titleRequestId || !agentId || channel.orchestratorId !== agentId || channel.archived ||
+      channel.endedAt != null || channel.pausedAt != null || channel.stoppingAt != null || channel.stoppedAt != null) return null;
+  return {
+    titleRequestId: channel.titleRequestId,
+    instruction: `First, name this channel from the brief in channel.purpose (2–6 words, no secrets). Use channel_set_title or POST /title with title, titleRequestId ${channel.titleRequestId} and both self.grant fields. Then continue work.`,
+  };
+}
+
 export function awaitingOrchestrator(c, channel) {
   return !channel.orchestratorId && channel.leadSeatId && c.get(`SELECT 1 FROM channel_seats
     WHERE channelId=? AND id=? AND retiredAt IS NULL AND leadKind='orchestrator'`, channel.id, channel.leadSeatId);

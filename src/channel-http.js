@@ -32,7 +32,11 @@ import { invitationPlatform, invitationPlatforms, selfRoutingInvitation } from "
 // events share one transaction after all asynchronous request setup has finished.
 function ordinaryPost(channels, id, agent, action, body) {
   let result;
-  if (action === "plan") result = publishPlan(channels, id, agent, body);
+  if (action === "title") {
+    if (!agent) fail(403, "Use Rename to set a channel name as the human");
+    result = channels.renameChannel(id, body.title, agent, body.titleRequestId);
+  }
+  else if (action === "plan") result = publishPlan(channels, id, agent, body);
   else if (action === "checkpoint") result = checkpoint(channels, id, agent, body);
   else if (action === "method") result = updateMethod(channels, id, agent, body);
   else if (action === "checks") result = recordCheck(channels, id, agent, body);
@@ -139,7 +143,8 @@ export async function channelHttp({
       return true;
     }
     if (req.method === "POST") {
-      json(res, 201, channels.create(body));
+      // Both setup forms require the brief. Keep title-only control clients compatible.
+      json(res, 201, channels.create(body, { requireBrief: isBrowser }));
       return true;
     }
   }
@@ -511,7 +516,7 @@ export async function channelHttp({
       json(res, 200, result);
       return true;
     }
-    if (/^(?:decisions|questions|files|tasks|milestones|messages)(?:\/|$)/.test(action) || ["identity","roles","status","plan","checkpoint","checks","method"].includes(action)) {
+    if (/^(?:decisions|questions|files|tasks|milestones|messages)(?:\/|$)/.test(action) || ["identity","roles","status","title","plan","checkpoint","checks","method"].includes(action)) {
       const result = channels.atomic(() => {
         if (agent) {
           channels.periods.requireGrant(id, agent.id, body, action);
@@ -530,15 +535,8 @@ export async function channelHttp({
     }
     let result;
     if (action === "brief") {
-      human(); channels.writable(id);
-      if (typeof body.purpose !== "string" || body.purpose.length > 12000) fail(400, "Brief must be text of at most 12000 characters");
-      channels.atomic(() => {
-        const saved = channels.run("UPDATE channels SET purpose=? WHERE id=? AND purpose<>?", body.purpose, id, body.purpose);
-        if (saved.changes) channels.event(id, "channel.brief", {
-          title: "Project brief", instruction: "Read the updated goal and constraints in channel.purpose and reconcile the plan before continuing.",
-        }, "human");
-      });
-      result = channels.snapshot(id);
+      human();
+      result = channels.updateBrief(id, body.purpose);
     } else if (action === "restore-access") {
       human(); channels.writable(id);
       const member = channels.agent(id, body.agentId);

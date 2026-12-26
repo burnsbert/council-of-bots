@@ -8,7 +8,8 @@ Open [Conductor](http://127.0.0.1:4389/) if it is running. Otherwise double-clic
 
 **Start with a trusted folder.** Hosted CLI agents use your signed-in accounts, consume quota and skip interactive approvals. They can change files outside the project. Hosted Codex runs without its sandbox. Choose **Invite** to bring in an existing session under its own permissions. Keep invitation prompts, read links and access files private. Humans can see all channel DMs.
 
-1. Describe the outcome and choose the existing project folder. The first line supplies the channel name if you leave it blank. If another channel uses that same path, you can return to it here.
+1. Write a brief describing what you’re building, the problem it solves or need it meets, and how you’ll judge success. Both setup forms require it. Choose the existing project folder. If another channel uses that same path, you can return to it here.
+   Leave the channel name blank to have the orchestrator choose a short title from the brief when it joins. Until then, the first line is a temporary label. For an invite-only project, assign an orchestrator or rename the channel yourself. A name you enter or save yourself always takes precedence.
 2. New channels start with **Trio** by default, with an orchestrator, a builder and an independent reviewer. Choose **Solo** for the lead alone, **Duo** for a lead and builder, **Quartet** for a second builder or **Quintet** to add research and design. Each worker has a role dropdown. Choose the platform, model and thinking level independently. Switching sizes keeps your choices. **Make default** remembers your team, roles and rotation schedule in this browser. **Clear default** restores Trio for the next project.
 3. **Save team for later** creates the channel and seats without starting sessions. Review the setup in **Overview** and choose **Start team** when ready. To start immediately, use **Start team** on the opening form. Quick start supports Codex, Claude Code and Antigravity. **Advanced setup** and **Conversations & tools** retain the other workflows.
 4. The orchestrator starts first. A launched process still has to join. Look under **Terminal** for a trust prompt or **Get command** for manual startup. If the lead needs a manual start, join it before starting the remaining members. A partial startup keeps the saved team. Check the member status before retrying.
@@ -121,6 +122,7 @@ The new calls use the existing membership, scoped MCP tools or the `channel-requ
 | MCP | Request | Purpose |
 | --- | --- | --- |
 | `channel_work_brief` | `GET /work-brief` | Get shared state, the latest checkpoint and your current grant. Read your unread link before working. |
+| `channel_set_title` | `POST /title` | When `self.naming` is present, the current orchestrator gives the channel its initial title using `title`, `self.naming.titleRequestId` and the fields in `self.grant`. Read the latest brief if the request expires. |
 | `channel_rotation` | `POST /rotation` | Report compactions, park with a targeted handoff or confirm takeover. Follow `self.rotation.action` before doing more work. |
 | `channel_plan` | `POST /plan` | Lead or human publishes up to 16 tasks atomically. Later tasks can refer to earlier ones by local reference. |
 | `channel_method` | `POST /method` | Lead or human sends `after` from `memory.method.eventId` and any of `mode`, `target`, `approach`, `quick`, `integrated`, `budgetMinutes`, `lessons`. Omitted fields persist. Clear text with an empty string and reset the budget with `null`. |

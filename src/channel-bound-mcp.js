@@ -111,6 +111,12 @@ export const channelToolDefinitions = [
     schema: {}, action: "/work-brief", method: "GET",
   },
   {
+    name: "channel_set_title",
+    description: "Orchestrator only. When self.naming is present, name the channel once from the project brief. Send self.naming.titleRequestId and the current grant. Use a short, specific title without secrets.",
+    schema: { titleRequestId: z.number().int().positive(), title: z.string().min(1).max(80) },
+    action: "/title", method: "POST",
+  },
+  {
     name: "channel_rotation",
     description: "Invited and Council terminal members. Use self.grant and self.rotation from channel_work_brief. Report observed session compactions. For handoff, finish jobs, edits, checks and task handoffs first, then send rotationId, safe=true, summary and next. Omit secrets and DMs. Stay parked. Council closes hosted terminals only. Invited members wait for the human’s replacement or cancellation. To accept in a hosted terminal, review the handoff and assignments, then send rotationId, assignmentKey and ready=true.",
     schema: {

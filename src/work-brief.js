@@ -1,6 +1,6 @@
 import { channelPauseText, channelResumeText } from "./channel-pause.js";
 import { compareResults } from "./task-readiness.js";
-import { assignmentGuidance, awaitingOrchestrator, checkSummary } from "./work-control.js";
+import { assignmentGuidance, awaitingOrchestrator, checkSummary, namingRequest } from "./work-control.js";
 import { workInsights } from "./work-insights.js";
 import { memberName } from "./channel-names.js";
 import { activeTeam, direction } from "./work-direction.js";
@@ -137,6 +137,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const checks = checkSummary(c, id);
   const rotation = agent && c.rotation.self(id, agent.id);
   const actor = agent?.id ?? "human", owned = new Set(), unblocks = new Map();
+  const naming = active(actor) && !rotation?.action && namingRequest(ch, agent?.id);
   // Only a current grant is evidence that a session can take work. Use the
   // running member's identity, not the seat's preferences for its next start.
   const rotating = c.rotation.current(id);
@@ -172,7 +173,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const delivered = done.length && c.get(`SELECT 1 FROM channel_events
     WHERE channelId=? AND type='task.complete' AND id>=? LIMIT 1`, id, period?.firstEventId ?? 0);
   const next = clip(state === "working" && rotation?.action ? "Check self.rotation. " + rotation.instruction :
-    nextStep({ state, agent, ch: { ...ch, focus: period?.focus, delivered }, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, latest, reservations: checks.running, rotating }), 220);
+    naming?.instruction ?? nextStep({ state, agent, ch: { ...ch, focus: period?.focus, delivered }, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, latest, reservations: checks.running, rotating }), 220);
   const lines = [
     `${clip(ch.title, 90)} · ${state}${agent ? " · " + name(actor) : ""}`,
     "Shared excerpts only. Review unread messages and current assignments before acting. DMs are excluded.",
@@ -260,7 +261,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
     state, asOf, throughEventId, text, next, truncated, checkpoint, memory, spend: checks.spend,
     ...(plan ? { direction: plan } : {}),
     ...(team ? { team } : {}),
-    ...(agent ? { self: { id: actor, name: name(actor), grant: c.periods.grant(id, actor), reconnect, ...(rotation ? { rotation } : {}) } }
+    ...(agent ? { self: { id: actor, name: name(actor), grant: c.periods.grant(id, actor), reconnect, ...(naming ? { naming } : {}), ...(rotation ? { rotation } : {}) } }
       : { insights: workInsights(c, id, asOf, periodId) }),
   };
 }

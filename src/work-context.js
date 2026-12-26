@@ -25,7 +25,8 @@ export function promptState(c, id, self, snapshot, catchUp, condensed = false) {
       orchestratorId: channel.orchestratorId, orchestratorGuidance: channel.orchestratorGuidance,
       pausedAt: channel.pausedAt, currentPeriodId: channel.currentPeriodId,
     },
-    teamLeadId, self: { id: self.id, name: self.name, grant: snapshot.self.grant },
+    teamLeadId, self: { id: self.id, name: self.name, grant: snapshot.self.grant,
+      ...(snapshot.self.naming ? { naming: snapshot.self.naming } : {}) },
     agents: team ?? agents.filter((a) => !a.leftAt).map(({ id, name, roles, phase, engine, model, effort }) =>
       ({ id, name, roles, phase, engine, model, effort })),
     handoff: { text, throughEventId, checkpoint }, memory, ...(direction ? { direction } : {}),

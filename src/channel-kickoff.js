@@ -8,6 +8,7 @@ import { engineNames } from "./engines.js";
 import { channelFolder, pathInside } from "./session-access.js";
 import { orchestratorName } from "./settings.js";
 import { fail, string } from "./store.js";
+import { channelTitle } from "./work-control.js";
 
 // These are saved on each seat, so they survive a stop and a new session.
 // The current roster, not the original assignment, determines authority.
@@ -35,9 +36,7 @@ function profile(raw, label) {
 function project(body) {
   const requestId = string(body?.requestId, "Request ID", 100);
   const purpose = string(body.purpose, "Project brief", 12000);
-  const headline = purpose.split(/\r?\n/, 1)[0].replace(/^#+\s*/, "").trim() || purpose;
-  const inferred = [...headline].length > 72 ? [...headline].slice(0, 71).join("").trimEnd() + "…" : headline;
-  const title = optional(body.title, "Title", 160) || inferred;
+  const title = channelTitle(body.title);
   const projectPath = optional(body.projectPath, "Project folder", 2000);
   if (typeof body.start !== "boolean") fail(400, "Choose whether to start the team now");
   if (body.orchestrationOnly !== undefined && typeof body.orchestrationOnly !== "boolean") fail(400, "orchestrationOnly must be boolean");

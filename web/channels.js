@@ -1,5 +1,5 @@
 import { createWorkDesk } from "./work-desk.js";
-import { createWorkHome } from "./work-home.js";
+import { briefPrompt, createWorkHome, nameHint, validBrief } from "./work-home.js";
 import { parseRoleList, validateRoles } from "./work-roles.js";
 export { parseRoleList, validateRoles };
 import { createTaskUI, taskHeading } from "./channel-tasks.js";
@@ -186,8 +186,10 @@ export function createChannelUI({
       <form id="channel-create-form">
         <h2 id="channel-create-heading">New work channel</h2>
         <div class="channel-create-fields">
-          <label for="channel-create-title">Project name</label>
-          <input id="channel-create-title" maxlength="160" required autofocus placeholder="Website redesign">
+          <label for="channel-create-brief">Project brief (required)</label>
+          <textarea id="channel-create-brief" maxlength="12000" rows="4" required autofocus placeholder="${briefPrompt}"></textarea>
+          <label for="channel-create-title">Channel name (optional)</label>
+          <input id="channel-create-title" maxlength="160" placeholder="Let the orchestrator choose" title="${nameHint}">
           <fieldset class="setup-choices">
             <legend>How do you want to start?</legend>
             <label>
@@ -200,9 +202,7 @@ export function createChannelUI({
             </label>
           </fieldset>
           <details id="channel-create-details">
-            <summary>Project brief and folder (optional)</summary>
-            <label for="channel-create-brief">Project brief</label>
-            <textarea id="channel-create-brief" maxlength="12000" rows="3" placeholder="What should the team accomplish?"></textarea>
+            <summary>Project folder (optional)</summary>
             <label for="channel-create-path">Project folder</label>
             <div class="folder-field">
               <input id="channel-create-path" maxlength="2000" placeholder="Enter a full folder path" aria-describedby="channel-create-access">
@@ -405,6 +405,7 @@ export function createChannelUI({
   folderPicker?.attach($("channel-create-path"), $("channel-create-path-browse"));
   $("channel-create-form").onsubmit = async (e) => {
     e.preventDefault();
+    if (!validBrief($("channel-create-brief"))) return;
     const button =
       e.submitter ||
       $("channel-create-form").querySelector("button[type=submit]");
@@ -413,8 +414,8 @@ export function createChannelUI({
     error("channel-create-error");
     try {
       const result = await api("/channels", {
-        title: $("channel-create-title").value,
-        purpose: $("channel-create-brief").value,
+        title: $("channel-create-title").value.trim(),
+        purpose: $("channel-create-brief").value.trim(),
         // An empty channel for invited sessions has no team setup.
         teamSetup: assemble,
         ...($("channel-create-path").value.trim()
@@ -1170,6 +1171,7 @@ export function createChannelUI({
       const descriptions = {
         "human.address-changed": () => `Agents should now address you as ${p.humanName}.`,
         "channel.created": () => "Channel created.",
+        "channel.renamed": () => e.authorId === "human" ? `You renamed this channel “${p.title}”.` : `The orchestrator named this channel “${p.title}”.`,
         "channel.brief": () => "The human updated the project brief.",
         "work.ready": () => `Shared reservation cleared for ${p.taskIds.join(", ")}${p.more ? " and " + p.more + " more" : ""}. Check the plan for current availability.`,
         "rotation.configured": () => `Session rotation changed to ${p.mode}.`,

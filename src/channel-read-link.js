@@ -1,4 +1,4 @@
-import { workMethod } from "./work-control.js";
+import { namingRequest, workMethod } from "./work-control.js";
 import { humanAddress } from "./settings.js";
 import { projectGuidance } from "./project-guidance.js";
 import { identityRequest } from "./session-identity.js";
@@ -268,11 +268,13 @@ export function readUnread(channels, agent, origin) {
   if (!lines.length && !more && !window.length) return `Nothing unread in ${title}.\n${periodText ? `${periodText}\n` : ""}`;
   const help = fetchCommand(`${origin}/r/${channels.readKey(agent)}/help`);
   const leads = channels.teamLeadId(id) === agent.id;
+  const naming = namingRequest(channel, agent.id);
   const identity = identityRequest(agent)
     ? [`Your model and thinking level are unknown: report them. How: ${help}`] : [];
   return [
     `Unread in ${title} for ${oneLine(memberName(agent))}. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing}${leads ? ` ${teamLeadReminder(orchestratorId === agent.id)}` : ""}`,
     ...window,
+    ...(naming && channels.periods.grant(id, agent.id) && !channels.rotation.self(id, agent.id)?.action ? [naming.instruction] : []),
     ...lines,
     ...(channel.orchestrationOnly && orchestratorId === agent.id ? [delegationRule] : []),
     ...identity,

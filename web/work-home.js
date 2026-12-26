@@ -2,6 +2,22 @@ import { policies } from "../src/rotation-options.js";
 import { effortOptions } from "./channel-team.js";
 import { setupRolePicker, validateRoles } from "./work-roles.js";
 
+export const briefPrompt = [
+  "What are we building, and who is it for?",
+  "What problem does it solve or what need does it meet?",
+  "How will we judge success?",
+].join("\n");
+export const nameHint = "Leave blank for the orchestrator to name the channel from your project brief.";
+
+// Native required handles empty fields. Also catch a pasted blank line.
+export function validBrief(field) {
+  if (field.value.trim()) return true;
+  field.setCustomValidity("Describe what we’re building before creating the channel.");
+  field.reportValidity();
+  field.setCustomValidity("");
+  return false;
+}
+
 // Choices belong to positions. Two members can share a role and use different models.
 const roles = ["Orchestrator", "Builder", "Review & QA", "Builder", "Research & Design"];
 const profiles = [
@@ -64,12 +80,13 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       </header>
       <form id="wh-form">
         <div class="wh-intent">
-          <textarea id="wh-goal" aria-label="Project brief" maxlength="12000" rows="4" required placeholder="Describe the outcome, what to protect, and how you’ll know it works…"></textarea>
+          <label class="wh-brief-label" for="wh-goal">Project brief <span>Required</span></label>
+          <textarea id="wh-goal" maxlength="12000" rows="4" required placeholder="${briefPrompt}"></textarea>
           <div class="wh-fields">
             <label class="wh-folder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="18" height="18" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10h18"/></svg>
             <input id="wh-path" aria-label="Project folder" maxlength="2000" placeholder="Project folder" autocomplete="off"></label>
             <button id="wh-browse" type="button">Browse…</button>
-            <input id="wh-title" aria-label="Channel name" maxlength="160" placeholder="Channel name (optional)">
+            <input id="wh-title" aria-label="Channel name (optional)" maxlength="160" placeholder="Channel name (or let the orchestrator pick)" title="${nameHint}">
           </div>
           <div id="wh-matches" aria-live="polite" hidden></div>
         </div>
@@ -301,7 +318,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
   $("wh-classic").onclick = () => location.hash = "conversations";
   form.onsubmit = async (event) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || !validBrief(goal)) return;
     const invite = !profile.roles.length;
     const people = quickTeam(profile.id, team);
     const body = {

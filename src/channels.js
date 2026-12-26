@@ -43,7 +43,7 @@ const launchedEffort = (seat) =>
 import { ChannelLead } from "./channel-lead.js";
 import { ChannelTeamProposals } from "./channel-team-proposals.js";
 import { ChannelResearch } from "./channel-research.js";
-import { holdsReservation, workMethod } from "./work-control.js";
+import { channelTitle, holdsReservation, namingRequest, workMethod } from "./work-control.js";
 import { periodInstructions } from "./channel-period-guidance.js";
 
 const hash = (value) =>
@@ -51,6 +51,14 @@ const hash = (value) =>
     .update(String(value || ""))
     .digest("hex");
 const key = (value) => value.normalize("NFKC").toLowerCase();
+
+// Staged and invite-only channels need a useful label before an orchestrator joins.
+function provisionalTitle(purpose) {
+  const headline = purpose.trim().split(/[\r\n]/, 1)[0].replace(/^#+\s*/, "").trim() || "New work channel";
+  const chars = [...headline];
+  return chars.length > 72 ? chars.slice(0, 71).join("").trimEnd() + "…" : headline;
+}
+
 export const channelWorkGuidance = [
   workMethod,
   fileGuidance,
@@ -150,6 +158,9 @@ export class Channels extends EventEmitter {
         this.db.exec("ALTER TABLE agents ADD COLUMN roles TEXT NOT NULL DEFAULT '[]'");
       if (!this.all("PRAGMA table_info(channels)").some((c) => c.name === "endedAt"))
         this.db.exec("ALTER TABLE channels ADD COLUMN endedAt INTEGER");
+      // Existing names are final, even when they match the first line of a brief.
+      if (!this.all("PRAGMA table_info(channels)").some((c) => c.name === "titleRequestId"))
+        this.db.exec("ALTER TABLE channels ADD COLUMN titleRequestId INTEGER");
       if (!this.all("PRAGMA table_info(channels)").some((c) => c.name === "orchestrationOnly"))
         this.db.exec("ALTER TABLE channels ADD COLUMN orchestrationOnly INTEGER NOT NULL DEFAULT 0");
       if (!this.all("PRAGMA table_info(channels)").some((c) => c.name === "pausedAt"))
@@ -413,12 +424,12 @@ export class Channels extends EventEmitter {
     }
     return e;
   }
-  create(input, { id = randomUUID(), publish = true } = {}) {
+  create(input, { id = randomUUID(), publish = true, requireBrief = false } = {}) {
     return this.atomic(() => {
-      const title = string(input.title, "title", 160),
-        purpose = input.purpose == null ? "" : String(input.purpose).trim();
-      if (purpose.length > 12000)
-        fail(400, "Project brief must be at most 12000 characters");
+      const chosen = channelTitle(input.title);
+      const purpose = !requireBrief && chosen && (input.purpose == null || input.purpose === "")
+        ? "" : string(input.purpose, "Project brief", 12000);
+      const title = chosen || provisionalTitle(purpose);
       const projectPath =
         input.projectPath == null
           ? ""
@@ -438,7 +449,8 @@ export class Channels extends EventEmitter {
       );
       mkdirSync(channelFolder(this.root, id), { recursive: true, mode: 0o700 });
       this.periods.open(id, this.channel(id).createdAt);
-      this.event(id, "channel.created", { title }, null, null, publish);
+      const created = this.event(id, "channel.created", { title }, null, null, publish);
+      if (!chosen) this.run("UPDATE channels SET titleRequestId=? WHERE id=?", created.id, id);
       return this.snapshot(id);
     });
   }
@@ -521,6 +533,9 @@ export class Channels extends EventEmitter {
     ).map((a) => this.publicAgent(this.refreshIdentity(a)));
     const tasks = this.tasks.list(id);
     const decisions = this.decisions.list(id);
+    const grant = agent && this.periods.grant(id, agent.id);
+    const rotation = agent && this.rotation.self(id, agent.id);
+    const naming = grant && !rotation?.action && namingRequest(channel, agent.id);
     return {
       channel,
       memory: projectMemory(decisions, methodFor(this, id, channel.purpose)),
@@ -536,8 +551,8 @@ export class Channels extends EventEmitter {
       keyFiles: this.files?.keyFiles?.(id) ?? [],
       agents,
       ...(agent ? {
-        self: { ...this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))), grant: this.periods.grant(id, agent.id), reconnect: this.periods.ownAttempt(id, agent.id),
-          rotation: this.rotation.self(id, agent.id),
+        self: { ...this.publicAgent(this.refreshIdentity(this.agent(id, agent.id))), grant, reconnect: this.periods.ownAttempt(id, agent.id),
+          rotation, ...(naming ? { naming } : {}),
           // A Council-started member rereads the Human's instructions here (#7155).
           ...(this.launch?.memberInstructions(agent.id) ? { instructions: this.launch.memberInstructions(agent.id) } : {}) },
         identityRequest: identityRequest(this.agent(id, agent.id)),
@@ -1149,12 +1164,37 @@ export class Channels extends EventEmitter {
         : {}),
     };
   }
-  renameChannel(id, title) {
-    const channel = this.channel(id);
-    title = string(title, "Channel name", 160);
-    this.run("UPDATE channels SET title=? WHERE id=?", title, id);
-    this.event(id, "channel.renamed", { title, oldTitle: channel.title }, "human");
-    return this.snapshot(id);
+  updateBrief(id, purpose) {
+    return this.atomic(() => {
+      const channel = this.writable(id);
+      if (typeof purpose !== "string" || purpose.length > 12000) fail(400, "Brief must be text of at most 12000 characters");
+      if (channel.purpose === purpose) return this.snapshot(id);
+      const pending = channel.titleRequestId != null;
+      if (pending && !purpose.trim()) fail(400, "Enter a project brief so the orchestrator can name this channel");
+      const event = this.event(id, "channel.brief", {
+        title: "Project brief", instruction: "Read the updated goal and constraints in channel.purpose and reconcile the plan before continuing.",
+      }, "human");
+      // An answer based on an older brief must not win a race with the edit.
+      this.run("UPDATE channels SET purpose=?,title=?,titleRequestId=? WHERE id=?",
+        purpose, pending ? provisionalTitle(purpose) : channel.title, pending ? event.id : null, id);
+      return this.snapshot(id);
+    });
+  }
+  renameChannel(id, title, agent = null, titleRequestId = null) {
+    return this.atomic(() => {
+      const channel = this.channel(id);
+      if (agent) {
+        if (agent.id !== channel.orchestratorId) fail(403, "Only the orchestrator can name this channel");
+        const request = namingRequest(channel, agent.id);
+        if (!request || request.titleRequestId !== titleRequestId)
+          fail(409, "This naming request is no longer active. Read the current work brief.");
+      }
+      title = string(title, "Channel name", agent ? 80 : 160);
+      if (agent && /[\x00-\x1f\u2028\u2029]/.test(title)) fail(400, "Use one line for the channel name");
+      this.run("UPDATE channels SET title=?,titleRequestId=NULL WHERE id=?", title, id);
+      this.event(id, "channel.renamed", { title, oldTitle: channel.title }, agent?.id ?? "human");
+      return agent ? { title } : this.snapshot(id);
+    });
   }
   remove(id) {
     this.channel(id);

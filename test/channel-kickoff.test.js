@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { claimSeat } from "../src/channel-access.js";
+import { channelRequest, claimSeat } from "../src/channel-access.js";
 import { kickoff } from "../src/channel-kickoff.js";
 import { EngineCatalog } from "../src/engines.js";
 import { startServer } from "../src/server.js";
@@ -84,6 +84,48 @@ async function fixture(t) {
   };
   return { c: await open(), spec, post, starts, reopen: async () => { await app.close(); return open(); } };
 }
+
+test("empty briefs never create projects and only implicit titles request a name", async (t) => {
+  const { c, spec, post, starts } = await fixture(t);
+  for (const purpose of [undefined, " ", "\n\t"]) {
+    assert.equal((await post({ ...spec, purpose, title: "Named" })).status, 400);
+    assert.equal((await post({ requestId: spec.requestId, purpose, start: false })).status, 400);
+  }
+  assert.equal(c.list().length, 0);
+  assert.equal(starts.length, 0);
+  const title = "Fix import errors";
+  const named = await post({ ...spec, title, start: false });
+  assert.equal(named.snapshot.channel.titleRequestId, null);
+  assert.equal((await post({ ...spec, start: false })).status, 409, "a retry cannot silently change who chooses the name");
+});
+
+test("an unnamed kickoff asks the orchestrator to choose a name on claim and remembers it on replay", async (t) => {
+  const { c, spec, post, reopen } = await fixture(t);
+  const { snapshot, results } = await post({ ...spec, title: "   ", workers: [] });
+  const { id, titleRequestId } = snapshot.channel;
+  assert.ok(titleRequestId);
+  const lead = await claimSeat({
+    joinFile: c.launch.joinFile(results[0].startId), engine: "codex", sessionName: randomUUID(), actualCwd: spec.projectPath,
+  });
+  assert.equal(lead.self.naming.titleRequestId, titleRequestId);
+  const { accessFile } = lead.sessionAccess;
+  const brief = await channelRequest({ accessFile, path: "/work-brief" });
+  assert.equal(brief.next, lead.self.naming.instruction);
+  assert.match(brief.text, /POST \/title/);
+  const title = "Legacy Project Imports";
+  const request = { accessFile, path: "/title", method: "POST", body: { ...brief.self.grant, titleRequestId, title } };
+  assert.equal((await channelRequest(request)).title, title);
+  await assert.rejects(channelRequest(request), { status: 409 });
+  assert.equal((await channelRequest({ accessFile, path: "/work-brief" })).self.naming, undefined);
+  const events = c.history(id, null).events.filter(e => e.type === "channel.renamed");
+  assert.equal(events.length, 1);
+  assert.equal(events[0].authorId, lead.self.id);
+  await reopen();
+  const saved = (await post({ ...spec, workers: [] })).snapshot.channel;
+  assert.equal(saved.id, id);
+  assert.equal(saved.title, title);
+  assert.equal(saved.titleRequestId, null);
+});
 
 test("quick teams give both builders the same role, distinct names and independent settings", async (t) => {
   const { spec, post, starts } = await fixture(t);

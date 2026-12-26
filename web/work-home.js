@@ -1,11 +1,23 @@
+// Larger teams append roles so model choices stay with the same person when resizing.
+const roles = ["Orchestrator", "Builder", "Review & QA", "Builder 2", "Research & Design"];
 const profiles = [
-  { id: "pair", label: "Pair", roles: ["Orchestrator", "Builder"], detail: "The lead plans and reviews. One builder owns delivery." },
-  { id: "team", label: "Trio", roles: ["Orchestrator", "Builder", "Review & QA"], detail: "A separate reviewer checks the riskiest changes and the integrated result." },
-  { id: "solo", label: "Solo", roles: ["Orchestrator"], detail: "Start with a working lead. Add specialists when the work splits." },
+  { id: "solo", label: "Solo", roles: roles.slice(0, 1), detail: "Start with a working lead. Add specialists when the work splits." },
+  { id: "pair", label: "Pair", roles: roles.slice(0, 2), detail: "The lead plans and reviews. One builder owns delivery." },
+  { id: "team", label: "Trio", roles: roles.slice(0, 3), detail: "A separate reviewer checks the riskiest changes and the integrated result." },
+  { id: "quartet", label: "Quartet", roles: roles.slice(0, 4), detail: "Two builders own separate parts of the project. A reviewer checks how they fit together." },
+  { id: "quintet", label: "Quintet", roles, detail: "A research and design specialist helps the lead shape the work for two builders and a reviewer." },
   { id: "invite", label: "Invite", roles: [], detail: "Bring sessions you already have open. They keep their permissions." },
 ];
 const platforms = { codex: "Codex", claude: "Claude Code", antigravity: "Antigravity" };
+const platformIds = Object.keys(platforms);
+const engineFor = (i, available = platformIds) => available.length ? available[i % available.length] : "codex";
+const member = (p, i) => ({ engine: p?.engine || engineFor(i), model: p?.model || "", effort: p?.effort || "" });
 const $ = (id) => document.getElementById(id);
+
+export function quickTeam(id, choices = []) {
+  const profile = profiles.find((p) => p.id === id);
+  return profile.roles.map((role, i) => ({ ...member(choices[i], i), ...(i ? { role } : {}) }));
+}
 
 // A quick way back to a known project. This is an advisory match on the
 // selected path only. The server validates the actual folder at kickoff.
@@ -20,16 +32,18 @@ export function matchingProjects(channels, folder) {
   return key ? channels.filter((c) => !c.archived && !c.endedAt && normalize(c.projectPath) === key) : [];
 }
 
-// Distinct silhouettes keep the lead, builder and reviewer easy to pick out.
+// The same silhouettes appear in setup and in the channel roster.
 export function bot(index = 0) {
   const icon = document.createElement("span");
-  const i = index % 3;
+  const i = index ? 1 + (index - 1) % (roles.length - 1) : 0;
   icon.className = `bot bot-${i}`;
   icon.setAttribute("aria-hidden", "true");
   const head = [
     '<path d="M7 12h18l3 4v8l-4 3H8l-4-3v-8z"/><path d="M16 12V7"/><circle cx="16" cy="5" r="2"/>',
     '<rect x="6" y="10" width="20" height="17" rx="4"/><path d="M11 10V6h10v4M3 16v5m26-5v5"/>',
     '<path d="M16 8c8 0 12 6 12 14l-5 5H9l-5-5C4 14 8 8 16 8z"/><path d="m9 10-3-5m17 5 3-5"/>',
+    '<path d="M5 14l5-5h12l5 5v9l-4 4H9l-4-4zM11 9V5m10 4V5M2 17v4m28-4v4"/>',
+    '<rect x="4" y="11" width="24" height="16" rx="8"/><path d="M16 11V6m-5 0h10M8 12V9m16 3V9"/>',
   ][i];
   icon.innerHTML = `<svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${head}<path stroke-width="2.9" d="M12 17.5v2.5m8-2.5v2.5"/></svg>`;
   return icon;
@@ -71,15 +85,14 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
       <section class="wh-return"><div class="work-line"><h2 id="wh-recent-heading">Recent work</h2><button id="wh-classic" class="work-link">Conversations &amp; tools ↗</button></div><div id="wh-recent"></div></section>
     </div>`;
   const form = $("wh-form"), seats = $("wh-seats"), goal = $("wh-goal");
-  let profile = profiles[0], catalog = [], launch = null, busy = false, detected = false, detecting = false;
-  const team = [{}, {}, {}];
+  let profile = profiles.find((p) => p.id === "pair"), catalog = [], launch = null, busy = false, detected = false, detecting = false;
+  const team = roles.map(() => ({}));
   // Remember only choices the human explicitly saved. Folder, brief, title,
   // permissions, request ID and the decision to launch are never persisted.
   const presetKey = "council.work-team.v1";
   let pinned = "";
   const currentTeam = () => JSON.stringify({
-    profile: profile.id, members: team.slice(0, profile.roles.length).map((p, i) =>
-      ({ engine: p.engine || Object.keys(platforms)[i], model: p.model || "", effort: p.effort || "" })),
+    profile: profile.id, members: team.slice(0, profile.roles.length).map(member),
     delegate: profile.roles.length > 1 && $("wh-delegate").checked,
   });
   try {
@@ -102,7 +115,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
   $("wh-pin").onclick = () => {
     try {
       const remove = pinned === currentTeam();
-      if (!remove) for (const [i, p] of team.slice(0, profile.roles.length).entries()) p.engine ||= Object.keys(platforms)[i];
+      if (!remove) for (const [i, p] of team.slice(0, profile.roles.length).entries()) p.engine ||= engineFor(i);
       if (remove) localStorage.removeItem(presetKey);
       else localStorage.setItem(presetKey, currentTeam());
       pinned = remove ? "" : currentTeam();
@@ -133,7 +146,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     while (seats.children.length > profile.roles.length) seats.lastChild.remove();
     profile.roles.forEach((role, i) => {
       const p = team[i];
-      const planned = p.engine || Object.keys(platforms)[i];
+      const planned = p.engine || engineFor(i);
       const engine = platform({ engine: planned });
       // Keep the native picker open when an unrelated CLI finishes probing.
       const previous = seats.children[i];
@@ -180,16 +193,16 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
   function setCatalog(engines) {
     catalog = engines;
     detected = true;
-    const available = Object.keys(platforms).filter((key) => ready(catalog.find((e) => e.id === key)));
+    const available = platformIds.filter((key) => ready(catalog.find((e) => e.id === key)));
     // Keep unavailable saved choices visible instead of silently switching models.
-    for (const [i, p] of team.entries()) p.engine ||= available[i] || available[0] || "codex";
+    for (const [i, p] of team.entries()) p.engine ||= engineFor(i, available);
     renderChoices();
   }
   async function detect(refresh = false) {
     if (detecting || (!refresh && detected)) return;
     detecting = $("wh-detect").disabled = true;
     if (refresh) issue();
-    const results = await Promise.allSettled(Object.keys(platforms).map(async (id) => {
+    const results = await Promise.allSettled(platformIds.map(async (id) => {
       const found = (await api("/engines?engine=" + id, refresh ? {} : undefined)).engines.find((e) => e.id === id);
       if (!found) return;
       catalog = [...catalog.filter((e) => e.id !== id), found];
@@ -234,7 +247,7 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     event.preventDefault();
     if (busy) return;
     const invite = !profile.roles.length;
-    const people = profile.roles.map((role, i) => ({ engine: team[i].engine || Object.keys(platforms)[i], model: team[i].model || "", effort: team[i].effort || "", ...(i ? { role } : {}) }));
+    const people = quickTeam(profile.id, team);
     const body = {
       purpose: goal.value.trim(), projectPath: $("wh-path").value.trim(), title: $("wh-title").value.trim(),
       start: !invite && event.submitter?.value === "start", lead: people[0] || null, workers: people.slice(1),

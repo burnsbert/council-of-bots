@@ -334,7 +334,8 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     absent.append(absentLabel);
     const returning = new Set(state.operation?.seats?.filter((entry) => entry.outcome && entry.outcome !== "confirmed").map((entry) => entry.seatId));
     const unfinished = new Set(tasks.filter((t) => !closed(t)).flatMap((t) => [t.assigneeSeatId, t.handoff?.toSeatId]));
-    active.forEach((s, i) => {
+    let workerIndex = 0;
+    active.forEach((s) => {
       const a = agents.find((a) => a.id === s.agentId && !a.leftAt);
       const stale = a && !a.managed && Date.now() - a.lastSeen > 300000;
       const runStatus = runLine(s.run);
@@ -364,7 +365,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
       if (run && runStatus?.action === "renew") controls.append(button("Renew link", async () => {
         try { await setupUI.renew(s.id, s.run.startId); } catch (e) { toast(e.message); }
       }));
-      card.append(bot(lead ? 0 : 1 + (i + 1) % 2), info, controls);
+      card.append(bot(lead ? 0 : ++workerIndex), info, controls);
       const inactive = joined.length && !a && !lead && s.hostKind === "invited" && !unfinished.has(s.id) && !returning.has(s.id);
       (inactive ? absent : panel).append(card);
     });

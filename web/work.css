@@ -4,12 +4,14 @@
   --line:#ffffff17; --line-strong:#ffffff2e;
   --text:#f3f1eb; --muted:#aaaeb8; --faint:#9297a4; --accent:#ffbd7d;
   --accent-bg:#ffb576; --accent-ink:#271708; --green:#76d7b0; --blue:#8cb6fa;
+  --bot-rose:#ffa1b3; --bot-violet:#c4a6ff;
   --tint:#ffab6512; --tint-border:#ffb06644;
 }
 :root[data-theme="light"] {
   --bg:#faf9f6; --rail:#f0efeb; --surface:#fff; --raised:#f5f4f0;
   --text:#242628; --muted:#64656c; --faint:#68696f; --accent:#9c460c;
   --accent-bg:#9f440c; --accent-ink:#fff; --green:#06734e; --blue:#305fb0;
+  --bot-rose:#a83659; --bot-violet:#6b41ab;
 }
 #nav-expand { display:none }
 .rail { overflow-y:auto }
@@ -41,6 +43,9 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 .bot { display:inline-grid; place-items:center; color:var(--accent); background:var(--tint); border:1px solid var(--tint-border); width:40px; height:40px; border-radius:12px; flex-shrink:0 }
 .bot-1 { color:var(--green); background:var(--green-soft); border-color:color-mix(in srgb,var(--green) 28%, transparent) }
 .bot-2 { color:var(--blue); background:var(--blue-soft); border-color:color-mix(in srgb,var(--blue) 26%, transparent) }
+.bot-3 { color:var(--bot-rose) }
+.bot-4 { color:var(--bot-violet) }
+.bot-3,.bot-4 { background:color-mix(in srgb,currentColor 9%,transparent); border-color:color-mix(in srgb,currentColor 26%,transparent) }
 .wh-wrap { width:min(790px, 90%); margin:0 auto; padding:clamp(34px,7vh,100px) 0 52px }
 .wh-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:24px }
 #work-home h1 { font-size:clamp(30px,4.5cqw,42px); font-weight:600; letter-spacing:-.045em; margin-top:6px }
@@ -48,6 +53,9 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 #wh-crew .bot { width:56px; height:56px; border-radius:50% }
 #wh-crew .bot svg { width:38px; height:38px }
 #wh-crew .bot:nth-child(2) { transform:translateY(7px) rotate(8deg) }
+#wh-crew:has(.bot:nth-child(4)) .bot { width:46px; height:46px }
+#wh-crew .bot:nth-child(4) { transform:translateY(6px) rotate(-7deg) }
+#wh-crew .bot:nth-child(5) { transform:rotate(9deg) }
 #wh-crew .bot:first-child { transform:rotate(-9deg) }
 #wh-form { background:var(--surface); border-radius:18px; border:1px solid var(--line-strong); box-shadow:0 12px 40px #00000010; overflow:hidden; padding:0 }
 .wh-intent { padding:22px 24px 17px; border-bottom:1px solid var(--line); background:color-mix(in srgb, var(--surface),var(--bg) 33%) }
@@ -234,6 +242,8 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
   .wh-head { margin-left:6px; margin-bottom:16px }
   #work-home h1 { font-size:27px }
   .wh-intent,.wh-roster,.wh-submit { padding:14px }
+  #wh-profiles { display:grid; width:100%; grid-template-columns:repeat(3,minmax(0,1fr)) }
+  #wh-profiles button { min-width:0; padding:8px 4px }
   #wh-warning { margin:0 14px }
   #wh-goal { font-size:16px }
   .wh-fields { flex-wrap:wrap }

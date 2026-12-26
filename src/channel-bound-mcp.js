@@ -9,6 +9,10 @@ import { fileGuidance } from "./channel-file-guidance.js";
 import { isSupportedChannelPath } from "./channel-access.js";
 import { packageVersion } from "./version.js";
 
+const schedulingFields = {
+  dependsOn: z.array(z.string()).optional().describe("Prerequisite task IDs. Wait for successful completion."),
+  writeScopes: z.array(z.string()).optional().describe("Exclusive project-relative files, directories or @resource names while accepted."),
+};
 const ACCESS_FILE_FIELD = z
   .string()
   .optional()
@@ -102,6 +106,46 @@ export const channelToolDefinitions = [
     method: "POST",
   },
   {
+    name: "channel_work_brief",
+    description: "Compact shared handoff after interruption or context loss, with self.grant and self.reconnect. Does not mark messages read. Get current tasks and unread directions before working.",
+    schema: {}, action: "/work-brief", method: "GET",
+  },
+  {
+    name: "channel_checkpoint",
+    description: "Lead only. Save a rolling, public handoff. Use the latest work brief's checkpoint.eventId as after, or 0 for the first. Never include DMs or secrets.",
+    schema: { after: z.number().int().nonnegative(), summary: z.string(), next: z.string(), risks: z.string().optional() },
+    action: "/checkpoint",
+  },
+  {
+    name: "channel_plan",
+    description: "Lead only. Create up to 16 related tasks together or none. Reference earlier tasks by $ref in dependsOn and covers. Checks default to waiting on covers. Assignees still accept explicitly.",
+    schema: {
+      tasks: z.array(z.object({
+        ...schedulingFields, ref: z.string().optional(), id: z.string().optional(),
+        title: z.string(), description: z.string().optional(), assigneeId: z.string().optional(),
+        kind: z.enum(["research","requirements","design","build","review","verify"]).optional(),
+        covers: z.array(z.string()).optional(), milestoneId: z.string().optional(),
+      })).min(1).max(16),
+    },
+    action: "/plan",
+  },
+  {
+    name: "channel_checks",
+    description: "List running and recent expensive checks and evidence. Verify the exact revision and environment before reuse.",
+    schema: { before: z.number().int().positive().optional().describe("Use the previous page's before ID for older results") },
+    action: (a) => a.before ? `/checks?before=${a.before}` : "/checks", method: "GET",
+  },
+  {
+    name: "channel_check",
+    description: "Reserve an expensive check before running (name, resource, revision identifying code and environment, repeatReason for repeats). Finish by runId with outcome and evidence. This tool does not execute tests or stop processes.",
+    schema: {
+      action: z.enum(["start","finish"]), name: z.string().optional(), resource: z.string().optional(),
+      revision: z.string().max(160).optional(), repeatReason: z.string().max(400).optional(), runId: z.number().int().positive().optional(),
+      outcome: z.enum(["pass","fail","cancelled"]).optional(), evidence: z.string().optional(),
+    },
+    action: "/checks",
+  },
+  {
     name: "channel_tasks",
     description:
       "Read shared tasks and their versions. Reading does not accept an assignment.",
@@ -114,6 +158,7 @@ export const channelToolDefinitions = [
     description:
       "Create a shared task; assignment awaits the assignee's explicit acceptance. Do not copy private messages into tasks. Every task has exactly one ID, unique in this channel: leave id out to get the next number under the prefix set in Settings, or pass one that follows this project's own naming convention, such as a ticket ID. Never put an ID, step number or plan code in the title. Give a kind when one fits: research, requirements or design tasks finish with a document; review or verify tasks name the tasks they check in covers and finish with a pass or fail; build is everything else that produces the product. Leave kind out when none fits.",
     schema: {
+      ...schedulingFields,
       kind: z.enum(["research", "requirements", "design", "build", "review", "verify"]).nullable().optional().describe("What kind of work this is; leave it out (or null) when none fits"),
       covers: z.array(z.string()).optional().describe("Review and verify tasks only: the IDs of the tasks being checked"),
       milestoneId: z.string().optional().describe("The planned or active milestone it belongs to, such as M-2"),
@@ -161,6 +206,7 @@ export const channelToolDefinitions = [
       delivery: z
         .enum(["implemented", "committed", "live", "not_applicable"])
         .optional(),
+      ...schedulingFields,
       kind: z.enum(["research", "requirements", "design", "build", "review", "verify"]).nullable().optional().describe("What kind of work this is; leave it out (or null) when none fits"),
       covers: z.array(z.string()).optional(),
       outcome: z.enum(["pass", "fail"]).optional().describe("Completing a review or verify task: did the work pass?"),
@@ -394,6 +440,12 @@ export const channelToolDefinitions = [
     },
     action: (a) => `/files/${a.fileId}`,
     method: "POST",
+  },
+  {
+    name: "channel_period_check",
+    description: "Before a costly or external stage, verify your original work grant is still active. Stop on error.",
+    schema: { periodId: z.string(), grantVersion: z.number().int().positive() },
+    action: "/periods/check",
   },
   {
     name: "channel_period_wrap_up",

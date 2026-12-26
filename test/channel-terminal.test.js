@@ -12,19 +12,25 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { kickoff } from "../src/channel-kickoff.js";
+import { TerminalWake, QUIET_MS } from "../src/channel-terminal-wake.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { Terminal } from "@xterm/xterm/lib/xterm.mjs";
 import { Unicode11Addon } from "@xterm/addon-unicode11/lib/addon-unicode11.mjs";
 import { startServer } from "../src/server.js";
 import { claimSeat } from "../src/channel-access.js";
+import { cleanUpFixtureTerminals } from "../fixtures/terminal-cleanup.js";
 import {
   TerminalScreen,
   CHECKPOINT_BYTES,
   RECENT_BYTES,
 } from "../src/channel-terminal-screen.js";
 
-async function until(fn) {
-  for (let i = 0; i < 150; i++) {
+cleanUpFixtureTerminals();
+
+async function until(fn, attempts = 150) {
+  for (let i = 0; i < attempts; i++) {
     const result = await fn();
     if (result) return result;
     await delay(30);
@@ -462,6 +468,59 @@ test("restart reconciles recorded process identity without starting a terminal",
   } finally {
     await restored.close();
   }
+});
+
+test("quick start carries all three launch prompts through real terminals and the protected helper", { timeout: 90000 }, async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "council-pty-")));
+  const root = join(base, "Data"), projectPath = join(base, "Café project");
+  mkdirSync(projectPath);
+  const app = await startServer({ root, port: 0, participantOptions: { catalog: { list: assert.fail }, sessionFactory: assert.fail } });
+  t.after(async () => {
+    await app.close();
+    rmSync(base, { recursive: true, force: true });
+  });
+  const c = app.channels;
+  const fake = fileURLToPath(new URL("../fixtures/terminal-join.mjs", import.meta.url));
+  c.launch.tools = async (engine) => ({
+    executable: { path: process.execPath, command: process.execPath, args: [fake, engine] },
+    models: [{ id: "fixture", isDefault: true, efforts: ["high"] }],
+    version: "fixture", help: async () => "--dangerously-bypass-approvals-and-sandbox -C -m -c --model --dangerously-skip-permissions --effort --session-id -i",
+  });
+  const engines = ["codex", "claude", "antigravity"];
+  const result = await kickoff(c, {
+    requestId: randomUUID(), purpose: "Café — clipboard", projectPath, start: true,
+    lead: { engine: "codex", model: "fixture", effort: "high" },
+    workers: [{ engine: "claude", role: "Builder" }, { engine: "antigravity", role: "Reviewer" }],
+  });
+  const id = result.snapshot.channel.id;
+  assert.deepEqual(result.results.map((r) => r.mode || r.code), ["terminal", "terminal", "terminal"]);
+  const reports = engines.map((engine) => join(projectPath, `${engine}.json`));
+  await until(() => reports.every((path) => existsSync(path) && readFileSync(path, "utf8")), 1500);
+  for (const file of reports) {
+    const record = JSON.parse(readFileSync(file, "utf8"));
+    assert.ok(record.joined, `Terminal failed while ${record.failed}`);
+    if (record.engine === "codex") assert.equal(c.channel(id).orchestratorId, record.id);
+  }
+  const messages = c.history(id, null).events.filter((e) => e.type === "message" && e.recipientId === "human");
+  assert.deepEqual(messages.map((e) => e.payload.text).sort(), engines.map((e) => `${e} joined from a terminal`).sort());
+  assert.equal(c.terminalHost.owners(id).length, 3);
+  // Advance the quiet interval without sleeping through it in every test.
+  // Only the fixture children show these prompts. No real CLI is launched.
+  const runs = [...c.terminalHost.screens.values()];
+  await until(() => runs.every((r) => r.screen.lines().some((line) => line.trim() === ">")));
+  let now = Date.now();
+  const wake = new TerminalWake(c, c.terminalHost, { now: () => now });
+  c.message(id, null, { text: "Follow-up in the terminal", to: "everyone" });
+  wake.tick();
+  now += QUIET_MS + 1;
+  wake.tick();
+  await until(() => engines.every((engine) => existsSync(join(projectPath, engine + ".awake"))));
+  const periodId = c.periods.currentId(id);
+  c.periods.stop(id, { periodId });
+  c.periods.closeStop(id, { periodId });
+  await until(() => c.terminalHost.owners(id).length === 0, 500);
+  assert.ok(c.channel(id).stoppedAt);
+  assert.ok(existsSync(projectPath));
 });
 
 test("Show terminals opens the last terminal shown, else the lead's, else the first", async () => {

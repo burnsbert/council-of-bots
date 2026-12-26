@@ -498,10 +498,7 @@ test("catalog validates per-model efforts and preserves Antigravity's exact mode
     [["low"], ["high"], []],
   );
   const c = new EngineCatalog();
-  c.cache = {
-    at: Date.now(),
-    engines: [{ id: "antigravity", installed: true, models }],
-  };
+  c.discover = async (id) => ({ id, installed: true, models });
   await assert.rejects(
     c.resolve("antigravity", "model-one-low", "high"),
     /does not support/,
@@ -1321,7 +1318,7 @@ rl.on("line", (line) => {
     assert.deepEqual(info.models[2].efforts, []);
   }
 
-  catalog.cache = { at: Date.now(), engines: [cursorInfo, grokInfo] };
+  catalog.discover = async (id) => [cursorInfo, grokInfo].find((e) => e.id === id);
   await assert.rejects(
     catalog.resolve("grok", "grok-fast", "high"),
     /does not support/,

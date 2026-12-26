@@ -92,7 +92,7 @@ export class ChannelAccess {
   }
 }
 export function accessInstructions(info) {
-  return `Session access survives scratch-kernel resets. Use ${info.command} with JSON on stdin ${JSON.stringify({ accessFile: info.accessFile, path: "/history?after=0" })}; replace 0 with your last consumed cursor if known and paginate while hasMore. It authenticates locally without printing your token. For other channel operations use the same accessFile plus path, method GET or POST, and body for POST. Do not rejoin after losing scratch variables. The file is specific to this membership, outside the project; never post its contents. If access is revoked or the file is missing, ask the human to restore session access.`;
+  return `Session access survives scratch-kernel resets. Use ${info.command} with JSON on stdin ${JSON.stringify({ accessFile: info.accessFile, path: "/work-brief" })} for current state and self.grant. Check your unread link or GET /history?after=CURSOR with your last consumed cursor, paginating while hasMore. It authenticates locally without printing your token. For other channel operations use the same accessFile plus path, method GET or POST, and body for POST. Do not rejoin after losing scratch variables. The file is specific to this membership, outside the project; never post its contents. If access is revoked or the file is missing, ask the human to restore session access.`;
 }
 export async function readChannelAccess(input) {
   if (typeof input.accessFile !== "string" || !isAbsolute(input.accessFile)) throw new Error("Supply the absolute session accessFile from your invitation or alert");
@@ -104,7 +104,7 @@ export async function readChannelAccess(input) {
   return { ...data, token };
 }
 const CHANNEL_PATH_RE =
-  /^(?:\/(?:history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|milestones(?:\/M-[0-9]{1,6})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?|periods\/(?:check|wrap-up|reconnect)|help\/reconnect|team\/proposals))?(?:\?[^#\s]*)?$/;
+  /^(?:\/(?:work-brief|checks|plan|checkpoint|history|identity|status|leave|roles|messages(?:\/[1-9][0-9]*\/ack)?|tasks(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|decisions(?:\/[a-f0-9-]{36})?|milestones(?:\/M-[0-9]{1,6})?|questions(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?|files(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}(?:\/content)?)?|notifications(?:\/(?:register|report|confirm))?|periods\/(?:check|wrap-up|reconnect)|help\/reconnect|team\/proposals))?(?:\?[^#\s]*)?$/;
 export function isSupportedChannelPath(path) {
   if (typeof path !== "string" || !CHANNEL_PATH_RE.test(path)) return false;
   return !path.split("?", 1)[0].split("/").some((segment) => segment === "." || segment === "..");
@@ -134,5 +134,25 @@ export async function channelRequest(input) {
 export async function channelRequestCli() {
   let text = "";
   for await (const chunk of process.stdin) { text += chunk; if (text.length > 100000) throw new Error("Channel request too large"); }
-  console.log(JSON.stringify(await channelRequest(JSON.parse(text))));
+  const input = JSON.parse(text);
+  const result = await channelRequest(input);
+  console.log(JSON.stringify(input.action === "claim" ? initialContext(result) : result));
+}
+
+// Keep the protected access path, human instructions and current grant visible
+// even in clients that truncate long tool output. The full snapshot is still
+// available at path "" through channel-request.
+export function initialContext(reply) {
+  if (JSON.stringify(reply).length <= 24000) return reply;
+  const { sessionAccess, readUrl, self, channel, teamLeadId, agents, catchUp,
+    identityRequest, accessInstructions, textEncoding, workGuidance, projectGuidance, questionGuidance } = reply;
+  const { id, title, projectPath, orchestrationOnly, orchestratorId, currentPeriodId, pausedAt } = channel;
+  return {
+    sessionAccess, readUrl, self,
+    context: 'Large project. GET /work-brief for a shared handoff, then open readUrl for unread messages. Use path "" for the full project brief and roster before acting. Retrieve current task versions with GET /tasks/TASK_ID.',
+    channel: { id, title, projectPath, orchestrationOnly, orchestratorId, currentPeriodId, pausedAt },
+    teamLeadId, identityRequest, textEncoding, accessInstructions, workGuidance, projectGuidance, questionGuidance,
+    ...(catchUp ? { catchUp: { focus: catchUp.focus, afterEventId: catchUp.afterEventId, throughEventId: catchUp.throughEventId } } : {}),
+    agents: agents.filter((a) => !a.leftAt).map(({ id, name, roles }) => ({ id, name, roles })),
+  };
 }

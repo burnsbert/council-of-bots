@@ -137,6 +137,7 @@ const dialogHtml = `
       <h2 id="period-continue-heading">Continue the project</h2>
       <label for="period-focus">What should the team do this time?</label>
       <textarea id="period-focus" rows="3" maxlength="4000" placeholder="For example: finish the return view, then check it in a browser"></textarea>
+      <button type="button" id="period-use-handoff" class="work-link" hidden>Use the handoff’s next step</button>
       <fieldset class="period-seats"><legend>Team</legend><p id="period-seats-help" class="channel-help">Untick members to continue with part of the team. Unticked members stay offline and keep their tasks.</p><div id="period-seat-list"></div></fieldset>
       <p id="period-continue-note" class="channel-help">Members that come back use model quota on their platforms. Each reads the project record and confirms its tasks before working.</p>
       <p id="period-continue-error" role="alert" hidden></p>
@@ -359,12 +360,15 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     $("period-continue-submit").textContent = continueLabel(selectedPlans());
   }
   function renderSeats() {
-    const list = $("period-seat-list"); list.replaceChildren();
+    const list = $("period-seat-list");
+    const picks = new Map([...list.querySelectorAll("input")].map((box) => [box.value, box.checked]));
+    list.replaceChildren();
     const seats = returnData?.seats || [];
+    $("period-continue-submit").disabled = continuing || !returnData?.stoppedPeriodId;
     if (!seats.length) list.append(node("p", returnData?.error ? `Couldn't load the team: ${returnData.error}` : returnData ? "No saved team members." : "Loading the team…", "channel-help"));
     for (const s of seats) {
       const row = node("label", undefined, "period-seat-option");
-      const box = document.createElement("input"); box.type = "checkbox"; box.checked = true; box.value = s.seatId; box.dataset.plan = s.plan; box.onchange = syncButton;
+      const box = document.createElement("input"); box.type = "checkbox"; box.checked = picks.get(s.seatId) ?? true; box.value = s.seatId; box.dataset.plan = s.plan; box.onchange = syncButton;
       const text = node("span");
       text.append(node("strong", s.name), node("small", seatIdentity(s)), node("small", `${folderLine(s)} · ${hostLabel(s.hostKind)}`), node("span", planLabel(s.plan), `period-status is-${s.plan}`));
       if (folderCheckLine(s)) text.append(node("small", folderCheckLine(s)));
@@ -387,10 +391,26 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     continueRequest = { requestId: newId(), sent: false };
     error("period-continue-error");
     $("period-focus").value = ""; $("period-focus").readOnly = false;
-    $("period-continue-submit").disabled = false;
+    $("period-seat-list").replaceChildren();
+    const suggestion = $("period-use-handoff");
+    suggestion.hidden = true;
+    const request = continueRequest;
+    void api(`/channels/${id}/work-brief`).then(({ checkpoint }) => {
+      if (request !== continueRequest || request.sent || !checkpoint?.next || getChannelId() !== id) return;
+      suggestion.hidden = false;
+      suggestion.title = checkpoint.next;
+      suggestion.onclick = () => {
+        const box = $("period-focus");
+        if (box.value.trim()) box.value = (box.value.trim() + "\n" + checkpoint.next).slice(0, box.maxLength);
+        else box.value = checkpoint.next;
+        suggestion.hidden = true;
+        box.focus();
+      };
+    }).catch(() => {}); // The saved team can still be used without a checkpoint.
     $("period-continue-cancel").hidden = false;
     $("period-seats-help").hidden = false;
     $("period-continue-note").textContent = "Members that come back use model quota on their platforms. Each reads the project record and confirms its tasks before working.";
+    if (returnFor !== id) returnData = null;
     renderSeats();
     $("period-continue-dialog").showModal();
     $("period-focus").focus();
@@ -407,7 +427,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
       markSent();
     } catch (e) {
       // Pressed in another tab first: show that one's progress instead.
-      if (e.status === 409) { markSent(); toast("Continue was already started. Showing its progress."); }
+      if (e.code === "already_continued") { markSent(); toast("Continue was already started. Showing its progress."); }
       else error("period-continue-error", e.message);
     } finally {
       continuing = false; $("period-continue-submit").disabled = false;
@@ -418,6 +438,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
   function markSent() {
     continueRequest.sent = true;
     $("period-focus").readOnly = true;
+    $("period-use-handoff").hidden = true;
     $("period-continue-submit").textContent = "Done";
     $("period-continue-cancel").hidden = true;
     $("period-seats-help").hidden = true;

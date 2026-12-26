@@ -1,3 +1,5 @@
+import { leadMethod } from "./work-control.js";
+
 // Every work channel has one team lead: the orchestrator, or with none the
 // oldest agent. The team lead breaks impasses and controls the task list.
 // The orchestrator keeps coordinating exactly as it does; what this adds is
@@ -25,7 +27,8 @@ const decisionBulletsInterim = `What keeping the decision list accurate covers:
 
 const roleBullets = `You can assign roles via channel_roles or POST /roles with agentId. Use up to two optional roles per member for lasting responsibilities such as Front End, API Work or UX Design, never a task. Roles guide task assignment as guidance, not strict rules. Leave orchestrator and team lead roles to Council.`;
 
-const planningShared = `- Run one milestone at a time. Assign build work, and tasks with no kind, only from the active milestone (schedule a task with action edit and milestoneId). Research and design for the next milestone may run ahead.
+const planningShared = `${leadMethod}
+- Run one milestone at a time. Assign build work, and tasks with no kind, only from the active milestone (schedule a task with action edit and milestoneId). Research and design for the next milestone may run ahead.
 - Before completing a milestone, a verify task must check its "done when" and pass. Give review and verify tasks to someone other than the builder when you can. When a check fails, assign the fix and recheck the affected work.
 - When a milestone completes, re-read the remaining milestones against what the team learned: reorder, split or drop them. Then start the next one in the same turn. Nothing starts the next milestone for you.
 - Research consequential unknowns before relying on them.

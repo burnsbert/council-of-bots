@@ -1,4 +1,5 @@
 import { fail, string } from "./store.js";
+import { compareResults } from "./task-readiness.js";
 
 const optionalText = (value, label, max) => value == null || value === "" ? "" : string(value, label, max);
 const finished = (task) => task.status === "completed" || task.status === "cancelled";
@@ -48,17 +49,18 @@ export class ChannelMilestones {
   // What readers see: the stored milestone plus progress worked out now.
   present(m, tasks, team) {
     const mine = tasks.filter((t) => t.milestoneId && t.milestoneId.toLowerCase() === m.id.toLowerCase());
-    const verify = mine.filter((t) => t.kind === "verify" && t.status === "completed" && t.outcome).sort((a, b) => b.completedAt - a.completedAt)[0];
+    const verify = mine.filter((t) => t.kind === "verify" && t.status === "completed" && t.outcome)
+      .sort((a, b) => compareResults(b, a))[0];
     return {
       ...m,
       tasks: { total: mine.filter((t) => t.status !== "cancelled").length, finished: mine.filter((t) => t.status === "completed").length },
-      lastVerify: verify ? { taskId: verify.id, outcome: verify.outcome } : null,
+      lastVerify: verify ? { taskId: verify.id, outcome: verify.readiness.state === "stale" ? "stale" : verify.outcome } : null,
       ...(m.tentative ? { tentative: { ...m.tentative, contested: this.contested(m.tentative, team.others) } } : {}),
     };
   }
-  list(channelId) {
+  list(channelId, tasks = this.channels.tasks.list(channelId)) {
     this.channels.channel(channelId);
-    const tasks = this.channels.tasks.list(channelId), team = this.team(channelId);
+    const team = this.team(channelId);
     return this.rows(channelId).map((m) => this.present(m, tasks, team));
   }
   view(channelId, id) {
@@ -176,6 +178,8 @@ export class ChannelMilestones {
           m.evidence = string(input.evidence, "Completion evidence", 8000);
           const { lastVerify } = this.view(channelId, m.id);
           const verified = lastVerify?.outcome === "pass";
+          if (!human && lastVerify?.outcome === "stale")
+            fail(409, `The latest verify task, ${lastVerify.taskId}, is stale. Recheck the changed work or ask the human to complete the milestone anyway.`);
           if (!verified && !human) fail(409, lastVerify ? `The latest verify task, ${lastVerify.taskId}, failed. Fix the work and verify it again, or ask the human to complete the milestone anyway` : "Add a verify task to this milestone and complete it with a pass first, or ask the human to complete the milestone anyway");
           m.completedWithoutVerify = !verified;
           m.status = "done"; m.completedAt = now;

@@ -67,7 +67,7 @@ export function createMilestoneUI({ api, node, getState, refresh, showView, read
     $("channel-milestone-heading").textContent = m ? `${form.heading}: ${m.id} · ${m.title}` : form.heading;
     let context = form.context || "";
     if (kind === "complete" && m.lastVerify?.outcome !== "pass")
-      context = m.lastVerify ? `The latest verify task, ${m.lastVerify.taskId}, failed. Completing it anyway is recorded.` : "No verify task has passed in this milestone. Completing it anyway is recorded.";
+      context = m.lastVerify ? `The latest verify task, ${m.lastVerify.taskId}, ${m.lastVerify.outcome === "stale" ? "is out of date" : "failed"}. Completing it anyway is recorded.` : "No verify task has passed in this milestone. Completing it anyway is recorded.";
     $("channel-milestone-context").textContent = context; $("channel-milestone-context").hidden = !context;
     const wording = kind === "create" || kind === "edit";
     $("channel-milestone-wording").hidden = !wording;
@@ -124,7 +124,7 @@ export function createMilestoneUI({ api, node, getState, refresh, showView, read
     heading.append(title, chips); article.append(heading);
     article.append(node("p", `Done when: ${m.outcome}`, "channel-task-text"));
     const tasks = (state.tasks || []).filter((t) => t.milestoneId?.toLowerCase() === m.id.toLowerCase() && t.status !== "cancelled");
-    article.append(node("p", `${progressText(m)} tasks done${m.lastVerify ? ` · Latest verify: ${m.lastVerify.taskId} ${m.lastVerify.outcome === "pass" ? "passed" : "failed"}` : ""}`, "channel-task-owner"));
+    article.append(node("p", `${progressText(m)} tasks done${m.lastVerify ? ` · Latest verify: ${m.lastVerify.taskId} ${m.lastVerify.outcome === "pass" ? "passed" : m.lastVerify.outcome === "stale" ? "out of date" : "failed"}` : ""}`, "channel-task-owner"));
     if (m.completedWithoutVerify && m.status === "done") article.append(node("p", "Completed by the human without a passing verify.", "channel-help"));
     if (m.status === "done" && m.evidence) article.append(node("p", `Evidence: ${m.evidence}`, "channel-task-text channel-task-evidence"));
     for (const n of m.notes || []) article.append(node("p", `${name(n.by)} ${n.action === "undo" ? "undid a change" : n.action === "drop" ? "dropped it" : "reopened it"}: ${n.text}`, "channel-help"));

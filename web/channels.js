@@ -1,3 +1,5 @@
+import { createWorkDesk } from "./work-desk.js";
+import { createWorkHome } from "./work-home.js";
 import { createTaskUI, taskHeading } from "./channel-tasks.js";
 import { createDecisionUI } from "./channel-decisions.js";
 import { createQuestionUI, questionActivity } from "./channel-questions.js";
@@ -165,7 +167,7 @@ export function createChannelUI({
     rosterKey = "",
     selection = null;
   const drafts = new Map();
-  const messageEvents = new Map();
+  const messageEvents = new Map(), messageHeaders = new WeakMap();
   const systemLabels = new Map();
   const renames = new Map();
   const historicalLabel = (id, savedName, at) => {
@@ -392,7 +394,15 @@ export function createChannelUI({
     error("channel-create-error");
     $("channel-create-dialog").showModal();
   }
-  $("new-channel").onclick = create;
+  const launches = new Map();
+  const home = createWorkHome({
+    api, node, toast, folderPicker, advanced: create,
+    onLaunch: (result, invite) => launches.set(result.snapshot.channel.id, { results: result.results, invite }),
+  });
+  $("new-channel").onclick = () => {
+    if (location.hash) location.hash = "";
+    else home.focus();
+  };
   for (const button of document.querySelectorAll("[data-new-channel]"))
     button.onclick = create;
   folderPicker?.attach($("channel-create-path"), $("channel-create-path-browse"));
@@ -424,6 +434,20 @@ export function createChannelUI({
       button.disabled = false;
     }
   };
+  let earlier = false;
+  async function seeAll() {
+    const id = current, epoch = generation;
+    while (loading) await new Promise((r) => setTimeout(r, 30));
+    if (!earlier || epoch !== generation) return;
+    earlier = false;
+    cursor = 0;
+    messageEvents.clear();
+    systemLabels.clear();
+    renames.clear();
+    readReceipts.clear();
+    $("channel-messages").replaceChildren();
+    await refresh(id, epoch);
+  }
   async function refresh(id = current, epoch = generation) {
     if (!id || loading) return;
     loading = true;
@@ -432,15 +456,19 @@ export function createChannelUI({
       if (id !== current || epoch !== generation) return;
       state = result;
       renderState();
+      desk.render();
       let page;
       do {
-        page = await api(`/channels/${id}/history?after=${cursor}`);
+        page = await api(`/channels/${id}/history?after=${cursor}${!cursor && desk.active() ? "&tail=1" : ""}`);
         if (id !== current || epoch !== generation) return;
         const feed = $("channel-messages"),
           bottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
         for (const event of page.events) if (event.type === "agent.renamed") renames.set(event.id, event);
         for (const event of page.events) appendEvent(event);
-        refreshHistoryLabels();
+        if (page.hasEarlier != null) earlier = page.hasEarlier;
+        desk.changed(page.events);
+        desk.messages(earlier);
+        if (page.events.some((e) => e.type === "agent.renamed" || e.type === "human.address-changed" || e.type === "agent.identity")) refreshHistoryLabels();
         cursor = page.cursor;
         if (bottom) feed.scrollTop = feed.scrollHeight;
       } while (page.hasMore);
@@ -456,6 +484,7 @@ export function createChannelUI({
   // Nobody can post to an ended or archived channel, so its message box goes.
   const syncComposer = () => { $("channel-composer").hidden = workView !== "activity" || channelReadOnly(state?.channel); };
   function showWorkView(view) {
+    if (view !== "activity" && desk.active()) { desk.openTool(view); return; }
     workView = view;
     // Active and completed tasks are two tabs over one task board.
     $("channel-task-board").hidden = view !== "tasks" && view !== "completed";
@@ -476,7 +505,7 @@ export function createChannelUI({
   }
   const workViews = ["activity", "milestones", "tasks", "completed", "decisions", "questions", "files"];
   for (const name of workViews) $(`channel-${name}-tab`).onclick = () => showWorkView(name);
-  const tasksUI = createTaskUI({ api, node, getState: () => state, getView: () => workView, refresh, showView: showWorkView, historicalLabel, readOnly: channelReadOnly, groupTasks });
+  const tasksUI = createTaskUI({ api, node, getState: () => state, getView: () => workView, refresh, showView: showWorkView, keepView: () => desk.active(), historicalLabel, readOnly: channelReadOnly, groupTasks });
   const milestonesUI = createMilestoneUI({ api, node, getState: () => state, refresh, showView: showWorkView, readOnly: channelReadOnly });
   $("channel-milestone-line").onclick = () => showWorkView("milestones");
   const decisionsUI = createDecisionUI({ api, node, getState: () => state, refresh, showView: showWorkView, readOnly: channelReadOnly, orchestratorMode: hasOrchestrator });
@@ -549,6 +578,29 @@ export function createChannelUI({
   });
   $("channel-edit-team").onclick = () => editTeamUI.open();
   $("channel-work-history").onclick = () => void teamUI.openHistory();
+  const desk = createWorkDesk({
+    api, node, toast, setupUI, tasksUI, refresh: () => refresh(), getState: () => state,
+    seeAll, showView: showWorkView, showTerminal: (seatId) => terminalUI.open(seatId),
+    direct: (id, suggestion = "") => {
+      const box = $("channel-message"), to = $("channel-to");
+      if (![...to.options].some((o) => o.value === id)) {
+        toast("This session is no longer available.");
+        return;
+      }
+      if (box.value && (to.value !== id || suggestion)) {
+        toast("Finish your draft first. Your text and recipient are unchanged.");
+      } else {
+        to.value = id;
+        chooseRecipient(id);
+        updateRecipient();
+        if (suggestion) {
+          box.value = suggestion;
+          box.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }
+      box.focus();
+    },
+  });
   // With no orchestrator the human co-leads: one strip counts what waits on them.
   let needsYouKey = "";
   function renderNeedsYou() {
@@ -573,14 +625,19 @@ export function createChannelUI({
     }));
     $("channel-needs-you-mode").textContent = lead ? `No orchestrator: you lead this project with ${lead.name}` : "No orchestrator: you lead this project";
   }
+  let messageControlsKey;
   function renderState() {
     tasksUI.render();
     milestonesUI.render();
     decisionsUI.render();
     questionsUI.render();
     filesUI.render(workView === "files");
-    for (const event of messageEvents.values()) tasksUI.updateAcknowledgments(event);
-    for (const button of document.querySelectorAll("[data-task-from-message]")) button.disabled = channelReadOnly(state.channel);
+    const messageKey = JSON.stringify([state.channel.id, state.channel.currentPeriodId, channelReadOnly(state.channel)]);
+    if (messageControlsKey !== messageKey) {
+      messageControlsKey = messageKey;
+      refreshHistoryLabels();
+      for (const b of document.querySelectorAll("[data-task-from-message]")) b.disabled = channelReadOnly(state.channel);
+    }
     const { channel, agents } = state,
       active = agents.filter((a) => !a.leftAt);
     $("channel-title").textContent = channel.title;
@@ -744,6 +801,7 @@ export function createChannelUI({
         const dm = node("button", "DM");
         dm.type = "button";
         dm.setAttribute("aria-label", `DM ${a.name}`);
+        dm.disabled = !halted && !state.seats.some((s) => s.agentId === a.id);
         dm.onclick = () => {
           $("channel-to").value = a.id;
           chooseRecipient(a.id);
@@ -761,6 +819,7 @@ export function createChannelUI({
           a.id === channel.orchestratorId ? "Unassign" : "Make orchestrator",
         );
         role.type = "button";
+        role.disabled = halted || dm.disabled;
         role.onclick = safely(async () => {
           await api(`/channels/${current}/orchestrator`, {
             agentId: a.id === channel.orchestratorId ? null : a.id,
@@ -946,7 +1005,8 @@ export function createChannelUI({
   function renderRecipients() {
     if (!state) return;
     const { channel, agents } = state;
-    const options = recipientOptions(agents, channel.orchestratorId);
+    const recipients = channel.stoppedAt || channel.stoppingAt ? agents : agents.filter((a) => state.seats.some((s) => s.agentId === a.id));
+    const options = recipientOptions(recipients, channel.orchestratorId);
     selection = recipientSelection(options, channel, selection, chosenRecipient, drafts.get(current)?.to);
     const to = $("channel-to");
     to.replaceChildren(...options.map((o) => new Option(o.label, o.value)));
@@ -986,8 +1046,8 @@ export function createChannelUI({
     try { localStorage.setItem(recipientKey(), JSON.stringify(chosen)); } catch { /* This tab still remembers the pick. */ }
   }
   function refreshHistoryLabels() {
-    for (const [id, event] of messageEvents) {
-      const header = $("channel-messages").querySelector(`[data-event-id="${id}"] .channel-message-meta`);
+    for (const event of messageEvents.values()) {
+      const header = messageHeaders.get(event);
       if (header) renderMessageHeader(header, event);
       tasksUI.updateAcknowledgments(event);
     }
@@ -1013,16 +1073,14 @@ export function createChannelUI({
           "channel-message-identity",
         ),
       );
-    header.replaceChildren(
-      author,
-      node(
-        "span",
-        event.recipientId
-          ? `DM → ${historicalLabel(event.recipientId, p.recipient)}${recipient ? ` · ${channelIdentityDetails(recipient)}` : ""}`
-          : "to everyone",
-        "channel-message-target",
-      ),
-    );
+    const label = event.recipientId ? `DM → ${historicalLabel(event.recipientId, p.recipient)}` : "to everyone";
+    const target = node("span", label, "channel-message-target");
+    if (recipient) target.append(node("span", ` · ${channelIdentityDetails(recipient)}`, "channel-message-identity"));
+    target.title = target.textContent;
+    if (event.id < state?.currentPeriod?.firstEventId) {
+      author.append(node("small", "Earlier session", "wd-previous"));
+    }
+    header.replaceChildren(author, target);
   }
   function appendEvent(e) {
     readReceipts.apply(e);
@@ -1036,8 +1094,10 @@ export function createChannelUI({
         "channel-message" + (e.recipientId ? " is-dm" : ""),
       );
       article.dataset.eventId = e.id;
+      if (e.recipientId && e.authorId !== "human" && e.recipientId !== "human") article.classList.add("wd-private");
       const header = node("div", undefined, "channel-message-meta");
       messageEvents.set(e.id, e);
+      messageHeaders.set(e, header);
       renderMessageHeader(header, e);
       const footer = node("div", undefined, "channel-message-footer");
       if (e.authorId === "human") footer.append(readReceipts.badge(e.id));
@@ -1099,8 +1159,10 @@ export function createChannelUI({
       const memberLabel = () => historicalLabel(p.agentId || p.id, p.name);
       const descriptions = {
         "human.address-changed": () => `Agents should now address you as ${p.humanName}.`,
-        "channel.created": () =>
-          `Channel created. Invite existing agents to begin.`,
+        "channel.created": () => "Channel created.",
+        "work.checkpoint": () => `${historicalLabel(e.authorId, null, e.createdAt)} saved handoff #${e.id} · ${p.summary}`,
+        "work.check-start": () => `${historicalLabel(e.authorId, null, e.createdAt)} reserved ${p.resource} for #${e.id} · ${p.name}`,
+        "work.check-end": () => `Check #${p.runId} · ${p.outcome} · ${p.evidence}`,
         "agent.joined": () => `${memberLabel()} joined · ${channelIdentityDetails(p)}`,
         "agent.identity": () =>
           `${memberLabel()} updated session details · ${channelIdentityDetails(p)}`,
@@ -1338,10 +1400,15 @@ export function createChannelUI({
   };
   setInterval(() => void refresh(), 2500);
   return {
+    home,
     async select(id) {
       current = id;
       generation++;
+      const epoch = generation;
       cursor = 0;
+      earlier = false;
+      desk.reset(launches.get(id));
+      launches.delete(id);
       messageEvents.clear();
       systemLabels.clear();
       renames.clear();
@@ -1363,9 +1430,10 @@ export function createChannelUI({
       $("channel-message").value = drafts.get(id)?.text || "";
       // A previous request may still be finishing; its generation guard discards it.
       while (loading) await new Promise((r) => setTimeout(r, 30));
-      await refresh(id, generation);
+      if (epoch === generation) await refresh(id, epoch);
     },
     renderList(channels, query, includeArchived = false) {
+      home.recent(channels, query);
       const visible = archivedFilter(channels, { includeArchived });
       $("channel-total").textContent = visible.length;
       const list = $("channel-list");
@@ -1399,7 +1467,7 @@ export function createChannelUI({
             "small",
             c.endedAt != null ? (c.archived ? "Ended · Archived" : "Ended") : c.archived
               ? "Archived"
-              : `${c.agentCount} agent${c.agentCount === 1 ? "" : "s"} · no rounds`,
+              : c.stoppedAt ? "Stopped · Continue…" : c.stoppingAt ? "Stopping…" : c.pausedAt ? "Paused" : `${c.agentCount} joined`,
           ),
         );
         const row = node("div", undefined, "channel-list-row");

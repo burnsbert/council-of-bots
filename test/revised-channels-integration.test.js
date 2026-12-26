@@ -15,7 +15,7 @@ async function startFixture(t, { sessionFactory, catalog } = {}) {
   const participantOptions = {};
   if (sessionFactory) participantOptions.sessionFactory = sessionFactory;
   if (catalog) participantOptions.catalog = catalog;
-  const app = await startServer({ root, port: 0, participantOptions });
+  const app = await startServer({ root, port: 0, personasDir: join(root, "personas"), participantOptions });
   t.after(async () => {
     await app.close();
     rmSync(root, { recursive: true, force: true });
@@ -79,7 +79,10 @@ test("all six revised-work-channel features work together over HTTP, MCP, static
   const mcp = new Client({ name: "revised-int", version: "1.0.0" });
   await mcp.connect(new StdioClientTransport({
     command: process.execPath,
-    args: [fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url)), "mcp", "--root", root],
+    args: [fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url)), "mcp"],
+    // The CLI uses COUNCIL_HOME to find the running server. A --root flag
+    // is ignored and can start a second server in the user's profile.
+    env: { COUNCIL_HOME: root, COUNCIL_PORT: new URL(app.url).port, COUNCIL_PERSONAS_DIR: join(root, "personas") },
     stderr: "pipe",
   }));
   t.after(() => mcp.close());

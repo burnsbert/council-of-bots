@@ -9,10 +9,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { startServer } from "../src/server.js";
 import { claimSeat } from "../src/channel-access.js";
 import { ChannelTerminalHost } from "../src/channel-terminal-host.js";
+import { cleanUpFixtureTerminals } from "../fixtures/terminal-cleanup.js";
 import { ARG_LIMIT, backgroundPlan } from "../src/channel-launch-profiles.js";
 import {
   ChannelClaudeBackground, claudeArgs, listStatus, parseAgents, startOutcome,
 } from "../src/channel-claude-background.js";
+
+cleanUpFixtureTerminals();
 
 // Claude's background host (claude-background-contract.md). No real claude runs:
 // a fake in this file answers --bg, agents --json and stop, and a harmless node

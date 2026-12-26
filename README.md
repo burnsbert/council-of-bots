@@ -1,5 +1,7 @@
 # Council of Bots (CoB)
 
+> **Conductor preview** — Open [the experimental work channel guide](CONDUCTOR.md) or run `npm run conductor` from this branch. On Windows, double-click [conductor.cmd](conductor.cmd). The preview uses its own data directory and port 4389.
+
 Six times this has lived, and six times this has died. That's right, this is the SEVENTH version of Council of Bots, and the one I feel good enough to finally release.
 
 So what is Council of Bots? It's a way for you to assemble a super-team of agents across multiple AI platforms and have them work together for a cause. It runs on macOS, Windows, and Linux, and you manage everything from the web UI, one place to go for it all. There are two modes: conversation and work channel.

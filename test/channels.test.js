@@ -764,6 +764,9 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
   assert.deepEqual((await client.listTools()).tools.map((t) => t.name).sort(), [
     "channel",
     "channel_acknowledge",
+    "channel_check",
+    "channel_checkpoint",
+    "channel_checks",
     "channel_decision_create",
     "channel_decision_update",
     "channel_decisions",
@@ -776,8 +779,10 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_milestone_create",
     "channel_milestone_update",
     "channel_milestones",
+    "channel_period_check",
     "channel_period_reconnect",
     "channel_period_wrap_up",
+    "channel_plan",
     "channel_question_create",
     "channel_question_update",
     "channel_questions",
@@ -787,6 +792,7 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     "channel_task_update",
     "channel_tasks",
     "channel_team_propose",
+    "channel_work_brief",
   ]);
   const result = await client.callTool({
     name: "channel_message",
@@ -803,6 +809,16 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
     assert.equal(response.isError, undefined, response.content[0].text);
     return JSON.parse(response.content[0].text);
   };
+  const brief = await call("channel_work_brief");
+  assert.equal(brief.self.id, launched.data.id);
+  assert.equal((await call("channel_period_check", brief.self.grant)).active, true);
+  assert.equal((await call("channel_checks")).total, 0);
+  const { runId } = await call("channel_check", { ...brief.self.grant, action: "start", name: "Integration", revision: "test", resource: "vm" });
+  await call("channel_check", { ...brief.self.grant, action: "finish", runId, outcome: "pass", evidence: "Two assertions" });
+  assert.equal((await call("channel_checks")).recent[0].evidence, "Two assertions");
+  assert.equal((await call("channel_checks", { before: runId })).recent.length, 0);
+  const handoff = await call("channel_checkpoint", { ...brief.self.grant, after: 0, summary: "Fixture tested", next: "Check scoped tasks" });
+  assert.equal((await call("channel_work_brief")).checkpoint.eventId, handoff.id);
   const created = await call("channel_task_create", { title: "Scoped task", assigneeId: launched.data.id });
   const task = created;
   assert.equal(task.status, "assigned");
@@ -825,6 +841,11 @@ test("channel-bound MCP exposes only scoped communication tools and revoked memb
   assert.equal(revised.current.number, 2);
   const retired = await call("channel_decision_update", { decisionId: decision.id, version: revised.version, action: "retire", reason: "The contract was dropped" });
   assert.equal(retired.status, "retired");
+  const batch = await call("channel_plan", { ...brief.self.grant, tasks: [
+    { title: "Check endpoint", ref: "$api", writeScopes: ["src/api"] },
+    { title: "Review implementation", kind: "review", covers: ["$api"] },
+  ] });
+  assert.deepEqual(batch.tasks[1].readiness.waitingOn, [batch.tasks[0].id]);
   const instruction = f.app.channels.message(id, null, { text: "Review the task" });
   await call("channel_acknowledge", { messageId: instruction.id, note: "Understood" });
   assert.equal(f.app.channels.history(id, null).events.find((e) => e.id === instruction.id).acknowledgments[0].actorId, launched.data.id);

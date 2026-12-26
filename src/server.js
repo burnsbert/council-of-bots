@@ -45,6 +45,8 @@ import {
   temperaments,
 } from "./persona.js";
 
+import { engineNames } from "./engines.js";
+
 const web = fileURLToPath(new URL("../web/", import.meta.url));
 
 // Browsers block navigation from HTTP to file URLs. Only open local review
@@ -131,6 +133,10 @@ export async function startServer({
     [
       "/",
       "/app.js",
+      "/work-home.js",
+      "/work-desk.js",
+      "/work-review.js",
+      "/work.css",
       "/round-progress.js",
       "/theme.js",
       "/style.css",
@@ -245,15 +251,18 @@ export async function startServer({
   terminalWake.start();
   // Council-started seats (channel-launch.js): the engine catalog supplies the tool,
   // the launch layer owns which runs take input and what an exit means.
+  const engineInfo = async (engine, refresh = false) => participants.catalog.lookup
+    ? participants.catalog.lookup(engine, refresh)
+    : (await participants.catalog.list(refresh)).find((e) => e.id === engine);
   channels.launch.tools = async (engine) => {
-    const entry = (await participants.catalog.list()).find((e) => e.id === engine);
-    return entry?.installed ? { executable: entry.executable, version: entry.version ?? null, models: entry.models ?? [] } : { executable: null };
+    const entry = await engineInfo(engine);
+    return entry?.installed ? { executable: entry.executable, auth: entry.auth, error: entry.error, version: entry.version ?? null, models: entry.models ?? [] } : { executable: null };
   };
   terminalHost.inputAllowed = (channelId, seatId, launchId) => channels.launch.inputAllowed(channelId, seatId, launchId);
   // A team proposal names only tools, models and thinking levels this computer offers.
   channels.proposals.resolve = async (engine, model, effort) => {
     if (model) return void (await participants.catalog.resolve(engine, model, effort));
-    const found = (await participants.catalog.list()).find((e) => e.id === engine);
+    const found = await engineInfo(engine);
     if (!found?.installed || found.error) throw new Error(found?.error || `${engine} isn't installed`);
     if (effort) throw new Error("Choose a model before a thinking level");
   };
@@ -572,7 +581,10 @@ export async function startServer({
       if (path === "/api/engines" && ["GET", "POST"].includes(req.method)) {
         if (req.method === "POST" && !isBrowser && !isControl)
           fail(401, "Authentication required");
-        const engines = await participants.catalog.list(req.method === "POST");
+        const id = url.searchParams.get("engine");
+        if (id !== null && !Object.hasOwn(engineNames, id)) fail(400, "Unknown platform");
+        const engines = id === null ? await participants.catalog.list(req.method === "POST")
+          : [await engineInfo(id, req.method === "POST")].filter(Boolean);
         return json(res, 200, {
           engines: participants.catalog.public(engines),
         });

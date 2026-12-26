@@ -19,7 +19,7 @@ const until = async (check, what = "condition") => {
 };
 
 // A catalog with one Claude model, and sessions that record what they're given.
-function fixture(t) {
+function fixture(t, reply = () => "[quiet]") {
   const root = mkdtempSync(join(tmpdir(), "council-revive-"));
   const channels = new Channels(root, { identityResolver: { resolve: () => ({}) } });
   const models = [{ id: "opus", resolvedModel: "claude-opus-5-5", efforts: ["high", "low"] }];
@@ -37,7 +37,7 @@ function fixture(t) {
     const session = { config, turns: [], start: async () => {}, stop: async () => {} };
     session.turn = async (prompt) => {
       session.turns.push(JSON.parse(prompt));
-      return "[quiet]";
+      return reply(session.turns.at(-1));
     };
     launched.push(session);
     return session;
@@ -108,14 +108,36 @@ test("a revived orchestrator has the same setup, takes the role, and sees its pr
   // Earlier history comes first, as context only; new activity is handled as usual.
   await until(() => launched[1].turns.length > 0, "the revived orchestrator's first turn");
   const catchUp = launched[1].turns[0];
-  assert.match(catchUp.task, /^Catch up on this channel's earlier history: events up to #\d+ are context only/);
+  if (catchUp.history.condensedThrough) {
+    assert.match(catchUp.task, /Reconcile.*channel_history/);
+    assert.match(catchUp.handoff.text, /Shared excerpts only/);
+  } else assert.match(catchUp.task, /context only/);
   assert.ok(catchUp.history.events.some((e) => e.id === plan.id));
-  assert.equal(catchUp.replyTo, "everyone");
+  assert.equal(catchUp.replyTo, "human", "a predecessor's DM must not prompt a public reply");
   const next = channels.message(id, null, { text: "New direction", to: "orchestrator" });
   await until(() => launched[1].turns.some((turn) => turn.history.events.some((e) => e.id === next.id)), "the new direction");
   const turn = launched[1].turns.find((turn) => turn.history.events.some((e) => e.id === next.id));
   assert.match(turn.task, /^Review new context/);
   assert.equal(turn.replyTo, "human");
+});
+
+test("returning to the same seat still requires an explicit offer and new acceptance", async (t) => {
+  const { channels: c, sessions, id, member } = fixture(t);
+  const other = member("Bob");
+  const first = await sessions.launch(id, { engine: "claude", model: "opus" });
+  const task = c.tasks.create(id, null, { title: "Update export", writeScopes: ["src/export"], assigneeId: first.id });
+  const active = c.tasks.update(id, task.id, first, { version: task.version, action: "accept" });
+  await sessions.stop(first.id);
+  const successor = await sessions.revive(id, first.id);
+  assert.equal(c.tasks.get(id, task.id).assigneeId, first.id);
+  const assign = { version: active.version, action: "assign", assigneeId: successor.id, returningSeat: task.assigneeSeatId, note: "Review the saved work first" };
+  assert.throws(() => c.tasks.update(id, task.id, null, { ...assign, assigneeId: other.id }), /returning session/);
+  const offered = c.tasks.update(id, task.id, null, assign);
+  assert.equal(offered.status, "assigned");
+  assert.equal(offered.assigneeId, successor.id);
+  assert.equal(offered.acceptedAt, null);
+  const accepted = c.tasks.update(id, task.id, successor, { version: offered.version, action: "accept" });
+  assert.equal(accepted.readiness.holdsScopes, true);
 });
 
 test("revivals chain, so the latest sees the DMs of every orchestrator before it", async (t) => {
@@ -132,6 +154,38 @@ test("revivals chain, so the latest sees the DMs of every orchestrator before it
   assert.deepEqual(channels.lineage(channels.agent(id, third.id)), [third.id, second.id, first.id]);
 });
 
+test("a replacement can respond privately to missed instructions without replaying years of updates", async (t) => {
+  const { channels: c, id, member, sessions, launched } = fixture(t, (p) =>
+    p.history.events.some((e) => e.payload.text === "pending private") ? "private response" : "[quiet]");
+  const visitor = member("Bob"), other = member("Sue");
+  const old = c.message(id, null, { text: "Pre-project broadcast" });
+  for (let i = 0; i < 200; i++) c.message(id, null, { text: "Old plan " + i });
+  const first = await sessions.launch(id, { engine: "claude", model: "opus" });
+  await until(() => c.agent(id, first.id).runtime === "idle");
+  assert.equal(launched[0].turns.length, 1);
+  assert.equal(c.get("SELECT 1 FROM message_receipts WHERE messageId=?", old.id), undefined);
+  // Simulate a committed message whose notification never reached the old session.
+  const pending = c.event(id, "message", { text: "pending private" }, "human", first.id, false);
+  c.message(id, visitor, { text: "Out of bounds", to: other.id });
+  for (let i = 0; i < 250; i++) c.message(id, visitor, { text: `Routine progress ${i}` });
+  await sessions.stop(first.id);
+  const revived = await sessions.revive(id, first.id);
+  await until(() => c.agent(id, revived.id).runtime === "idle");
+  assert.equal(launched[1].turns.length, 1);
+  const turn = launched[1].turns[0];
+  assert.equal(turn.replyTo, "human");
+  assert.ok(turn.history.events.some((e) => e.id === pending.id));
+  assert.ok(turn.history.events.length < 40);
+  assert.doesNotMatch(JSON.stringify(turn), /Out of bounds|Pre-project broadcast/);
+  assert.doesNotMatch(turn.handoff.text, /pending private/);
+  assert.equal(c.get("SELECT recipientId FROM channel_events WHERE type='message' AND authorId=?", revived.id).recipientId, "human");
+  assert.deepEqual(c.all("SELECT readerId FROM message_receipts WHERE messageId=?", pending.id).map((r) => r.readerId), [revived.id]);
+  const early = c.history(id, c.agent(id, revived.id), 0, 100, old.id);
+  assert.ok(early.events.some((e) => e.id === old.id));
+  assert.equal(early.cursor, old.id);
+  assert.ok(c.history(id, c.agent(id, revived.id), early.cursor).events.some((e) => e.payload.text === "Old plan 0"));
+});
+
 test("a long history can be read in full, page by page", async (t) => {
   const { channels, sessions, launched, id } = fixture(t);
   const first = await sessions.launch(id, { engine: "claude", model: "opus" });
@@ -142,11 +196,13 @@ test("a long history can be read in full, page by page", async (t) => {
   await sessions.stop(first.id);
   const revived = await sessions.revive(id, first.id);
   const all = channels.history(id, channels.agent(id, revived.id), 0, 500).events.map((e) => e.id);
-  // Council's catch-up turns cover every page.
+  // Every unread human instruction survives automatic compaction. System
+  // and status events remain available through explicit history pagination.
   await until(() => {
     const fed = new Set(launched[1].turns.flatMap((turn) => turn.history.events.map((e) => e.id)));
-    return all.every((e) => fed.has(e));
-  }, "every page of history");
+    return dms.every((e) => fed.has(e)) &&
+      launched[1].turns.flatMap((turn) => turn.history.events).filter((e) => e.type === "message" && e.authorId === "human").length === 250;
+  }, "all 250 human directions");
   assert.ok(launched[1].turns.length >= 3);
   // And the agent's own tool pages through the same history by cursor.
   const pages = [];

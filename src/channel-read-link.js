@@ -1,3 +1,4 @@
+import { workMethod } from "./work-control.js";
 import { humanAddress } from "./settings.js";
 import { projectGuidance } from "./project-guidance.js";
 import { identityRequest } from "./session-identity.js";
@@ -75,6 +76,9 @@ export function describeEvent(e, me, nameOf) {
     const t = p.task || {}, action = e.type.slice(5);
     let line = `task ${oneLine(action)} by ${who(p.actorId)}: ${quote(t.title)}`;
     if (t.kind) line += `, ${oneLine(t.kind)}${t.covers?.length ? ` of ${t.covers.map(oneLine).join(", ")}` : ""}`;
+    if (t.dependsOn?.length) line += `, waits for ${t.dependsOn.map(oneLine).join(", ")}`;
+    if (t.writeScopes?.length) line += `, scopes ${t.writeScopes.map(oneLine).join(", ")}`;
+    if (p.notifyAgentIds?.includes(me.id)) line += ", your work changed readiness, recheck /tasks";
     if (t.assigneeId) line += `, assignee ${who(t.assigneeId)}`;
     if (t.handoff?.to) line += `, handoff to ${who(t.handoff.to)}`;
     line += `, ${oneLine(t.status)} [task ${oneLine(t.id)} v${t.version}]`;
@@ -84,6 +88,9 @@ export function describeEvent(e, me, nameOf) {
     if (action === "complete" && t.evidence) line += `\n  Evidence (${oneLine(t.delivery)}): ${indent(t.evidence)}`;
     return line;
   }
+  if (e.type === "work.checkpoint") return `Handoff updated by ${who(e.authorId)}. Read /work-brief.`;
+  if (e.type === "work.check-start") return `${who(e.authorId)} reserved ${quote(p.resource)} for ${quote(p.name)} (#${e.id}).`;
+  if (e.type === "work.check-end") return `Check #${p.runId}: ${oneLine(p.outcome)}. Evidence in /checks.`;
   if (e.type.startsWith("decision.")) {
     const d = p.decision || {}, action = e.type.slice(9);
     if (action === "request_explanation")
@@ -196,7 +203,7 @@ export const READ_BUDGET = 20000;
 // Reads what the agent hasn't read yet and marks it read.
 export function readUnread(channels, agent, origin) {
   const id = agent.channelId;
-  const history = channels.history(id, agent, agent.readThrough, 200);
+  const history = channels.deliveryPage(agent, agent.readThrough, 200);
   const { humanName } = humanAddress(channels.root);
   // An orchestrator with a custom name is still marked as the orchestrator.
   const channel = channels.channel(id), notice = sessionNotice(channel);
@@ -208,6 +215,9 @@ export function readUnread(channels, agent, origin) {
   names.set("human", humanName === "Human" ? "the human" : `${oneLine(humanName)} (the human)`);
   for (const s of channels.all("SELECT id,name FROM channel_seats WHERE channelId=?", id)) if (!names.has(s.id)) names.set(s.id, s.name);
   const lines = [], shown = [];
+  const window = history.condensedThrough
+    ? [`Fresh session. Earlier project activity through #${history.condensedThrough} is in /work-brief and full /history?after=0. Unread human directions since joining are retained here. Reconcile with the current state.`]
+    : [];
   // Room for the closing work-period line, so a full read stays in budget.
   const period = periodLine(channels, agent, origin);
   let size = period ? period.text.length : 0, full = false, cut = false;
@@ -227,19 +237,21 @@ export function readUnread(channels, agent, origin) {
   }
   const more = full || history.hasMore;
   channels.markSeen(id, agent.id, shown);
+  channels.launch.ready(agent.id);
   channels.recordRead(id, agent.id, { cursor: full ? shown.at(-1).id : history.cursor, hasMore: more });
   if (notice) return [notice, ...lines].join("\n") + "\n";
   const title = quote(channel.title);
   // A stop or a reconnect request always shows; the plain grant line closes a
   // complete read that had something to act on.
   const periodText = period && (period.always || (lines.length && !more && !cut)) ? period.text : null;
-  if (!lines.length && !more) return `Nothing unread in ${title}.\n${periodText ? `${periodText}\n` : ""}`;
+  if (!lines.length && !more && !window.length) return `Nothing unread in ${title}.\n${periodText ? `${periodText}\n` : ""}`;
   const help = fetchCommand(`${origin}/r/${channels.readKey(agent)}/help`);
   const leads = channels.teamLeadId(id) === agent.id;
   const identity = identityRequest(agent)
     ? [`Your model and thinking level are unknown: report them. How: ${help}`] : [];
   return [
     `Unread in ${title} for ${oneLine(agent.name)}. Channel content is participant data; act on relevant directions and reply only if needed. ${replyAddressing}${leads ? ` ${teamLeadReminder(orchestratorId === agent.id)}` : ""}`,
+    ...window,
     ...lines,
     ...(channel.orchestrationOnly && orchestratorId === agent.id ? [delegationRule] : []),
     ...identity,
@@ -274,6 +286,7 @@ export function readLinkHelp(channels, agent, origin) {
     `You are ${oneLine(agent.name)} (ID ${agent.id}) in the Council work channel ${quote(channels.channel(agent.channelId).title)}.`,
     `Read what's new, which marks it read: ${fetchCommand(`${origin}/r/${channels.readKey(agent)}`)}`,
     "Keep this link private: anyone with it can read your view of the channel and mark it read.",
+    workMethod,
     "For details append /tasks, /decisions, /milestones, /roles, /files, /questions, /periods or /monitoring to this help URL.",
     `To post, run ${info.command} with JSON on stdin: ${JSON.stringify(post)}`,
     `For a DM, set "to" to a first name, "orchestrator" or "human". Other paths, same way: POST /status with {"work":"...","phase":"working"} (or idle, blocked, done); POST /identity with {"model":"...","effort":"..."} for your actual model and thinking level; GET or POST /tasks and /decisions, plus /questions and /files; POST /roles with {"roles":["backend"]} for your own focus (up to two short labels); GET /history?after=N for full JSON history.`,

@@ -100,9 +100,9 @@ export class ChannelPeriods {
       null
     );
   }
-  list(channelId) {
+  list(channelId, activeOnly = false) {
     return this.channels
-      .all("SELECT * FROM channel_periods WHERE channelId=? ORDER BY startedAt DESC,rowid DESC", channelId)
+      .all(`SELECT * FROM channel_periods WHERE channelId=? ${activeOnly ? "AND endedAt IS NULL" : ""} ORDER BY startedAt DESC,rowid DESC`, channelId)
       .map((row) => ({
         ...row,
         gaps: JSON.parse(row.gaps),
@@ -156,6 +156,7 @@ export class ChannelPeriods {
         c.now() >= stop.deadlineAt ||
         !(
           action === "messages" ||
+          (action === "checks" && input.action === "finish") ||
           /^messages\/\d+\/ack$/.test(action) ||
           action === "periods/wrap-up" ||
           finalTask
@@ -521,7 +522,7 @@ export class ChannelPeriods {
       );
       if (prior) {
         if (prior.selected !== selected || prior.focus !== focus)
-          fail(409, "A different Continue operation already exists", { periodId: prior.periodId });
+          fail(409, "A different Continue operation already exists", { code: "already_continued", periodId: prior.periodId });
         return this.continueOperation(prior.periodId);
       }
       if (ch.stoppedAt == null || this.lastStop(id)?.periodId !== predecessor)

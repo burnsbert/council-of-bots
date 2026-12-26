@@ -272,6 +272,7 @@ export class ChannelNotifications {
     if (!context.ordinaryEnabled || event.id < context.earliestEventId) return false;
     if (event.authorId != null && event.authorId === member.id) return false;
     if (event.recipientId != null && event.recipientId !== member.id) return false;
+    if (event.type === "work.check-end") return !!event.payload?.notifyAgentIds?.includes(member.id);
     if (isLeadOnlyType(event.type)) return !!context.isLead && event.payload?.id !== member.id;
     // The team lead / active orchestrator wakes on all relevant channel activity.
     if (context.isLead) return true;
@@ -294,6 +295,7 @@ export class ChannelNotifications {
     if (event.type.startsWith("task.")) {
       const task = event.payload?.task;
       if (
+        event.payload?.notifyAgentIds?.includes(member.id) ||
         task?.assigneeId === member.id ||
         task?.handoff?.to === member.id ||
         task?.handoff?.from === member.id ||

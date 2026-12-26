@@ -13,12 +13,14 @@
     <link rel="stylesheet" href="/style.css" />
     <link rel="stylesheet" href="/design.css" />
     <link rel="stylesheet" href="/channels.css" />
+    <link rel="stylesheet" href="/work.css" />
     <script src="/theme.js"></script>
     <script type="module" src="/app.js"></script>
   </head>
   <body>
     <aside class="rail" id="rail" aria-label="Workspace navigation">
       <div class="rail-header">
+        <button type="button" id="nav-expand" aria-label="Workspace menu" aria-expanded="false">☰</button>
         <a href="#" class="brand" aria-label="Council of Bots home">
           <span class="brand-mark">
             <img
@@ -228,7 +230,8 @@
     </aside>
 
     <main id="main">
-      <section id="welcome">
+      <section id="work-home" hidden aria-label="New work channel"></section>
+      <section id="welcome" hidden>
         <div class="welcome-bar">
           <span class="local-badge">
             <i></i> Private &amp; local · runs on your installed CLIs

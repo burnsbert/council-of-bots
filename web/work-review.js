@@ -1,0 +1,291 @@
+const duration = (ms) => ms < 60000 ? "<1 min" : ms < 3600000 ? `${Math.floor(ms / 60000)} min` : `${Math.floor(ms / 3600000)}h ${Math.floor(ms / 60000) % 60}m`;
+const stamp = (ms) => new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+export function workReview({ api, node, button, action, heading, getState, toast, openTool, refresh, askLead }) {
+  const dialog = node("dialog", undefined, "channel-dialog work-modal");
+  document.body.append(dialog);
+  let epoch = 0, watching = null;
+  const note = (text) => node("p", text, "work-note");
+  const line = (...children) => {
+    const row = node("div", undefined, "work-line");
+    row.append(...children);
+    return row;
+  };
+
+  function edit(title, intro, fields, save, handle) {
+    const form = node("form");
+    const titleNode = node("h2", title);
+    titleNode.id = "work-editor-title";
+    dialog.setAttribute("aria-labelledby", titleNode.id);
+    form.append(titleNode, note(intro));
+    for (const [name, label, value, options] of fields) {
+      const tag = options?.choices ? "select" : options?.rows ? "textarea" : "input";
+      const control = node(tag);
+      const text = node("label", label);
+      if (options?.choices) {
+        for (const [v, l] of options.choices) control.append(new Option(l, v));
+      } else {
+        control.maxLength = options?.max || 1000;
+        if (options?.rows) control.rows = options.rows;
+        control.placeholder = options?.hint || "";
+      }
+      control.required = !options?.optional;
+      control.value = value || "";
+      control.name = name;
+      text.append(control);
+      form.append(text);
+    }
+    const cancel = button("Cancel", () => dialog.close());
+    const submit = node("button", save, "primary");
+    submit.type = "submit";
+    const error = node("p");
+    error.setAttribute("role", "alert");
+    error.hidden = true;
+    form.append(error, line(cancel, submit));
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {
+        await handle(Object.fromEntries(new FormData(form)));
+        if (dialog.firstChild === form) dialog.close();
+      } catch (e) {
+        error.textContent = e.message;
+        error.hidden = false;
+      } finally { submit.disabled = false; }
+    };
+    dialog.replaceChildren(form);
+    dialog.showModal();
+  }
+
+  function handoff(target, data, id, reload) {
+    const saved = data.checkpoint;
+    const channel = getState().channel;
+    const copy = action("Copy brief", async () => {
+      try {
+        await navigator.clipboard.writeText(data.text);
+        toast("Shared brief copied. It excludes direct messages.");
+      } catch { toast("Select the brief below to copy it manually."); }
+    });
+    const actions = line(copy);
+    const ask = askLead("Draft handoff request", "Please update the shared handoff with the current branch and changes, evidence, remaining risks, any running checks and the first action for a fresh session. Leave private messages and credentials out.");
+    if (ask) actions.prepend(ask);
+    if (!channel.archived && ["working", "paused"].includes(data.state)) {
+      actions.prepend(button(saved ? "Update handoff" : "Write handoff", () =>
+        edit("Shared handoff", "Everyone in this channel can read this. Include branch and evidence. Leave out private messages, credentials and terminal output.", [
+          ["summary", "Where things stand", saved?.summary, { rows: 4 }],
+          ["next", "First action on return", saved?.next, { rows: 3, max: 800 }],
+          ["risks", "Open risks or running jobs (optional)", saved?.risks, { rows: 2, max: 600, optional: true }],
+        ], "Save handoff", async (values) => {
+          await api(`/channels/${id}/checkpoint`, { ...values, after: saved?.eventId || 0 });
+          reload();
+        })));
+    }
+    target.append(heading("Next step", actions), node("p", data.next, "work-highlight"));
+    if (saved) {
+      const memo = node("section", undefined, "work-memo");
+      memo.append(node("strong", `${saved.author} · ${stamp(saved.at)}`), node("p", saved.summary), node("b", "Next"), node("p", saved.next));
+      if (saved.risks) memo.append(node("b", "Open risks"), node("p", saved.risks));
+      target.append(memo);
+    }
+    const brief = node("pre", data.text, "work-brief");
+    target.append(heading("Fresh session brief", button("Work history", () => document.getElementById("channel-work-history").click())),
+      note(`${data.text.length.toLocaleString()} characters · through event #${data.throughEventId}${data.truncated ? " · condensed" : ""}. Agents can request their own version with channel_work_brief.`), brief);
+  }
+
+  // Load only the cited event. A historical failure must still show the
+  // original evidence after the task has been reopened or renamed.
+  function record(eventId) {
+    const control = button(`#${eventId}`, async () => {
+      const id = getState().channel.id, generation = epoch;
+      control.disabled = true;
+      try {
+        const page = await api(`/channels/${id}/history?after=${eventId - 1}&throughEventId=${eventId}`);
+        if (generation !== epoch || getState()?.channel.id !== id || dialog.open) return;
+        const event = page.events.find((e) => e.id === eventId && !e.recipientId);
+        if (!event) throw new Error("This record is unavailable.");
+        const p = event.payload, t = p.task, q = p.question, m = p.milestone;
+        const subject = t || q || m;
+        const actor = event.authorId === "human" ? "You" : getState().agents.find((a) => a.id === event.authorId)?.name;
+        const title = node("h2", subject ? `${subject.id} · ${subject.title}` : p.name || (p.runId ? `Check #${p.runId}` : "Session record"));
+        title.id = "work-record-title";
+        dialog.setAttribute("aria-labelledby", title.id);
+        const article = node("article", undefined, "wd-record");
+        article.append(title, note([`#${event.id}`, stamp(event.createdAt), actor, event.type].filter(Boolean).join(" · ")));
+        const fields = [
+          ["Scope", t?.description], ["Question", q?.prompt], ["Answer", q?.answer?.text || q?.answer?.optionText],
+          ["Outcome", t?.outcome || p.outcome || m?.outcome], ["Delivery", t?.delivery],
+          ["Checks", t?.covers?.join(", ")], ["Resource", p.resource], ["Revision", p.revision],
+          ["Repeat reason", p.repeatReason], ["Evidence", t?.evidence || p.evidence || m?.evidence],
+          ["Note", p.note || p.summary || p.reason], ["Next step", p.next], ["Risks", p.risks],
+        ];
+        for (const [key, value] of fields) if (typeof value === "string" && value)
+          article.append(node("h3", key, "work-label"), node("p", value));
+        article.append(button("Close", () => dialog.close()));
+        dialog.replaceChildren(article);
+        dialog.showModal();
+      } catch (e) { toast(e.message); }
+      finally { control.disabled = false; }
+    }, "work-link");
+    control.title = "Inspect the original record";
+    return control;
+  }
+
+  function insights(target, info, reload) {
+    const picker = node("select");
+    picker.setAttribute("aria-label", "Work session");
+    for (const p of info.periods) picker.append(new Option(`Session ${p.number} · ${stamp(p.startedAt)}`, p.id));
+    if (info.olderId) picker.append(new Option("Older sessions…", info.olderId));
+    if (info.newerId) picker.append(new Option("Newer sessions…", info.newerId));
+    if (info.selectedId) picker.value = info.selectedId;
+    picker.onchange = () => reload(picker.value);
+    function totals(label, values) {
+      const box = node("div", undefined, "work-metrics");
+      for (const [number, title] of values) {
+        const metric = node("div");
+        metric.append(node("strong", String(number)), node("small", title));
+        box.append(metric);
+      }
+      target.append(node("h3", label, "work-label"), box);
+    }
+    const p = info.project;
+    totals("Whole project", [[p.periods,"Sessions"],[duration(p.elapsedMs),"Elapsed"],[p.completed,"Completions"],[p.reopened,"Reopens"]]);
+    const selected = info.periods.find((p) => p.id === info.selectedId);
+    if (!selected) { target.append(note("No recorded work sessions.")); return; }
+    target.append(heading(`Session ${selected.number}`, picker));
+    if (selected.focus) {
+      const focus = node("details", undefined, "work-highlight");
+      focus.append(node("summary", "Session focus"), node("p", info.focus));
+      focus.open = info.focus.length < 220;
+      target.append(focus);
+    }
+    totals("This session", [[duration(selected.elapsedMs),"Elapsed"],[selected.completed,"Completions"],[selected.checksStarted,"Reserved checks"],[selected.repeats,"Repeat runs"]]);
+    target.append(note(`${selected.created} tasks added · ${selected.blocked} blocks · ${selected.failedChecks} failed reviews or QA tasks · ${selected.messages} messages · ${selected.questions} questions`));
+    if (info.signals.length) target.append(heading("What to revisit"));
+    for (const issue of info.signals) {
+      const card = node("article", undefined, "work-signal");
+      card.append(node("strong", issue.title), node("p", issue.detail), note(issue.action), ...issue.eventIds.map(record));
+      const draft = askLead("Draft review request", `Please review the session ${selected.number} finding “${issue.title}” against the current evidence (${issue.eventIds.map((id) => "#" + id).join(", ")}). What still needs action, and how can the team avoid repeating it?`);
+      if (draft) card.append(draft);
+      target.append(card);
+    }
+    if (info.deliveries.length) {
+      target.append(heading("Delivery record"), note("Latest 12 outcomes and handoffs from this session. Select an event number to inspect the original."));
+      const history = node("ol", undefined, "wd-log");
+      for (const item of info.deliveries) {
+        const row = node("li"), title = node("strong", item.title);
+        const result = node("span", item.result.replaceAll("_", " "), "work-" + item.result);
+        row.append(line(title, result), note(item.detail), record(item.eventId), node("small", stamp(item.at)));
+        history.append(row);
+      }
+      target.append(history);
+    } else if (!info.signals.length) target.append(note("No deliveries or problems recorded this session."));
+    if (info.members.length) {
+      target.append(heading("Participation"));
+      const table = node("table");
+      const header = table.createTHead().insertRow();
+      for (const col of ["Member", "Messages", "Blocks", "Completions"]) header.append(node("th", col));
+      const body = table.createTBody();
+      for (const m of info.members) {
+        const row = body.insertRow();
+        for (const value of [`${m.name} · ${m.engine}`, m.messages, m.blocked, m.completed]) row.insertCell().textContent = value;
+      }
+      target.append(table);
+    }
+    target.append(note(info.basis));
+  }
+
+  function checks(target, data, id, reload) {
+    const state = getState(), ch = state.channel;
+    const writable = !ch.endedAt && !ch.archived;
+    const canStart = writable && !ch.pausedAt && !ch.stoppedAt && !ch.stoppingAt;
+    const save = async (body) => {
+      await api(`/channels/${id}/checks`, body);
+      await refresh();
+      reload();
+    };
+    const start = () => edit("Reserve a check", "For expensive shared runs such as an iOS simulation. This reserves the resource in Council. You still run the check yourself.", [
+      ["name", "Check and target", "", { max: 120, hint: "Checkout regression on iOS 18" }],
+      ["resource", "Exclusive resource", "", { max: 80, hint: "ios-simulator" }],
+      ["revision", "Code, input and environment revision", "", { max: 160, hint: "Commit or content ID + exact configuration" }],
+      ["repeatReason", "Reason to repeat a passing run (optional)", "", { max: 400, optional: true }],
+    ], "Reserve", (values) => save({ action: "start", ...values }));
+    const finish = (run) => edit(`Close check #${run.id}`, `${run.name} · ${run.revision}. Confirm the job has stopped first. Releasing the reservation does not stop a process.`, [
+      ["outcome","Result", "", { choices: [["", "Choose…"], ...(!ch.stoppedAt ? [["pass","Passed"],["fail","Failed"]] : []), ["cancelled","Cancelled"]] }],
+      ["evidence","Evidence or reason", "", { rows: 4 }],
+    ], "Record result", (values) => save({ action: "finish", runId: run.id, ...values }));
+    target.append(heading("Expensive checks", canStart && action("Reserve check", start)),
+      note("Run quick checks locally. Reserve shared equipment once for the integrated change. Reuse evidence only when the target, revision and environment match."));
+    function rows(runs) {
+      for (const run of runs) {
+        const card = node("article", undefined, "work-receipt");
+        const owner = run.by === "human" ? "You" : state.agents.find((a) => a.id === run.by)?.name || "Former member";
+        const result = node("strong", run.outcome, `work-${run.outcome}`);
+        card.append(line(node("b", `#${run.id} · ${run.name}`), result),
+          note(`${owner} · ${run.resource} · ${stamp(run.startedAt)}`),
+          node("code", run.revision));
+        if (run.previous) card.append(note(`After #${run.previous}${run.repeatReason ? " · " + run.repeatReason : ""}`));
+        if (run.evidence) card.append(node("p", run.evidence));
+        if (run.outcome === "running" && writable) card.append(button("Record result", () => finish(run)));
+        target.append(card);
+      }
+    }
+    if (!data.running.length) target.append(node("p", "No resources reserved.", "work-highlight"));
+    rows(data.running);
+    const qa = state.tasks.filter((t) => ["review", "verify"].includes(t.kind));
+    target.append(heading("Review & verification", button("Task list", () => openTool("tasks"))));
+    if (!qa.length) target.append(note("Use the Plan tab to group related changes for one review or verification."));
+    for (const task of qa.slice(-25).reverse()) {
+      const status = task.readiness?.state === "stale" ? "outdated" : task.outcome || task.status.replaceAll("_", " ");
+      const card = node("article", undefined, "work-receipt");
+      card.append(line(node("strong", `${task.id} · ${task.title}`), node("b", status, `work-${status}`)), note(`${task.kind} · ${task.covers?.join(", ") || "No target recorded"}`));
+      if (task.evidence) card.append(node("p", task.evidence));
+      target.append(card);
+    }
+    if (data.recent.length) {
+      target.append(heading("Recent runs"), note(`${data.total} reservations · ${data.repeats} repeats · showing up to 24 closed runs`));
+      rows(data.recent);
+      if (data.before) target.append(button("Earlier runs", () => reload(String(data.before))));
+      if (data.paged) target.append(button("Latest runs", () => reload("")));
+    }
+  }
+
+  async function render(tab, target, periodId) {
+    const token = ++epoch;
+    watching = null;
+    const id = getState().channel.id;
+    const reload = (period) => { if (token === epoch) void render(tab, target, typeof period === "string" ? period : periodId); };
+    target.replaceChildren(note("Reading project records…"));
+    try {
+      const path = tab === "checks" ? "checks" + (periodId ? `?before=${encodeURIComponent(periodId)}` : "") : "work-brief" + (periodId ? `?periodId=${encodeURIComponent(periodId)}` : "");
+      const data = await api(`/channels/${id}/${path}`);
+      if (token !== epoch || id !== getState()?.channel.id) return;
+      const buttonRefresh = button("Refresh", reload);
+      buttonRefresh.setAttribute("aria-live", "polite");
+      watching = { tab, through: data.throughEventId, button: buttonRefresh };
+      target.replaceChildren(line(note(`As of ${stamp(data.asOf || Date.now())}`), buttonRefresh));
+      if (tab === "handoff") handoff(target, data, id, reload);
+      if (tab === "insights") insights(target, data.insights, reload);
+      if (tab === "checks") checks(target, { ...data, paged: !!periodId }, id, reload);
+    } catch (error) {
+      if (token === epoch) target.replaceChildren(note(error.message), button("Retry", reload));
+    }
+  }
+  // A teammate can change the record while the human reads an old result
+  // or writes a handoff. Flag newer evidence without replacing the open view.
+  function changed(events) {
+    if (!watching) return;
+    const { tab, through, button } = watching;
+    const relevant = (e) => {
+      if (e.id <= through) return false;
+      if (tab === "checks") return /^(work\.check-|task\.)/.test(e.type);
+      if (e.type === "message") return tab === "insights" || (!e.recipientId && e.authorId === "human");
+      return /^(task|work|period|milestone|question|decision|file|channel)\./.test(e.type) || ["agent.joined", "agent.left", "agent.renamed"].includes(e.type);
+    };
+    if (!events.some(relevant)) return;
+    button.textContent = "New activity · Refresh";
+    button.classList.add("primary");
+    watching = null;
+  }
+  return { render, edit, changed, reset() { ++epoch; watching = null; if (dialog.open) dialog.close(); } };
+}

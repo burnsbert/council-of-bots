@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
 import { gitRunner, workInFolder } from "../src/folder-work.js";
@@ -10,7 +10,11 @@ import { gitRunner, workInFolder } from "../src/folder-work.js";
 // COB-35: a folder Council made for any member is kept on Delete, and named, when
 // git shows work that deleting it would lose. Real git in temporary folders, with
 // this computer's git settings shut out; no agent CLI runs.
-const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1" };
+// Windows Git rejects os.devNull as a config path. A missing ordinary
+// file in a private temporary directory also isolates all the child checks.
+const gitHome = mkdtempSync(join(tmpdir(), "council-guard-git-"));
+test.after(() => rmSync(gitHome, { recursive: true, force: true }));
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: join(gitHome, "unused"), GIT_CONFIG_NOSYSTEM: "1" };
 const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args],
   { cwd, env: gitEnv, stdio: ["ignore", "pipe", "pipe"] }).toString();
 const isolatedGit = (args) => execFileSync("git", args, { encoding: "utf8", env: gitEnv, stdio: ["ignore", "pipe", "pipe"] });
@@ -195,7 +199,7 @@ test("the server answers other requests while a slow git checks a folder on Dele
 fs.writeFileSync(${JSON.stringify(started)}, "");
 const until = Date.now() + 2000;
 while (!fs.existsSync(${JSON.stringify(release)}) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-const r = spawnSync("git", process.argv.slice(2), { stdio: "inherit", env: { ...process.env, GIT_CONFIG_GLOBAL: ${JSON.stringify(devNull)}, GIT_CONFIG_NOSYSTEM: "1" } });
+const r = spawnSync("git", process.argv.slice(2), { stdio: "inherit", env: { ...process.env, GIT_CONFIG_GLOBAL: ${JSON.stringify(gitEnv.GIT_CONFIG_GLOBAL)}, GIT_CONFIG_NOSYSTEM: "1" } });
 process.exit(r.status ?? 1);
 `);
   c.seats.git = gitRunner({ command: process.execPath, prefix: [script] });

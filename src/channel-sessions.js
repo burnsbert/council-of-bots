@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promptPage, promptState } from "./work-context.js";
 import { retroRequest } from "./channel-session-report.js";
 import { fail } from "./store.js";
 import { channelQuestionGuidance } from "./channels.js";
@@ -134,6 +135,7 @@ export class ChannelSessions {
       }
       if (this.closed) fail(409, "Server is stopping");
       this.channels.periods.assertCurrent(channelId, startPeriodId);
+      if (this.channels.channel(channelId).pausedAt != null) fail(409, "Resume the project before launching an orchestrator.");
       if (this.channels.writable(channelId).orchestratorId !== previousRole)
         fail(
           409,
@@ -193,7 +195,7 @@ export class ChannelSessions {
       const roleGuidance =
         this.channels.channel(channelId).orchestratorGuidance;
       const revived = revivedFrom
-        ? `\n\nYou replace an earlier orchestrator session in this channel that stopped (member ID ${revivedFrom}). Your history includes its direct messages; treat them as your own earlier conversations. Council first gives you the channel's earlier history, page by page, for context only: that orchestrator already handled it, so act only on what still needs it. You can reread any part with channel_history, paging by cursor while hasMore.`
+        ? `\n\nYou replace an earlier orchestrator session in this channel that stopped (member ID ${revivedFrom}). Your history includes its direct messages; treat them as your own earlier conversations. You receive recent context and any unreceived human directions. Reconcile pending work with the shared handoff. Earlier activity stays available on demand. You can reread any part with channel_history, paging by cursor while hasMore.`
         : "";
       const sessionInstructions = `${instructions}\n\n${accessInstructions(access, "channel")}${revived}\n\n${channelQuestionGuidance}\n\n${joined.workGuidance}\n\nProject guidance for all agents\n${joined.projectGuidance}\n\n${teamLeadDuty(true)}\n\nYou have no assigned persona or temperament. Your name is an identifier, not a personality.\n\nOrchestrator guidance:\n${roleGuidance}`;
       this.runtime(p, "starting");
@@ -286,23 +288,21 @@ export class ChannelSessions {
     try {
       const self = this.channels.agent(p.channelId, p.id);
       if (this.channels.channel(p.channelId).orchestratorId !== p.id) return;
-      const history = this.channels.history(p.channelId, self, p.cursor, 100);
-      p.cursor = history.cursor;
-      const directed = history.events.filter(
-        (e) =>
-          (e.type === "human.address-changed" || e.type === "agent.renamed" || e.type === "message" || (e.type.startsWith("task.") || e.type.startsWith("decision."))) &&
-          e.authorId !== p.id &&
-          (e.type === "human.address-changed" || e.type === "agent.renamed" || e.recipientId === p.id ||
-            (!e.recipientId && e.authorId === "human")),
-      );
-      const last = directed.at(-1);
-      const to = last?.recipientId ? last.authorId : "everyone";
+      const history = promptPage(this.channels.deliveryPage(self, p.cursor, 100));
+      // Never broadcast an implicit reply to a page containing an incoming
+      // DM. The human can already see every DM, including across revivals.
+      const lineage = new Set(this.channels.lineage(self));
+      const senders = new Set(history.events
+        .filter((e) => e.type === "message" && lineage.has(e.recipientId) && !lineage.has(e.authorId))
+        .map((e) => e.authorId));
+      const to = senders.size > 1 ? "human" : senders.values().next().value ?? "everyone";
       this.runtime(p, "working");
       this.channels.status(p.channelId, p.id, {
         work: "Coordinating the project and reviewing incoming directions",
         phase: "working",
       });
       const markSeen = () => {
+        p.cursor = Math.max(p.cursor, history.cursor);
         if (!p.stopped && !p.ending && !this.closed)
           this.channels.markSeen(p.channelId, p.id, history.events);
       };
@@ -312,12 +312,13 @@ export class ChannelSessions {
       if (snapshot.channel.orchestrationOnly) snapshot.channel.orchestratorGuidance = delegationRule;
       const reply = await p.session.turn(
         JSON.stringify({
-          task: history.events.some((e) => e.id <= p.contextThrough)
+          task: history.condensedThrough
+            ? `Start from the current handoff. Activity through #${history.condensedThrough} is condensed except unread human directions since joining. Reconcile them against the latest decisions. Read earlier context with channel_history as needed. Act on pending work only.`
+            : history.events.some((e) => e.id <= p.contextThrough)
             ? `Catch up on this channel's earlier history: events up to #${p.contextThrough} are context only, since the orchestrator you replace already handled them. Act only on what still needs it or is new; otherwise return [quiet].`
             : "Review new context; coordinate only where useful. Update status and send focused messages as needed.",
-          ...snapshot,
+          ...promptState(this.channels, p.channelId, self, snapshot, p.catchUp, !!history.condensedThrough),
           history,
-          ...(p.catchUp ? { catchUp:p.catchUp } : {}),
           grant,
           replyTo: to,
         }),

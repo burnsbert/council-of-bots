@@ -39,6 +39,7 @@ const launchedEffort = (seat) =>
 import { ChannelLead } from "./channel-lead.js";
 import { ChannelTeamProposals } from "./channel-team-proposals.js";
 import { ChannelResearch } from "./channel-research.js";
+import { workMethod } from "./work-control.js";
 import { periodInstructions } from "./channel-period-guidance.js";
 
 const hash = (value) =>
@@ -47,6 +48,7 @@ const hash = (value) =>
     .digest("hex");
 const key = (value) => value.normalize("NFKC").toLowerCase();
 export const channelWorkGuidance = [
+  workMethod,
   fileGuidance,
   "Read the shared task list first. Track agreed deliverables, owners, blockers and handoffs. Accept explicitly and complete with evidence. Each task has exactly one ID, automatic unless the project has a naming convention. Never put an ID, step number or plan code in a title.",
   "Use one primary work branch per the brief or decisions. If unspecified, the orchestrator picks one, records it in the decision list and tells the human. With no orchestrator, ask the human in Q&A and record the answer. Keep at most one temporary branch and worktree per agent. Merge finished work into the work branch, then remove your temporary branch and worktree.",
@@ -86,6 +88,10 @@ export class Channels extends EventEmitter {
       CREATE INDEX IF NOT EXISTS agents_channel ON agents(channelId);
       CREATE TABLE IF NOT EXISTS channel_events(id INTEGER PRIMARY KEY AUTOINCREMENT,channelId TEXT NOT NULL REFERENCES channels(id),type TEXT NOT NULL,authorId TEXT,recipientId TEXT,payload TEXT NOT NULL,createdAt INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS channel_events_channel ON channel_events(channelId,id);
+      CREATE INDEX IF NOT EXISTS channel_events_kind ON channel_events(channelId,type,id);
+      CREATE INDEX IF NOT EXISTS channel_message_authors ON channel_events(channelId,type,authorId,id);
+      CREATE INDEX IF NOT EXISTS channel_work_checks ON channel_events(channelId,id)
+        WHERE type IN ('work.check-start','work.check-end');
       CREATE TABLE IF NOT EXISTS channel_requests(agentId TEXT NOT NULL,key TEXT NOT NULL,eventId INTEGER NOT NULL,PRIMARY KEY(agentId,key));`);
       const agentColumns = new Set(
         this.all("PRAGMA table_info(agents)").map((c) => c.name),
@@ -94,7 +100,7 @@ export class Channels extends EventEmitter {
         eventTable: "channel_events",
         readerTable: "agents",
         isHuman: (e) => e.type === "message" && e.authorId === "human",
-        visible: (e, reader) => !e.recipientId || e.recipientId === reader.id,
+        visible: (e, reader) => !e.recipientId || this.lineage(reader).includes(e.recipientId),
         publish: (e, payload) => this.receiptEvents.push(
           this.event(e.channelId, "message.seen", payload, "human", e.recipientId, false),
         ),
@@ -204,9 +210,10 @@ export class Channels extends EventEmitter {
       // Preserve legacy names and stable occupied positions, including on restart.
       // Legacy rosters over the cap are retained but cannot accept new members.
       for (const channel of this.all("SELECT id,orchestratorId FROM channels")) {
-        const active = this.all("SELECT id,slot FROM agents WHERE channelId=? AND leftAt IS NULL ORDER BY joinedAt,rowid", channel.id);
+        const active = this.all(`SELECT id,slot,name FROM agents WHERE channelId=? AND leftAt IS NULL ORDER BY joinedAt,rowid`, channel.id);
         const used = new Set(active.map((a) => a.slot).filter((slot) => slot != null));
         for (const agent of active.filter((a) => a.slot == null && a.id !== channel.orchestratorId)) {
+          if (!channel.orchestratorId && agent.name === orchestrator && !this.periods.grant(channel.id, agent.id)) continue;
           const slot = Array.from({ length: MAX_CHANNEL_AGENTS }, (_, i) => i).find((i) => !used.has(i));
           if (slot === undefined) break;
           this.run("UPDATE agents SET slot=? WHERE id=?", slot, agent.id);
@@ -432,7 +439,8 @@ export class Channels extends EventEmitter {
       fail(400, "Search must be at most 200 characters");
     const q = query.trim();
     return this.all(
-      `SELECT c.*, (SELECT COUNT(*) FROM agents a WHERE a.channelId=c.id AND a.leftAt IS NULL) AS agentCount,
+      `SELECT c.*, (SELECT COUNT(*) FROM agents a JOIN channel_period_bindings b ON b.agentId=a.id
+        WHERE a.channelId=c.id AND a.leftAt IS NULL AND b.revokedAt IS NULL) AS agentCount,
       COALESCE((SELECT MAX(createdAt) FROM channel_events e WHERE e.channelId=c.id),c.createdAt) AS activityAt FROM channels c
       WHERE ?='' OR instr(lower(c.title),lower(?))>0 OR instr(lower(c.purpose),lower(?))>0 OR (? AND EXISTS(SELECT 1 FROM channel_events e WHERE e.channelId=c.id AND e.type='message' AND instr(lower(json_extract(e.payload,'$.text')),lower(?))>0))
       ORDER BY activityAt DESC,c.id`,
@@ -492,17 +500,18 @@ export class Channels extends EventEmitter {
     const agents = this.all(
       "SELECT * FROM agents WHERE channelId=? ORDER BY leftAt IS NOT NULL,slot IS NULL,slot,joinedAt,id", id,
     ).map((a) => this.publicAgent(this.refreshIdentity(a)));
+    const tasks = this.tasks.list(id);
     return {
       channel,
       seats: this.seats.list(id),
-      currentPeriod: channel.currentPeriodId ? this.periods.list(id)[0] : null,
+      currentPeriod: channel.currentPeriodId ? this.periods.list(id, true)[0] : null,
       teamLeadId: this.teamLeadId(id),
       ...humanAddress(this.root),
       operation: this.periods.operation(id),
-      tasks: this.tasks.list(id),
+      tasks,
       questions: this.questions.list(id),
       decisions: this.decisions.list(id),
-      milestones: this.milestones.list(id),
+      milestones: this.milestones.list(id, tasks),
       keyFiles: this.files?.keyFiles?.(id) ?? [],
       agents,
       ...(agent ? {
@@ -591,11 +600,19 @@ export class Channels extends EventEmitter {
   // the first free slot and its name.
   demotion(id, nextId = null) {
     const c = this.channel(id);
-    const previous = c.orchestratorId && c.orchestratorId !== nextId ? this.agent(id, c.orchestratorId) : null;
-    if (!previous || previous.leftAt) return null;
+    // Continue clears the active role. An invited lead who stayed offline
+    // still owns the reserved name and must be demoted on replacement.
+    const dormant = !c.orchestratorId && this.periods.currentId(id) && this.get(`SELECT a.* FROM agents a
+      WHERE a.channelId=? AND a.leftAt IS NULL AND a.name=?
+      AND EXISTS (SELECT 1 FROM channel_events e WHERE e.channelId=a.channelId AND e.type='channel.orchestrator'
+        AND json_extract(e.payload,'$.agentId')=a.id)
+      AND NOT EXISTS (SELECT 1 FROM channel_period_bindings b WHERE b.agentId=a.id AND b.revokedAt IS NULL)`,
+      id, orchestratorName(this.root));
+    const previous = c.orchestratorId ? this.agent(id, c.orchestratorId) : dormant;
+    if (!previous || previous.leftAt || previous.id === nextId) return null;
     if (previous.managed) return { previous, leave: true };
     const occupied = new Set(this.all("SELECT id,slot FROM agents WHERE channelId=? AND leftAt IS NULL AND slot IS NOT NULL", id)
-      .filter((a) => a.id !== nextId).map((a) => a.slot));
+      .filter((a) => a.id !== nextId && a.id !== previous.id).map((a) => a.slot));
     const seat = this.pickSlot(id, previous.engine, occupied, [previous.id, nextId]);
     if (seat === undefined)
       fail(409, `All ${MAX_CHANNEL_AGENTS} slots are taken, so ${previous.name} can't stop orchestrating. Remove an agent first.`);
@@ -608,6 +625,12 @@ export class Channels extends EventEmitter {
     const { previous, slot, name } = plan;
     this.run("UPDATE agents SET slot=?,name=?,autoNamed=1 WHERE id=?", slot, name, previous.id);
     this.seats.syncProfile(this.agent(id, previous.id));
+    if (!this.periods.grant(id, previous.id)) {
+      const seatId = this.seats.seatId(previous.id);
+      this.run(`UPDATE channel_seats SET name=?,version=version+1 WHERE channelId=? AND id=? AND name=?
+        AND NOT EXISTS (SELECT 1 FROM channel_period_bindings WHERE seatId=? AND revokedAt IS NULL)`,
+        name, id, seatId, previous.name, seatId);
+    }
     if (name !== previous.name) this.event(id, "agent.renamed", {
       agentId: previous.id, oldName: previous.name, name,
       instruction: `${previous.name} is no longer the orchestrator and is now ${name}. Every agent should use the new name for this member. If this is your membership, adopt ${name} immediately. The membership token and ID are unchanged.`,
@@ -865,8 +888,8 @@ export class Channels extends EventEmitter {
   }
   orchestrator(id, agentId) {
     this.writable(id);
-    if (agentId && this.agent(id, agentId).leftAt)
-      fail(400, "Choose a current channel agent");
+    if (agentId && (this.agent(id, agentId).leftAt || !this.periods.grant(id, agentId)))
+      fail(400, "Choose an agent who has joined this work session");
     const plan = this.demotion(id, agentId || null);
     if (agentId && !this.orchestratorNameFree(id, [agentId, plan?.previous.id].filter(Boolean)))
       fail(409, `${orchestratorName(this.root)} is already an agent's name in this channel`);
@@ -983,7 +1006,35 @@ export class Channels extends EventEmitter {
     this.run("UPDATE agents SET lastSeen=? WHERE id=?", this.now(), a.id);
     return this.refreshIdentity(a);
   }
-  history(id, agent, after = 0, limit = 100, through = Number.MAX_SAFE_INTEGER) {
+  // New Council sessions need the working set before old activity. This only
+  // filters automatic delivery. The explicit history API always starts at the
+  // requested cursor. Keep unreceived human directions, including inherited
+  // DMs, even when they predate the recent window.
+  deliveryPage(agent, after, limit) {
+    const id = agent.channelId;
+    if (!agent.managed && !this.launch.memberInstructions(agent.id))
+      return this.history(id, agent, after, limit);
+    const joined = this.get(`SELECT id FROM channel_events WHERE type='agent.joined'
+      AND channelId=? AND json_extract(payload,'$.id')=? ORDER BY id DESC LIMIT 1`, id, agent.id);
+    if (!joined || after >= joined.id) return this.history(id, agent, after, limit);
+    const own = this.lineage(agent), marks = own.map(() => "?").join(",");
+    const rows = this.all(`SELECT id, length(payload) AS size FROM channel_events
+      WHERE channelId=? AND id<? AND type<>'message.seen'
+      AND (recipientId IS NULL OR recipientId IN (${marks}) OR authorId IN (${marks}))
+      ORDER BY id DESC LIMIT 25`, id, joined.id, ...own, ...own);
+    let through = 0, size = 0;
+    for (const [i, row] of rows.entries()) {
+      size += row.size + 220;
+      if (i >= 24 || size > 12000) { through = row.id; break; }
+    }
+    if (through <= after) return this.history(id, agent, after, limit);
+    // A first-time member never received broadcasts from before joining.
+    // A replacement must still see unread directions for its predecessor.
+    const since = own.length === 1 ? joined.id : this.get(`SELECT min(id) AS id FROM channel_events
+      WHERE channelId=? AND type='agent.joined' AND json_extract(payload,'$.id') IN (${marks})`, id, ...own)?.id ?? 0;
+    return this.history(id, agent, after, limit, Number.MAX_SAFE_INTEGER, through, since);
+  }
+  history(id, agent, after = 0, limit = 100, through = Number.MAX_SAFE_INTEGER, condensedThrough = 0, audienceFrom = 0) {
     this.channel(id);
     if (
       !Number.isSafeInteger(after) ||
@@ -1001,11 +1052,15 @@ export class Channels extends EventEmitter {
     const visibility = agent
       ? `AND (recipientId IS NULL OR recipientId IN (${marks}) OR authorId IN (${marks})) AND type<>'message.seen'`
       : "";
+    const condensed = agent && condensedThrough > after;
+    const earlier = condensed ? `AND (id>? OR (type='message' AND authorId='human'
+      AND (recipientId IS NOT NULL OR id>=?)
+      AND NOT EXISTS (SELECT 1 FROM message_receipts r WHERE r.messageId=channel_events.id AND r.readerId IN (${marks}))))` : "";
     const params = agent
-      ? [id, after, through, ...own, ...own, limit + 1]
+      ? [id, after, through, ...own, ...own, ...(condensed ? [condensedThrough, audienceFrom, ...own] : []), limit + 1]
       : [id, after, through, limit + 1];
     const rows = this.all(
-      `SELECT * FROM channel_events WHERE channelId=? AND id>? AND id<=? ${visibility} ORDER BY id LIMIT ?`,
+      `SELECT * FROM channel_events WHERE channelId=? AND id>? AND id<=? ${visibility} ${earlier} ORDER BY id LIMIT ?`,
       ...params,
     );
     const hasMore = rows.length > limit,
@@ -1018,7 +1073,8 @@ export class Channels extends EventEmitter {
     return {
       ...humanAddress(this.root),
       events: this.tasks.decorate(this.receipts.decorate(events)),
-      cursor: hasMore ? events.at(-1).id : Math.max(after, latest),
+      ...(condensed ? { condensedThrough } : {}),
+      cursor: hasMore ? events.at(-1).id : Math.max(after, Math.min(through, latest)),
       hasMore,
       ...(agent
         ? {

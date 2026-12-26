@@ -60,6 +60,40 @@ Run the same representative project with real providers and an actual device. Co
 
 Priorities four and five remain open. Investigate bounded recovery from ignored work beyond rotation, a simpler entry for brainstorming, opt-in promotion to a project and an offline, redacted analysis export. Keep the raw event log independent of judgments about performance.
 
+## Conversation mode · Ideas for a later round
+
+26 December 2026 · Design notes only · No implementation started
+
+**Start with the question the human wants answered.** Put **Brainstorm** beside **Start work** on the home screen. A conversation needs a topic and a lineup. Keep the existing persona library, moderator-designed teams, attachments and invited sessions. Let people keep the familiar open discussion or choose a guided format. A room can end with a useful idea and no project.
+
+| What the human wants | How to run the discussion | What to leave behind |
+| --- | --- | --- |
+| Explore possibilities | Gather independent ideas, then combine the most promising ones. Ask what everyone overlooked. | A shortlist with a concrete example of each idea, including an unusual option worth keeping. |
+| Make a decision | Compare two or three alternatives against the same constraints. Ask what evidence would change the recommendation. | A recommendation, the strongest remaining objection and the cheapest way to resolve it. |
+| Stress-test a plan | Invite each participant to name a different way the plan could fail. Investigate the most consequential plausible failure. | A prioritized list of risks, evidence and proposed changes. |
+
+### First experiment I would try
+
+Use the first speaking round for **independent opening views**. Today, earlier bids get a bonus and later speakers can see earlier replies. Test whether slower participants contribute more distinct ideas when everyone starts from the same question and sources. Count this as round one. Keep preparation available for research.
+
+Show who has responded, passed or timed out. Reveal the openings together, then return to normal discussion. Keep unrevealed text out of other agents’ history, prompts, notifications and shared files. A missing participant should never hold the room indefinitely. If the human changes the question partway through, mark which answers addressed the earlier version.
+
+### Make the next round earn its cost
+
+At each round boundary, show what changed and the most useful question still open. If the round produced only endorsements or repeated points, offer to wrap up early. Respect pending research, the round limit and the human’s choice to continue. Count preparation, bids, research and the wrap-up when comparing cost.
+
+Build on the existing **Resolution**. Link key claims and objections to the messages or research behind them. Preserve dissent and distinguish a recommendation from human approval. Let **Challenge it** reopen one specific assumption. On return, show the last conclusion, what changed since and who would need to reconnect before any new spending.
+
+For example, a team weighing offline draft storage might favor local saves but disagree about shared-device privacy. A useful ending identifies that risk and proposes testing account switching on a shared device before committing to the design.
+
+### Optional handoff and evaluation
+
+**Start work from these ideas** could open an editable brief containing only selected conclusions, constraints and uncertainties. Preview the exact text. Leave the transcript, attachments, membership, credentials and permissions behind. Choosing a folder, assembling a team and authorizing launch remain separate human decisions.
+
+Compare the current room and guided format on the same open-ended idea, disputed decision and flawed plan. Keep the lineup and budget fixed. Have a reader judge the anonymized results for distinct useful ideas, preserved objections and a clear next step. Track time, model calls and repeated arguments. Keep the extra structure only where it improves the result.
+
+Current behavior to revisit · [Lineups and rounds](README.md#add-teammates-in-the-ui), [preparation and research](README.md#attachments-preparation-and-research), [speaking order](src/discussion.js) and [resolution instructions](src/summary.js).
+
 ---
 
 # Council of Bots · Conductor review

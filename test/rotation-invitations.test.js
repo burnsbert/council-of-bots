@@ -217,7 +217,7 @@ test("Continue reconnects the invited successor, then hands off to the next numb
   const second = await take(next);
   assert.equal(second.self.name, "Orchestrator-2");
   c.periods.stop(id, { periodId }, true);
-  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: "next", seatIds: [outgoing.seatId] });
+  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: "next", seatIds: [outgoing.seatId], reconnectSeatIds: [outgoing.seatId] });
   assert.equal(c.periods.ownAttempt(id, outgoing.id), null);
   const attempt = c.periods.ownAttempt(id, second.self.id);
   assert.ok(attempt);

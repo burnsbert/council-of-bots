@@ -675,7 +675,7 @@ test("a five-member project keeps its rules, evidence and proportional briefs ac
     c.periods.stop(id, { periodId }, true);
     advance(3 * 86400000);
     c = reopen();
-    c.periods.continue(id, { requestId: "round-" + round, stoppedPeriodId: periodId, seatIds: members.map(a => a.seatId), focus: next });
+    c.periods.continue(id, { requestId: "round-" + round, stoppedPeriodId: periodId, seatIds: members.map(a => a.seatId), reconnectSeatIds: members.map(a => a.seatId), focus: next });
     for (const [j, agent] of members.entries()) {
       assert.throws(() => c.periods.requireGrant(id, agent.id, agent.grant, "tasks"), { status: 409 });
       const attempt = c.periods.ownAttempt(id, agent.id);

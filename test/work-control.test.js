@@ -378,7 +378,7 @@ test("pause, wrap-up and Continue guard each new stage and leave unfinished rese
   await human("/checks", { ...finish, runId }, 409);
   assert.deepEqual((await human("/checks")).running.map((r) => r.id), [runId]);
   await human("/checks", { action: "finish", runId, outcome: "cancelled", evidence: "Confirmed process exit" });
-  await human("/periods/continue", { requestId: "next", stoppedPeriodId: periodId, seatIds: [lead.seatId] });
+  await human("/periods/continue", { requestId: "next", stoppedPeriodId: periodId, seatIds: [lead.seatId], reconnectSeatIds: [lead.seatId] });
   const { self } = await lead.call("");
   const { grant } = await lead.call("/periods/reconnect", { ...self.reconnect, actualCwd: projectPath, nativeSessionId: "Aya" });
   for (const [path, body] of [["/plan", plan], ["/checkpoint", note], ["/checks", reservation]]) {
@@ -454,7 +454,7 @@ test("a returning worker gets the release alert and must accept again with its c
   const other = c.create({ title: "Other project", projectPath }).channel.id;
   c.tasks.create(other, null, { title: "Update schema", id: "Schema", writeScopes: ["app/schema"] });
   c.tasks.update(other, "Schema", null, { action: "accept", version: 1 });
-  await human("/periods/continue", { requestId: "return", stoppedPeriodId: periodId, seatIds: [worker.seatId] });
+  await human("/periods/continue", { requestId: "return", stoppedPeriodId: periodId, seatIds: [worker.seatId], reconnectSeatIds: [worker.seatId] });
   const { self } = await worker.call("");
   const { grant } = await worker.call("/periods/reconnect", { ...self.reconnect, actualCwd: projectPath, nativeSessionId: "Ben" });
   const waiting = await worker.call(path);
@@ -558,7 +558,7 @@ test("a mixed team resumes after restart, repairs a failed combined check and pr
   await human("/periods/stop-now", { periodId });
   await restart();
   const team = [lead, worker, reviewer];
-  await human("/periods/continue", { requestId: "return", stoppedPeriodId: periodId, seatIds: team.map(a => a.seatId) });
+  await human("/periods/continue", { requestId: "return", stoppedPeriodId: periodId, seatIds: team.map(a => a.seatId), reconnectSeatIds: team.map(a => a.seatId) });
   async function reconnect(agent, nativeSessionId) {
     const { self } = await agent.call("");
     const { grant } = await agent.call("/periods/reconnect", { ...self.reconnect, actualCwd: projectPath, nativeSessionId });

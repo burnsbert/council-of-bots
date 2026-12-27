@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startServer } from "../src/server.js";
@@ -143,4 +143,81 @@ test("Retry replaces a Continue start that lapsed with no process, but not one s
   assert.equal(c.get("SELECT state FROM channel_seat_runs WHERE id=?", run.id).state, "failed");
   const replacement = await launched(run.id);
   assert.equal(replacement.attemptId, attempt().id, "the retry's attempt starts a new run");
+});
+
+test("an invited member whose own session is gone is replaced on Continue by a Council-started session that can search the old transcript", async (t) => {
+  const { c, id, stop, call, started } = await fixture(t, { terminal: true });
+  // The old session's saved conversation, in a stand-in Claude home.
+  const home = mkdtempSync(join(tmpdir(), "council-transcripts-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const oldSession = "4cc40f92-c40b-432d-bc30-81f6491354f5";
+  mkdirSync(join(home, ".claude", "projects", "-work-app"), { recursive: true });
+  const transcript = join(home, ".claude", "projects", "-work-app", oldSession + ".jsonl");
+  writeFileSync(transcript, JSON.stringify({ type: "user", message: { content: "Remember the iPad focus bug" } }) + "\n");
+  c.transcriptOptions = { userHome: home, env: {} };
+  const old = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "claude", sessionName: oldSession });
+  const seatId = old.self.seatId;
+  assert.equal(c.seats.get(id, seatId).hostKind, "invited");
+  const periodId = await stop();
+  // The Continue dialog offers a new session by default and reconnecting as the other choice.
+  const offered = (await call("/periods/return")).data.seats.find((s) => s.seatId === seatId);
+  assert.equal(offered.plan, "fresh_context");
+  assert.equal(offered.reconnectable, true);
+  await call("/periods/continue", { requestId: "c1", stoppedPeriodId: periodId, seatIds: [seatId], focus: "Next" });
+  const attempt = c.get("SELECT * FROM channel_reconnects WHERE seatId=? AND superseded=0", seatId);
+  assert.equal(attempt.plan, "fresh_context");
+  assert.equal(attempt.agentId, null, "the old membership can't answer this attempt");
+  assert.ok(!c.get("SELECT 1 FROM channel_events WHERE channelId=? AND type='period.reconnect-requested'", id), "the gone session isn't asked to reconnect");
+  assert.equal(c.seats.get(id, seatId).hostKind !== "invited", true, "Council now hosts the seat");
+  let run;
+  for (let i = 0; i < 100 && !(run = c.get("SELECT * FROM channel_seat_runs WHERE seatId=? AND attemptId=? AND processStatus IS NOT NULL", seatId, attempt.id)); i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.ok(run, "Council started the seat");
+  assert.equal(run.mode, "terminal");
+  assert.equal(started.at(-1).launchId, run.id);
+  assert.equal(c.seats.get(id, seatId).hostKind, "terminal");
+  assert.notEqual(c.agent(id, old.self.id).leftAt, null, "the old membership left so the new session takes its name");
+  const fresh = "9b1d6a3c-0f8e-4f0a-9d55-6f1e2b3c4d5e";
+  const joined = await claimSeat({ joinFile: c.launch.joinFile(run.id), engine: "claude", sessionName: fresh, actualCwd: c.seats.get(id, seatId).cwd });
+  assert.equal(joined.self.name, "Zed");
+  assert.equal(c.get("SELECT outcome FROM channel_reconnects WHERE id=?", attempt.id).outcome, "confirmed");
+  const [previous] = joined.catchUp.previousSessions;
+  assert.equal(previous.sessionId, oldSession);
+  assert.equal(previous.transcript.path, transcript);
+  assert.ok(previous.transcript.commands.some((command) => command.includes(transcript)));
+  assert.match(joined.catchUp.previousSessionsGuide, /grep/);
+});
+
+test("Continue reconnects an invited member in its own session when the Human chooses that", async (t) => {
+  const { c, id, stop, call } = await fixture(t);
+  const old = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "claude", sessionName: "zed" });
+  const seatId = old.self.seatId;
+  const periodId = await stop();
+  await call("/periods/continue", { requestId: "c1", stoppedPeriodId: periodId, seatIds: [seatId], reconnectSeatIds: [seatId], focus: "Next" });
+  const attempt = c.get("SELECT * FROM channel_reconnects WHERE seatId=? AND superseded=0", seatId);
+  assert.equal(attempt.plan, "manual_reconnect");
+  assert.equal(attempt.agentId, old.self.id);
+  assert.equal(c.seats.get(id, seatId).hostKind, "invited", "the seat stays the Human's own session");
+  assert.equal(c.periods.ownAttempt(id, old.self.id).attemptId, attempt.id);
+  assert.equal((await call("/periods/continue", { requestId: "c2", stoppedPeriodId: periodId, seatIds: [seatId], reconnectSeatIds: ["other"] })).status, 400);
+});
+
+test("Retry on an invited member stuck waiting for a reconnect starts a new session instead", async (t) => {
+  const { c, id, stop, call } = await fixture(t);
+  const old = c.join(id, { invite: c.channel(id).invite, name: "Zed", engine: "claude", sessionName: "zed" });
+  const seatId = old.self.seatId;
+  const stoppedPeriodId = await stop();
+  await call("/periods/continue", { requestId: "c1", stoppedPeriodId, seatIds: [seatId], reconnectSeatIds: [seatId] });
+  const stuck = c.get("SELECT * FROM channel_reconnects WHERE seatId=? AND superseded=0", seatId);
+  assert.equal(stuck.outcome, "needs_attention");
+  const periodId = c.periods.currentId(id);
+  assert.equal((await call("/periods/retry-seat", { periodId, seatId, priorAttemptId: stuck.id, requestId: "r1" })).status, 200);
+  const retried = c.get("SELECT * FROM channel_reconnects WHERE seatId=? AND superseded=0", seatId);
+  assert.equal(retried.plan, "fresh_context");
+  let run;
+  for (let i = 0; i < 100 && !(run = c.get("SELECT * FROM channel_seat_runs WHERE seatId=? AND attemptId=?", seatId, retried.id)); i++)
+    await new Promise((r) => setTimeout(r, 10));
+  assert.ok(run, "Council started the seat");
+  assert.equal(run.mode, "manual", "paste-a-command when Council terminals are off");
+  assert.equal(c.seats.get(id, seatId).hostKind, "manual");
 });

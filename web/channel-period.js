@@ -363,6 +363,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
   function renderSeats() {
     const list = $("period-seat-list");
     const picks = new Map([...list.querySelectorAll("input")].map((box) => [box.value, box.checked]));
+    const choices = new Map([...list.querySelectorAll("select[data-seat]")].map((choice) => [choice.dataset.seat, choice.value]));
     list.replaceChildren();
     const seats = returnData?.seats || [];
     const state = getState();
@@ -385,11 +386,32 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
       box.dataset.plan = s.plan;
       box.onchange = syncButton;
       const text = node("span");
-      text.append(node("strong", s.name), node("small", seatIdentity(s)), node("small", `${folderLine(s)} · ${hostLabel(s.hostKind)}`), node("span", planLabel(s.plan), `period-status is-${s.plan}`));
-      if (folderCheckLine(s)) text.append(node("small", folderCheckLine(s)));
+      text.append(node("strong", s.name), node("small", seatIdentity(s)), node("small", `${folderLine(s)} · ${hostLabel(s.hostKind)}`));
+      // An invited member whose own session might still be open: start a new one, or reconnect it.
+      const reason = s.reason && s.plan !== "check_open" ? node("small", s.reason) : null;
+      if (s.reconnectable) {
+        const choice = document.createElement("select");
+        choice.dataset.seat = s.seatId;
+        choice.className = "period-seat-plan";
+        choice.setAttribute("aria-label", `How ${s.name} comes back`);
+        for (const [plan, label] of [["fresh_context", "Start a new session"], ["manual_reconnect", "Reconnect its own session"]]) {
+          const option = document.createElement("option");
+          option.value = plan; option.textContent = label;
+          choice.append(option);
+        }
+        choice.value = choices.get(s.seatId) ?? s.plan;
+        const explain = () => {
+          box.dataset.plan = choice.value;
+          if (reason) reason.textContent = choice.value === "manual_reconnect" ? "You paste a reconnect line into its own session." : s.reason;
+        };
+        choice.onchange = () => { explain(); syncButton(); };
+        explain();
+        text.append(choice);
+      } else text.append(node("span", planLabel(s.plan), `period-status is-${s.plan}`));
+      if (folderCheckLine({ ...s, plan: box.dataset.plan })) text.append(node("small", folderCheckLine({ ...s, plan: box.dataset.plan })));
       const owned = live.filter(t => t.assigneeSeatId === s.seatId);
       if (owned.length) text.append(node("small", "Unfinished · " + owned.map(t => t.id).join(", ")));
-      if (s.reason && s.plan !== "check_open") text.append(node("small", s.reason));
+      if (reason) text.append(reason);
       row.append(box, text); list.append(row);
     }
     syncButton();
@@ -438,9 +460,11 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     if (continueRequest?.sent) { $("period-continue-dialog").close(); return; }
     if (continuing) return;
     continuing = true; $("period-continue-submit").disabled = true; error("period-continue-error");
-    const seatIds = [...document.querySelectorAll("#period-seat-list input:checked")].map((box) => box.value);
+    const checked = [...document.querySelectorAll("#period-seat-list input:checked")];
+    const seatIds = checked.map((box) => box.value);
+    const reconnectSeatIds = checked.filter((box) => box.dataset.plan === "manual_reconnect").map((box) => box.value);
     try {
-      await api(`/channels/${getChannelId()}/periods/continue`, { requestId: continueRequest.requestId, stoppedPeriodId: returnData?.stoppedPeriodId, focus: $("period-focus").value.trim(), seatIds });
+      await api(`/channels/${getChannelId()}/periods/continue`, { requestId: continueRequest.requestId, stoppedPeriodId: returnData?.stoppedPeriodId, focus: $("period-focus").value.trim(), seatIds, reconnectSeatIds });
       markSent();
     } catch (e) {
       // Pressed in another tab first: show that one's progress instead.

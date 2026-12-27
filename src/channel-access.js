@@ -154,7 +154,8 @@ export function initialContext(reply) {
     teamLeadId, identityRequest, textEncoding, accessInstructions, workGuidance, projectGuidance, questionGuidance,
     ...(catchUp ? { catchUp: { focus: catchUp.focus, afterEventId: catchUp.afterEventId, throughEventId: catchUp.throughEventId,
       sharedHandoff: catchUp.sharedHandoff, nextStep: catchUp.nextStep?.slice(0, 500),
-      returningTasks: catchUp.tasks?.filter(t => !["completed","cancelled"].includes(t.status)).slice(0, 12).map(t => t.id) } } : {}),
+      returningTasks: catchUp.tasks?.filter(t => !["completed","cancelled"].includes(t.status)).slice(0, 12).map(t => t.id),
+      ...(catchUp.previousSessions ? { previousSessions: catchUp.previousSessions, previousSessionsGuide: catchUp.previousSessionsGuide } : {}) } } : {}),
     agents: agents.filter((a) => !a.leftAt).map(({ id, name, roles, phase, engine, model, effort }) =>
       ({ id, name, roles, phase, engine, model, effort })),
   };

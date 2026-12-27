@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { fail, string } from "./store.js";
 import { retroFields, retroRequest } from "./channel-session-report.js";
 import { projectGuidance } from "./project-guidance.js";
 import { methodFor, projectMemory } from "./work-method.js";
 import { holdsReservation } from "./work-control.js";
+import { previousSessionsGuide, sessionTranscript } from "./session-transcripts.js";
 
 const STOP_WINDOW = 180000,
   // Stop / With Retro: wrap-up notes plus a retrospective take longer.
@@ -403,7 +404,9 @@ export class ChannelPeriods {
       return {ok:true};
     });
   }
-  plan(seat) {
+  // reconnect: the Human chose to reconnect an invited member in its own session
+  // rather than have Council start a new one.
+  plan(seat, { reconnect = false } = {}) {
     const c = this.channels,
       last = c.get("SELECT * FROM channel_seat_runs WHERE seatId=? ORDER BY rowid DESC LIMIT 1", seat.id);
     const agent = last?.agentId && c.agent(seat.channelId, last.agentId);
@@ -424,11 +427,22 @@ export class ChannelPeriods {
       outcome = "offline";
       reason = seat.hostKind === "claude_bg" ? "Its Claude background session may still be running. Close it or confirm it's gone, then retry this seat."
         : "Its terminal may still be running. Close it or confirm its exit, then retry this seat.";
+    } else if (agent && agent.leftAt == null && (agent.managed || c.notifications.status(agent).state === "ready")) {
+      plan = "check_open";
+      outcome = "checking";
+      reason = "Checking the original session.";
+    } else if (seat.hostKind === "invited" && reconnect && agent && agent.leftAt == null) {
+      plan = "manual_reconnect";
+      outcome = "needs_attention";
+    } else if (seat.hostKind === "invited") {
+      // Its own session isn't connected: Council starts a new one with the seat's
+      // name, roles, tool, model, effort and folder, and from then on hosts it.
+      plan = "fresh_context";
+      outcome = "checking";
+      reason = "Its own session isn't connected, so Council starts a new session with project context and the earlier conversation to search.";
     } else if (agent && agent.leftAt == null) {
-      const exact = agent.managed || c.notifications.status(agent).state === "ready";
-      plan = exact ? "check_open" : "manual_reconnect";
-      outcome = exact ? "checking" : "needs_attention";
-      reason = exact ? "Checking the original session." : reason;
+      plan = "manual_reconnect";
+      outcome = "needs_attention";
     } else if (seat.hostKind === "managed" && last?.state === "closed") {
       plan = "fresh_context";
       outcome = "checking";
@@ -452,18 +466,22 @@ export class ChannelPeriods {
       outcome = "failed";
       reason = "Locate the working directory and retry this seat.";
     }
+    // An invited member that could still answer may be reconnected in its own session instead.
+    const reconnectable = seat.hostKind === "invited" && !!agent && agent.leftAt == null && ["fresh_context", "manual_reconnect"].includes(plan);
     return {
-      agentId: agent?.id ?? null,
+      // A new session replaces the old membership, which mustn't answer this attempt.
+      agentId: seat.hostKind === "invited" && plan === "fresh_context" ? null : agent?.id ?? null,
       expectedCwd,
+      reconnectable,
       nativeSessionId: last?.nativeSessionId || agent?.sessionName || null,
       plan,
       outcome,
       reason,
     };
   }
-  startAttempt(id, periodId, seat, requestId, retryOf = null) {
+  startAttempt(id, periodId, seat, requestId, retryOf = null, { reconnect = false } = {}) {
     const c = this.channels,
-      plan = this.plan(seat),
+      plan = this.plan(seat, { reconnect }),
       attemptId = randomUUID(),
       expiresAt = c.now() + CHECK_WINDOW;
     c.run(
@@ -482,6 +500,18 @@ export class ChannelPeriods {
       requestId,
       retryOf,
     );
+    // An invited seat Council now starts becomes a Council-started seat. One that never
+    // chose a folder keeps the folder its session last worked in.
+    if (plan.plan === "fresh_context" && seat.hostKind === "invited") {
+      const folder = seat.cwdOwner === "council" ? this.folderObservation(seat)?.cwd : null;
+      if (folder) c.run("UPDATE channel_seats SET hostKind='planned',requestedCwd=?,cwdOwner='human' WHERE id=?", folder, seat.id);
+      else {
+        c.run("UPDATE channel_seats SET hostKind='planned' WHERE id=?", seat.id);
+        // Its own session never worked in Council's folder for it, so that folder may not exist yet.
+        if (seat.cwdOwner === "council" && !existsSync(seat.cwd)) c.seats.materialize(id, seat.id, null);
+      }
+      c.event(id, "seat.updated", { seat: c.seats.get(id, seat.id) });
+    }
     if (plan.agentId && ["checking", "needs_attention"].includes(plan.outcome)) {
       c.event(
         id,
@@ -519,6 +549,9 @@ export class ChannelPeriods {
         new Set(body.seatIds).size !== body.seatIds.length
       )
         fail(400, "Choose seat IDs without duplicates");
+      const reconnectIds = body.reconnectSeatIds ?? [];
+      if (!Array.isArray(reconnectIds) || reconnectIds.some((s) => !body.seatIds.includes(s)))
+        fail(400, "Reconnect choices must name selected seats");
       const selected = JSON.stringify([...body.seatIds].sort());
       const prior = c.get(
         `SELECT op.*,p.focus FROM channel_continues op JOIN channel_periods p ON p.id=op.periodId
@@ -550,7 +583,7 @@ export class ChannelPeriods {
         "human",
       );
       c.tasks.reconcileReservations(id);
-      for (const seat of seats) this.startAttempt(id, periodId, seat, requestId);
+      for (const seat of seats) this.startAttempt(id, periodId, seat, requestId, null, { reconnect: reconnectIds.includes(seat.id) });
       return this.continueOperation(periodId);
     });
   }
@@ -596,7 +629,7 @@ export class ChannelPeriods {
           fail(409, "Start in progress; reconcile its outcome first");
       }
       c.run("UPDATE channel_reconnects SET superseded=1 WHERE id=?", prior.id);
-      this.startAttempt(id, prior.periodId, seat, requestId, prior.id);
+      this.startAttempt(id, prior.periodId, seat, requestId, prior.id, { reconnect: body.reconnect === true });
       return this.continueOperation(body.periodId);
     });
   }
@@ -774,7 +807,24 @@ export class ChannelPeriods {
       afterEventId: after,
       throughEventId,
       history: c.history(id, agent, after, 100, throughEventId),
+      ...this.previousSessions(id, seatId, agent),
     };
+  }
+  // The seat's earlier sessions, newest first, with where each one's full
+  // conversation is saved on this computer when Council can find it.
+  previousSessions(id, seatId, agent) {
+    const c = this.channels;
+    if (!seatId) return {};
+    const sessions = c.all(
+      `SELECT a.id,a.name,a.engine,a.sessionName,a.joinedAt,a.leftAt FROM agents a WHERE a.channelId=? AND a.id<>?
+      AND a.id IN (SELECT agentId FROM channel_seat_runs WHERE seatId=? AND agentId IS NOT NULL
+        UNION SELECT agentId FROM channel_period_bindings WHERE seatId=?)
+      ORDER BY a.joinedAt DESC LIMIT 5`,
+      id, agent.id, seatId, seatId,
+    ).filter((a) => a.sessionName && a.sessionName !== agent.sessionName)
+      .map((a) => ({ name: a.name, engine: a.engine, sessionId: a.sessionName, joinedAt: a.joinedAt, leftAt: a.leftAt,
+        transcript: sessionTranscript(a.engine, a.sessionName, c.transcriptOptions) }));
+    return sessions.length ? { previousSessions: sessions, previousSessionsGuide } : {};
   }
   continueOperation(periodId) {
     const c = this.channels;

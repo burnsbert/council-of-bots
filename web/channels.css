@@ -915,6 +915,7 @@
 .channel-dialog label.period-seat-option > span { color: var(--text); }
 .period-seat-option span { display: grid; gap: 2px; }
 .period-seat-option small { color: var(--text-secondary); overflow-wrap: anywhere; }
+.channel-dialog .period-seat-option select.period-seat-plan { justify-self: start; width: auto; max-width: 100%; margin: 2px 0; }
 
 /* Terminal panel: a member's own CLI screen beside the channel. */
 .channel-layout.has-terminal { grid-template-columns: minmax(320px, 1fr) 6px var(--terminal-width, 560px) 310px; }

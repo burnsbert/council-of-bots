@@ -81,7 +81,7 @@ async function seed(c, id, alice, call) {
 async function stopAndContinue(c, id, alice, root, periodId) {
   c.periods.stop(id, { periodId });
   c.periods.closeStop(id, { periodId });
-  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: "next", seatIds: [alice.self.seatId] });
+  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: "next", seatIds: [alice.self.seatId], reconnectSeatIds: [alice.self.seatId] });
   return c.periods.reconnect(id, alice.self, { ...c.periods.ownAttempt(id, alice.self.id), actualCwd: root, nativeSessionId: "Alice" }).grant;
 }
 

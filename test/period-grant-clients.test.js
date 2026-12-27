@@ -151,7 +151,7 @@ async function project(t) {
 function stopAndContinue(c, id, periodId, seatId) {
   c.periods.stop(id, { periodId });
   c.periods.closeStop(id, { periodId });
-  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: randomUUID(), seatIds: [seatId] });
+  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: randomUUID(), seatIds: [seatId], reconnectSeatIds: [seatId] });
 }
 // The member answers through its own saved access, as an agent would.
 async function reconnect(accessFile) {
@@ -203,7 +203,7 @@ test("the read link ends with the reader's grant, then the stop, then its reconn
   assert.match(tail(), /^The project is stopping: take no new work, and save your wrap-up notes with POST \/periods\/wrap-up before the deadline, with "periodId":/);
   c.periods.closeStop(id, { periodId: first.periodId });
   assert.match(readUnread(c, c.agent(id, alice.self.id), app.url), /session has ended for now.*stop querying/i);
-  c.periods.continue(id, { stoppedPeriodId: first.periodId, requestId: "next", seatIds: [alice.self.seatId] });
+  c.periods.continue(id, { stoppedPeriodId: first.periodId, requestId: "next", seatIds: [alice.self.seatId], reconnectSeatIds: [alice.self.seatId] });
   const attempt = c.periods.ownAttempt(id, alice.self.id);
   const read = readUnread(c, c.agent(id, alice.self.id), app.url);
   assert.ok(read.includes(`asks you to reconnect (attempt ${attempt.attemptId}`), read);

@@ -65,7 +65,7 @@ test("immediate stop skips wrap-up, ends polling, preserves tasks and rejects st
     assert.match(result, /stop querying/i);
     assert.doesNotMatch(result, /To post or act|More unread/);
   }
-  await call("/periods/continue", { stoppedPeriodId: periodId, requestId: "resume", seatIds: [alice.self.seatId] });
+  await call("/periods/continue", { stoppedPeriodId: periodId, requestId: "resume", seatIds: [alice.self.seatId], reconnectSeatIds: [alice.self.seatId] });
   const next = (await call("", undefined, alice.token)).data;
   assert.equal(next.stopQuerying, undefined);
   await call("/periods/reconnect", { ...next.self.reconnect, actualCwd: root, nativeSessionId: "Alice" }, alice.token);
@@ -104,7 +104,7 @@ test("stop cuts off grants, concurrent Continue reuses one operation, and origin
   assert.equal((await call("/join", { invite: c.channel(id).invite, engine: "codex" })).status, 409);
   const preview = (await call("/periods/return")).data;
   assert.ok(preview.gaps.some((gap) => gap.seatId === bob.self.seatId));
-  const intent = { stoppedPeriodId: periodId, seatIds: [alice.self.seatId], focus: "Review" };
+  const intent = { stoppedPeriodId: periodId, seatIds: [alice.self.seatId], reconnectSeatIds: [alice.self.seatId], focus: "Review" };
   const results = await Promise.all(
     ["one", "two"].map((requestId) => call("/periods/continue", { requestId, ...intent })),
   );
@@ -134,7 +134,7 @@ test("an invited session without a selected folder establishes its directory on 
   async function nextAttempt(id) {
     await call("/periods/stop", { periodId: id });
     await call("/periods/stop-now", { periodId: id });
-    const continued = await call("/periods/continue", { stoppedPeriodId: id, seatIds: [seatId], requestId: id });
+    const continued = await call("/periods/continue", { stoppedPeriodId: id, seatIds: [seatId], reconnectSeatIds: [seatId], requestId: id });
     assert.equal(continued.status, 200);
     return (await call("", undefined, alice.token)).data.self.reconnect;
   }
@@ -179,7 +179,7 @@ test("expired reconnect needs a fresh attempt; events during downtime appear onl
   await call("/periods/continue", {
     stoppedPeriodId: periodId,
     requestId: "continue",
-    seatIds: [alice.self.seatId],
+    seatIds: [alice.self.seatId], reconnectSeatIds: [alice.self.seatId],
   });
   const first = c.periods.ownAttempt(id, alice.self.id);
   now += 600001;
@@ -190,6 +190,7 @@ test("expired reconnect needs a fresh attempt; events during downtime appear onl
     seatId: first.seatId,
     priorAttemptId: first.attemptId,
     requestId: "retry",
+    reconnect: true,
   });
   assert.equal(retry.status, 200);
   const fresh = c.periods.ownAttempt(id, alice.self.id);
@@ -220,7 +221,7 @@ test("after the session-access await an in-flight request must still hold its or
   await entered;
   c.periods.stop(id, { periodId });
   c.periods.closeStop(id, { periodId });
-  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: "next", seatIds: [alice.self.seatId] });
+  c.periods.continue(id, { stoppedPeriodId: periodId, requestId: "next", seatIds: [alice.self.seatId], reconnectSeatIds: [alice.self.seatId] });
   c.periods.reconnect(id, alice.self, {
     ...c.periods.ownAttempt(id, alice.self.id),
     actualCwd: root,
@@ -387,7 +388,7 @@ test("a parked listener receives the final stop notice and only its own reconnec
   await call("/periods/continue", {
     stoppedPeriodId: periodId,
     requestId: "only-bob",
-    seatIds: [bob.self.seatId],
+    seatIds: [bob.self.seatId], reconnectSeatIds: [bob.self.seatId],
   });
   assert.deepEqual(read().alerts, []);
 });
@@ -404,7 +405,7 @@ test("archive and unarchive preserve a stopped project; Finish permanently inval
   assert.equal(c.periods.currentId(id), null);
   await call("/periods/continue", {
     stoppedPeriodId: periodId,
-    seatIds: [alice.self.seatId],
+    seatIds: [alice.self.seatId], reconnectSeatIds: [alice.self.seatId],
     requestId: "after-archive",
   });
   const attempt = c.periods.ownAttempt(id, alice.self.id);

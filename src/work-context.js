@@ -31,6 +31,7 @@ export function promptState(c, id, self, snapshot, catchUp, condensed = false) {
       ({ id, name, roles, phase, engine, model, effort })),
     handoff: { text, throughEventId, checkpoint }, memory, ...(direction ? { direction } : {}),
     context: "Large project. This is a shared excerpt. Use channel for the full brief, channel_tasks for current versions and channel_history for earlier messages. Follow current human directions and reconcile assignments before acting.",
-    ...(catchUp ? { catchUp: { afterEventId: catchUp.afterEventId, throughEventId: catchUp.throughEventId, focus: catchUp.focus } } : {}),
+    ...(catchUp ? { catchUp: { afterEventId: catchUp.afterEventId, throughEventId: catchUp.throughEventId, focus: catchUp.focus,
+      ...(catchUp.previousSessions ? { previousSessions: catchUp.previousSessions, previousSessionsGuide: catchUp.previousSessionsGuide } : {}) } } : {}),
   };
 }

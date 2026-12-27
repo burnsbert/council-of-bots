@@ -139,7 +139,7 @@ const dialogHtml = `
       <label for="period-focus">What should the team do this time?</label>
       <textarea id="period-focus" rows="3" maxlength="4000" placeholder="For example: finish the return view, then check it in a browser"></textarea>
       <button type="button" id="period-use-handoff" class="work-link" hidden>Use the handoff’s next step</button>
-      <fieldset class="period-seats"><legend>Team</legend><p id="period-seats-help" class="channel-help">Untick members to continue with part of the team. Unticked members stay offline and keep their tasks.</p><div id="period-seat-list"></div></fieldset>
+      <div class="period-seats-scroll"><fieldset class="period-seats"><legend>Team</legend><p id="period-seats-help" class="channel-help">Untick members to continue with part of the team. Unticked members stay offline and keep their tasks.</p><div id="period-seat-list"></div></fieldset></div>
       <p id="period-continue-note" class="channel-help">Members that come back use model quota on their platforms. Each reads the project record and confirms its tasks before working.</p>
       <p id="period-continue-error" role="alert" hidden></p>
       <div class="channel-dialog-actions"><button type="button" id="period-continue-cancel" data-close="period-continue-dialog">Cancel</button><button type="submit" id="period-continue-submit" class="primary">Continue</button></div>

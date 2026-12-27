@@ -907,6 +907,11 @@
 .period-reconnect code { flex: 1; padding: 6px 8px; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; user-select: all; }
 .period-continue-dialog { width: min(640px, calc(100vw - 32px)); }
 .period-continue-dialog textarea { width: 100%; }
+/* Only the team scrolls, in whatever height is left: the dialog itself never gets a
+   scrollbar, so nothing that appears (an error, the handoff link) can move the buttons. */
+.period-continue-dialog form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.period-continue-dialog form > * { flex: 0 0 auto; }
+.period-continue-dialog form > .period-seats-scroll { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .period-seats { border: 0; padding: 0; margin: 12px 0 0; }
 .period-seats legend { font-weight: 600; padding: 0; }
 .channel-dialog label.period-seat-option { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }

@@ -238,6 +238,34 @@ test("the trust question in a folder the Human chose is left to the Human", asyn
   assert.deepEqual(writes, []);
 });
 
+// codex-cli 0.180.0's question, as it draws it for an untrusted git repository.
+const CODEX_TRUST = ["  Folder access", "E:\\project", "", "Trust this folder? Codex can read, edit, and run files here, subject to your permission",
+  "settings. Your trust decision will be saved.", "› 1. Trust and continue", "  2. Back to Agent Command Center", "enter  continue ·  esc  back"];
+
+test("Codex's folder-trust question is answered in a folder Council made", async (t) => {
+  const { c, run, writes, tick } = await fixture(t, { join: false });
+  c.run("UPDATE channel_seats SET engine='codex' WHERE id=?", run.seatId);
+  run.shown = CODEX_TRUST;
+  tick(); tick();
+  assert.deepEqual(writes, ["\r"], "answered once");
+});
+
+test("Codex's trust question in the Human's folder is answered only for a replacement of a Codex member that worked there", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "council-own-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const { c, run, writes, tick } = await fixture(t, { folder });
+  c.run("UPDATE channel_seats SET engine='codex' WHERE id=?", run.seatId);
+  // The replacement's start: a later run in the same seat that hasn't joined.
+  const earlier = run.launchId;
+  run.launchId = "replacement";
+  run.shown = CODEX_TRUST;
+  tick();
+  assert.deepEqual(writes, [], "no Codex member has worked here: the Human answers");
+  c.run("UPDATE channel_seat_runs SET mode='terminal',launchProfile=json_set(launchProfile,'$[0]','codex') WHERE id=?", earlier);
+  tick();
+  assert.deepEqual(writes, ["\r"]);
+});
+
 test("the lead's read shows the Human's request for a team, not just its event type", async () => {
   const { describeEvent } = await import("../src/channel-read-link.js");
   const text = describeEvent({ type: "team.suggestion-requested", authorId: "human", recipientId: "a", payload: { text: "The Human asks you to propose the rest of the team. Use channel_team_propose." } }, { id: "a" }, () => "the human");

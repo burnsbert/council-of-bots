@@ -44,7 +44,10 @@ test("Codex gets -C, -m and the reasoning effort, with argv kept as an array", (
   assert.deepEqual(plain.argv.slice(0, 1), ["--dangerously-bypass-approvals-and-sandbox"], "even with no thinking level set");
   assert.equal(plan({ seat: { engine: "codex", model: "", effort: "" }, cliVersion: "0.177.1", helpText: codexHelp.replace("--dangerously-bypass-approvals-and-sandbox", ""), model: null }).mode, "manual", "a Codex without the yolo flag would stop at prompts");
   const agy = plan({ seat: { engine: "antigravity", model: "", effort: "" }, cliVersion: "1.5.29", helpText: "  -i, --interactive\n  --dangerously-skip-permissions  Auto-approve", model: null });
-  assert.deepEqual(agy.argv.slice(0, 2), ["--dangerously-skip-permissions", "-i"]);
+  assert.deepEqual(agy.argv, ["--dangerously-skip-permissions", "-i", "You are Ada."]);
+  // -i takes the next argument as its value: with a model chosen, the model goes first.
+  const modeled = plan({ seat: { engine: "antigravity", model: "gemini-4-neon-xhigh", effort: "" }, cliVersion: "1.6.4", helpText: "  -i, --interactive\n  --model\n  --dangerously-skip-permissions  Auto-approve", model: { resolvedModel: "gemini-4-neon-xhigh" } });
+  assert.deepEqual(modeled.argv, ["--dangerously-skip-permissions", "--model", "gemini-4-neon-xhigh", "-i", "You are Ada."]);
   assert.equal(p.requestedNativeId, null);
 });
 

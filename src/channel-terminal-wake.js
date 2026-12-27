@@ -70,13 +70,11 @@ export class TerminalWake {
     }
   }
   // Each tool asks whether to trust a folder the first time it starts there (Claude
-  // marks the choice with ❯, agy with >, Codex with ›). A folder Council made for the
-  // member is Council's own, so Council answers Yes, pressing Enter only once Yes is
-  // the selected choice. A folder the Human chose is theirs to answer, with one
-  // exception: Codex asks only once a folder is a git repository, so a team that
-  // started in a plain folder and then ran `git init` leaves every replacement waiting
-  // on the question. If a Codex member Council started here already joined this channel
-  // from the same folder, Council answers. Returns whether the screen was that question.
+  // marks the choice with ❯, agy with >, Codex with ›). A member's folder is one the
+  // Human chose for it or one Council made, so Council answers Yes, pressing Enter
+  // only once Yes is the selected choice. Nobody is watching a replacement or a new
+  // start, which would otherwise wait on the question until its join link expired.
+  // Returns whether the screen was that question.
   trust(run) {
     if (run.trusted || run.finished || run.closing || run.childEnded || !run.screen || !run.child) return false;
     const lines = run.screen.lines();
@@ -84,22 +82,15 @@ export class TerminalWake {
     const yes = lines.findIndex((line) => (codex ? /\d\.\s+Trust and continue/ : /Yes, I trust this folder/).test(line));
     if (yes < 0) return false;
     const c = this.channels;
-    const seat = c.get("SELECT engine,cwdOwner,requestedCwd FROM channel_seats WHERE id=?", run.seatId);
+    const seat = c.get("SELECT engine FROM channel_seats WHERE id=?", run.seatId);
     const joined = c.get("SELECT agentId FROM channel_seat_runs WHERE id=?", run.launchId)?.agentId;
     const asks = codex ? seat?.engine === "codex" : ["claude", "antigravity"].includes(seat?.engine);
     if (!asks || joined || this.now() - (run.lastInputAt ?? 0) < TYPING_MS) return true;
-    if (seat.cwdOwner !== "council" && !(codex && this.workedHere(run.channelId, seat.requestedCwd))) return true;
     if (/^\s*[❯>›]/.test(lines[yes])) {
       run.child.write("\r");
       run.trusted = true;
     } else if ((run.trustSteps = (run.trustSteps ?? 0) + 1) <= 4) run.child.write(codex ? "\x1b[A" : "\x1b[B");
     return true;
-  }
-  // Whether a Codex member Council started has joined this channel from this folder.
-  workedHere(channelId, folder) {
-    return !!this.channels.get(`SELECT 1 FROM channel_seat_runs r JOIN channel_seats s ON s.id=r.seatId
-      WHERE s.channelId=? AND r.agentId IS NOT NULL AND r.mode='terminal'
-        AND json_extract(r.launchProfile,'$[0]')='codex' AND json_extract(r.launchProfile,'$[3]')=?`, channelId, folder);
   }
   check(run) {
     if (run.finished || run.closing || run.childEnded || !run.screen || !run.child) return "closed";

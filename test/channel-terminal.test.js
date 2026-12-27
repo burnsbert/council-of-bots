@@ -536,3 +536,13 @@ test("Show terminals opens the last terminal shown, else the lead's, else the fi
   assert.equal(defaultTerminalSeat(seats, { last: "none", leadSeatId: "none" }), "a", "no terminal: the first that has one");
   assert.equal(defaultTerminalSeat([{ id: "none" }], {}), null, "nothing to show");
 });
+
+test("a CLI that died before joining is confirmed gone, on Windows too", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { treeAbsent } = await import("../src/channel-terminal-process.js");
+  const record = { pid: spawnSync(process.execPath, ["-e", ""]).pid };
+  assert.equal(treeAbsent(record, { unjoined: true }), true);
+  // A joined member did work, and Windows can't prove it left nothing behind.
+  assert.equal(treeAbsent(record), process.platform !== "win32");
+  assert.equal(treeAbsent({ pid: process.pid }, { unjoined: true }), false);
+});

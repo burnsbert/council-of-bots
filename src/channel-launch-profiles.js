@@ -44,13 +44,14 @@ export const launchProfiles = {
     },
   },
   antigravity: {
-    // agy 1.5.28 help: -i, --model, --conversation ID. Never --continue.
+    // agy 1.6.4 help: -i, --model, --conversation ID. Never --continue. -i takes the
+    // prompt as its value, so it goes last: agy exits 2 on `-i --model ...`.
     model: value("--model"),
     effort: () => [],
     choosesSessionId: false,
     flags: ({ model, resumeId }) => ["--dangerously-skip-permissions", "-i", ...(model ? ["--model"] : []), ...(resumeId ? ["--conversation"] : [])],
     args({ model, prompt, resumeId }) {
-      return ["--dangerously-skip-permissions", ...(resumeId ? ["--conversation", resumeId] : []), "-i", ...this.model(model), prompt];
+      return ["--dangerously-skip-permissions", ...(resumeId ? ["--conversation", resumeId] : []), ...this.model(model), "-i", prompt];
     },
   },
 };

@@ -86,7 +86,9 @@ function hasTerminal(rows, tty) {
   );
 }
 
-export function treeAbsent(record) {
+// unjoined: the CLI never joined, so it was never given work. That lets Windows
+// accept a dead process with no children, which it otherwise can't prove.
+export function treeAbsent(record, { unjoined = false } = {}) {
   if (!record?.pid) return false;
   try {
     const rows = processes();
@@ -97,7 +99,7 @@ export function treeAbsent(record) {
     )
       return false;
     // With no live ConPTY owner, CIM cannot prove that an orphan was in its console.
-    if (windows) return false;
+    if (windows) return unjoined && !rows.some((p) => p.parent === record.pid);
     // A shell can give a foreground job its own process group. A still-used
     // controlling terminal is ambiguous even after the group leader has gone.
     if (hasTerminal(rows, record.processTty)) return false;

@@ -301,7 +301,7 @@ export class ChannelTerminalHost extends EventEmitter {
       if (!run.closing)
         void run.queue.then(() => {
           if (run.closing || run.finished) return;
-          const absent = treeAbsent(this.get(channelId, seatId));
+          const absent = this.absent(this.get(channelId, seatId));
           this.finish(run, absent ? "exited" : "unknown");
         });
     });
@@ -499,9 +499,13 @@ export class ChannelTerminalHost extends EventEmitter {
     } else fail(404, "Unknown terminal operation");
     return { nextOrder: ++run.lease.order };
   }
+  absent(record) {
+    const unjoined = !!record && !this.channels.get("SELECT agentId FROM channel_seat_runs WHERE id=?", record.launchId)?.agentId;
+    return treeAbsent(record, { unjoined });
+  }
   reconcile(channelId, seatId) {
     const record = this.get(channelId, seatId);
-    if (record?.status === "unknown" && treeAbsent(record)) {
+    if (record?.status === "unknown" && this.absent(record)) {
       const run = this.screens.get(seatId);
       if (run) this.finish(run, "exited");
       else this.recordExit(record, "exited", null);
@@ -548,7 +552,7 @@ export class ChannelTerminalHost extends EventEmitter {
     const run = this.screens.get(seatId);
     if (!run || (run.finished && !run.start))
       return this.reconcile(channelId, seatId);
-    if (run.finished && treeAbsent(record))
+    if (run.finished && this.absent(record))
       return this.reconcile(channelId, seatId);
     if (run.closing) return run.closing;
     this.release(run, "closed");

@@ -266,3 +266,17 @@ test("the team lead is told how to shape the project, with the human as co-lead 
   assert.doesNotMatch(teamLeadDuty(true), /tentative/);
   assert.match(teamLeadInstructions, /shapes the project/);
 });
+
+test("a flagged decision doesn't land on the human while the team's orchestrator is coming back", () => {
+  const decisions = [{ id: "d1", status: "active", review: { flaggedAt: 1 } }];
+  const seats = [{ id: "lead", leadKind: "orchestrator" }, { id: "s2" }];
+  const base = { channel: { id: "c", orchestratorId: null }, teamLeadId: null, seats, decisions, questions: [], milestones: [], tasks: [] };
+  const back = (outcome) => needsYou({ ...base, operation: { kind: "continue", seats: [{ seatId: "lead", outcome }, { seatId: "s2", outcome: "checking" }] } });
+  assert.equal(back("checking").total, 0);
+  assert.equal(back("needs_attention").total, 0);
+  assert.equal(needsYou({ ...base, channel: { ...base.channel, stoppedAt: 5 } }).total, 0);
+  // If the orchestrator can't come back, the human leads and sees the review.
+  assert.equal(back("failed").total, 1);
+  // A team with no orchestrator seat: the human leads as before.
+  assert.equal(needsYou({ ...base, seats: [{ id: "s2" }] }).total, 1);
+});

@@ -2,7 +2,7 @@ import { folderCheckLine } from "../web/channel-period.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  periodPhase, timeLeft, stopRows, planLabel, outcomeLabel, continueLabel,
+  periodPhase, timeLeft, stopRows, planLabel, outcomeLabel, continueLabel, teamStatus,
   reconnectLine, changeGroups, gapsLine, checkpointText, hostLabel, quietLabel, taskCheckpointLine, periodActivity,
 } from "../web/channel-period.js";
 import { archiveMenuItem, endedBanner, pauseControl } from "../web/channels.js";
@@ -115,4 +115,14 @@ test("the Activity feed says when the project stopped and continued, and how eac
   assert.equal(line("period.seat-outcome", { seatId: "s2", outcome: "offline" }), "Bob is offline.");
   // The reconnect request itself is the member's; its outcome is what the human needs.
   assert.equal(line("period.reconnect-requested", { seatId: "s1" }), null);
+});
+
+test("the Continue dialog's status line is about the team's sessions, never tasks", () => {
+  assert.equal(teamStatus({ plans: ["fresh_context", "fresh_context", "manual_reconnect", "fresh_context"] }), "Team: 4 members · all sessions closed");
+  assert.equal(teamStatus({ plans: ["check_open", "fresh_context"] }), "Team: 2 members · 1 session still open, 1 closed");
+  assert.equal(teamStatus({ plans: ["check_open"] }), "Team: 1 member · session still open");
+  assert.equal(teamStatus({ outcomes: ["confirmed", "checking", "checking", "needs_attention"] }), "Team: 1 of 4 back · 2 starting · 1 needs you");
+  assert.equal(teamStatus({ outcomes: ["confirmed", "failed", "offline"] }), "Team: 1 of 3 back · 1 couldn't start · 1 offline");
+  assert.equal(teamStatus({ outcomes: ["confirmed", "confirmed", "confirmed", "confirmed"] }), "Team: all 4 back");
+  assert.equal(teamStatus({ outcomes: [] }), "Team: no members chosen");
 });

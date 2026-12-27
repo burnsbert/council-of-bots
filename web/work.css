@@ -123,8 +123,8 @@ button.work-link:hover { color:var(--accent); text-decoration:underline; backgro
 .wh-project:hover,.wh-project span:last-child { color:var(--accent) }
 .wh-project span:last-child { font-size:18px }
 
-#collaboration:not(.on-desk) :is(#wd-project,.work-deck) { display:none }
-#collaboration.on-desk > :is(.channel-header,.channel-layout,#channel-invite-welcome,#channel-ended-banner,#channel-period.is-stopped) { display:none }
+#collaboration:not(.on-desk) :is(.work-bar,.work-deck) { display:none }
+#collaboration.on-desk > :is(.channel-header,.channel-work-tabs,.channel-layout,#channel-invite-welcome,#channel-ended-banner,#channel-period.is-stopped) { display:none }
 #collaboration.on-desk > .channel-needs-you:not(:has(.channel-needs-you-link)) { display:none }
 .work-bar { border-bottom:1px solid var(--line); flex-shrink:0; background:var(--bg) }
 #wd-project { padding:23px 26px 12px; gap:20px }

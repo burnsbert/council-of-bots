@@ -515,3 +515,18 @@ test("a successor must see the new human rule before accepting an otherwise unch
   assert.notEqual(self(successor).assignmentKey, assignmentKey);
   accept(successor);
 });
+
+test("the roster shows one entry per seat and drops members removed from the team", () => {
+  const seats = [{ id: "s1" }, { id: "s2" }, { id: "s3", retiredAt: 5 }];
+  const agents = [
+    { id: "h3", name: "Hegel", seatId: "s1", sessionNumber: 1, joinedAt: 30 },
+    { id: "h1", name: "Hegel", seatId: "s1", sessionNumber: 1, joinedAt: 10, leftAt: 11 },
+    { id: "h2", name: "Hegel", seatId: "s1", sessionNumber: 1, joinedAt: 20, leftAt: 21 },
+    { id: "g1", name: "George", seatId: "s2", sessionNumber: 1, joinedAt: 10, leftAt: 11 },
+    { id: "g2", name: "George", seatId: "s2", sessionNumber: 1, joinedAt: 20, leftAt: 21 },
+    { id: "m1", name: "Marcel", seatId: "s3", sessionNumber: 1, joinedAt: 5, leftAt: 6 },
+    { id: "x1", name: "Loose", sessionNumber: 1, joinedAt: 1 },
+  ];
+  // Hegel's live session, George's last session while the project is stopped, no Marcel.
+  assert.deepEqual(rosterAgents(agents, seats).map((a) => a.id), ["h3", "g2", "x1"]);
+});

@@ -26,7 +26,12 @@ export function needsYou(state) {
     key: "refresh", count: 1, action: "stop", refreshId: n.refreshId,
     label: `Refresh ${n.outcome === "complete" ? "done" : "incomplete"}; ${n.seatName} is still running`,
   }));
-  if (hasOrchestrator(state)) return { show: refreshes.length > 0, total: refreshes.length, items: refreshes };
+  // A team whose orchestrator is stopped or on its way back after Continue still has
+  // one: its reviews wait for it instead of landing on the human for a few seconds.
+  const lead = (state.seats || []).find((s) => !s.retiredAt && s.leadKind === "orchestrator");
+  const leadOutcome = state.operation?.kind === "continue" ? state.operation.seats?.find((s) => s.seatId === lead?.id)?.outcome : null;
+  const leadReturning = !!lead && (channel.stoppedAt != null || ["checking", "needs_attention"].includes(leadOutcome));
+  if (hasOrchestrator(state) || leadReturning) return { show: refreshes.length > 0, total: refreshes.length, items: refreshes };
   const finished = (t) => t.status === "completed" || t.status === "cancelled";
   const questions = (state.questions || []).filter((q) => q.status === "unanswered").length;
   const decisions = (state.decisions || []).filter(awaitsReview).length;

@@ -13,7 +13,7 @@ const order = ["active","blocked","handoff","ready","waiting","stale","failed","
 const labels = { active: "In progress", ready: "Ready", waiting: "Waiting", handoff: "Handoff", stale: "Outdated", blocked: "Blocked", completed: "Done", failed: "Failed", cancelled: "Cancelled" };
 const taskState = (t) => t.readiness?.state || t.status;
 const blocked = (t) => ["failed","stale","blocked"].includes(taskState(t));
-const tabs = { now: "Overview", plan: "Plan", checks: "Checks", handoff: "Handoff", insights: "Insights", full: "Full channel" };
+const tabs = { now: "Overview", plan: "Plan", checks: "Checks", handoff: "Handoff", insights: "Insights", full: "Back to channel" };
 const phase = (c) => c.archived ? "Archived" : c.endedAt ? "Ended" : c.stoppedAt ? "Stopped" : c.stoppingAt ? "Stopping" : c.pausedAt ? "Paused" : "Open";
 
 export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, tasksUI, showView, seeAll, direct, showTerminal }) {
@@ -470,13 +470,15 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     lastPhase = phase(state.channel);
     if (first) {
       first = false;
-      choose(state.channel.stoppedAt ? "handoff" : "now");
+      // The channel's home is Activity: the stream and the composer, front and center.
+      choose("full");
       if (ticket?.invite) $("channel-invite").click();
       return;
     }
     if (before !== lastPhase && tab !== "full") {
       if (lastPhase === "Stopped") return choose("handoff");
-      if (before === "Stopped" && lastPhase === "Open") return choose("now");
+      // After Continue the Human watches the team come back: the channel's Activity.
+      if (before === "Stopped" && lastPhase === "Open") return openTool("activity");
       if (["checks", "handoff", "insights"].includes(tab)) void review.render(tab, panel);
     }
     controls(state);
@@ -520,6 +522,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     },
     handoff: (channelId, p) => showHandoffs(channelId, p.seatId, p.name, { node, line, note, button, api }, p.rotationId),
     active: () => tab !== "full",
+    show: (view) => choose(view),
     reset(result) {
       ticket = result;
       starting = null;
@@ -527,7 +530,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
       first = true;
       selection.clear();
       filter = "open";
-      tab = "now";
+      tab = "full";
       headerKey = key = "";
       review.reset();
       panel.replaceChildren();
@@ -535,9 +538,13 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
       for (const id of ["wd-controls","wd-phase","wd-path"]) $(id).replaceChildren();
       $("wd-filter").value = "mine";
       messages(false);
-      host.classList.add("on-desk");
-      deck.hidden = false;
-      chat.append(feed, error, composer);
+      host.classList.remove("on-desk");
+      deck.hidden = true;
+      if (chat.contains(feed)) {
+        original.insertBefore(error, $("channel-human-questions"));
+        original.insertBefore(feed, $("channel-human-questions"));
+        original.append(composer);
+      }
     },
   };
 }

@@ -39,6 +39,27 @@ const PLANS = {
 };
 export const planLabel = (plan) => PLANS[plan] || "";
 
+// The Continue dialog's one status line: where the team's sessions stand. Before
+// Continue it counts sessions from each member's plan; after, from each outcome.
+export function teamStatus({ plans = null, outcomes = null } = {}) {
+  const list = outcomes ?? plans ?? [];
+  const n = list.length, count = (v) => list.filter((x) => x === v).length;
+  const members = `${n} member${n === 1 ? "" : "s"}`;
+  if (!n) return "Team: no members chosen";
+  if (!outcomes) {
+    const open = count("check_open");
+    if (!open) return `Team: ${members} · ${n === 1 ? "session" : "all sessions"} closed`;
+    return `Team: ${members} · ${open === n ? (n === 1 ? "session" : "all sessions") + " still open" : `${open} session${open === 1 ? "" : "s"} still open, ${n - open} closed`}`;
+  }
+  const back = count("confirmed");
+  if (back === n) return `Team: ${n === 1 ? "back" : `all ${n} back`}`;
+  return [`Team: ${back} of ${n} back`,
+    count("checking") && `${count("checking")} starting`,
+    count("needs_attention") && `${count("needs_attention")} need${count("needs_attention") === 1 ? "s" : ""} you`,
+    count("failed") && `${count("failed")} couldn't start`,
+    count("offline") && `${count("offline")} offline`].filter(Boolean).join(" · ");
+}
+
 export function folderCheckLine(seat) {
   if (!["check_open","manual_reconnect"].includes(seat.plan)) return "";
   return seat.expectedCwd === "" || seat.willRecordFolder
@@ -137,19 +158,24 @@ const dialogHtml = `
       <h2 id="period-continue-heading">Continue the project</h2>
       <section id="period-preflight" class="channel-help"></section>
       <label for="period-focus">What should the team do this time?</label>
-      <textarea id="period-focus" rows="3" maxlength="4000" placeholder="For example: finish the return view, then check it in a browser"></textarea>
+      <textarea id="period-focus" rows="3" maxlength="4000" placeholder="What the team should do next"></textarea>
       <button type="button" id="period-use-handoff" class="work-link" hidden>Use the handoff’s next step</button>
-      <div class="period-seats-scroll"><fieldset class="period-seats"><legend>Team</legend><p id="period-seats-help" class="channel-help">Untick members to continue with part of the team. Unticked members stay offline and keep their tasks.</p><div id="period-seat-list"></div></fieldset></div>
-      <p id="period-continue-note" class="channel-help">Members that come back use model quota on their platforms. Each reads the project record and confirms its tasks before working.</p>
+      <div class="period-seats-scroll"><fieldset class="period-seats"><legend>Team</legend><p id="period-seats-help" class="channel-help">Untick members to continue with part of the team. Unticked members stay offline.</p><div id="period-seat-list"></div></fieldset></div>
+      <p id="period-continue-note" class="channel-help">Members that come back use model quota on their platforms. Each reads the project record before working.</p>
       <p id="period-continue-error" role="alert" hidden></p>
       <div class="channel-dialog-actions"><button type="button" id="period-continue-cancel" data-close="period-continue-dialog">Cancel</button><button type="submit" id="period-continue-submit" class="primary">Continue</button></div>
     </form>
   </dialog>`;
 
+// What Continue asks the team to do unless the Human writes something else.
+export const DEFAULT_FOCUS = "Finish this project";
+
 export function createPeriodUI({ api, node, getState, getChannelId, refresh, confirmAction, toast, showWorkView, nameOf, openFile }) {
   const $ = (id) => document.getElementById(id);
   const holder = document.createElement("div");
   holder.innerHTML = dialogHtml;
+  // These dialogs arrive after the page wires its Cancel buttons, so they wire their own.
+  for (const button of holder.querySelectorAll("[data-close]")) button.onclick = () => document.getElementById(button.dataset.close).close();
   document.body.append(...holder.children);
   const panel = $("channel-period");
   const error = (id, text = "") => { $(id).textContent = text; $(id).hidden = !text; };
@@ -290,7 +316,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
 
   function renderContinuing(state) {
     const head = node("div", undefined, "period-head");
-    head.append(node("strong", "Continuing"));
+    head.append(node("strong", "Continuing"), node("span", teamStatus({ outcomes: state.operation.seats.map((s) => s.outcome) })));
     const list = node("ul", undefined, "period-seat-rows");
     for (const seat of state.operation.seats) list.append(outcomeRow(seat, state));
     panel.append(head, node("p", "Members still on their way back. Those that can't come back keep their tasks, marked offline, until you reassign them.", "channel-help"), list);
@@ -367,13 +393,13 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     list.replaceChildren();
     const seats = returnData?.seats || [];
     const state = getState();
-    const live = state.tasks.filter(t => !["completed", "cancelled"].includes(t.status));
-    const failed = state.tasks.filter(t => t.outcome === "fail" || t.readiness?.state === "stale");
     const summary = $("period-preflight");
-    summary.replaceChildren(node("strong", state.memory?.method?.target || state.channel.title),
-      node("p", `${live.length} unfinished · ${failed.length} failed or outdated · ${returnData?.gaps?.length || 0} missing notes`));
+    // Team status only: tasks belong to the work channel, not this dialog.
+    summary.replaceChildren(node("strong", state.memory?.method?.target || state.channel.title));
+    const status = node("p", seats.length ? teamStatus({ plans: seats.map((s) => s.plan) }) : "");
+    status.id = "period-team-status";
+    summary.append(status);
     if (state.checkpoint?.next) summary.append(node("p", "Saved next step · " + state.checkpoint.next));
-    if (state.direction?.alerts?.some(a => a.type === "owner")) summary.append(node("p", "Check external jobs before reusing their reservations.", "wd-reason"));
     if (state.memory?.method?.lessons) summary.append(node("p", "Remember · " + state.memory.method.lessons));
     $("period-continue-submit").disabled = continuing || !returnData?.stoppedPeriodId;
     if (!seats.length) list.append(node("p", returnData?.error ? `Couldn't load the team: ${returnData.error}` : returnData ? "No saved team members." : "Loading the team…", "channel-help"));
@@ -409,8 +435,6 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
         text.append(choice);
       } else text.append(node("span", planLabel(s.plan), `period-status is-${s.plan}`));
       if (folderCheckLine({ ...s, plan: box.dataset.plan })) text.append(node("small", folderCheckLine({ ...s, plan: box.dataset.plan })));
-      const owned = live.filter(t => t.assigneeSeatId === s.seatId);
-      if (owned.length) text.append(node("small", "Unfinished · " + owned.map(t => t.id).join(", ")));
       if (reason) text.append(reason);
       row.append(box, text); list.append(row);
     }
@@ -419,6 +443,8 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
   function renderDialogProgress() {
     const state = getState();
     if (!continueRequest?.sent || state.operation?.kind !== "continue") return;
+    const status = $("period-team-status");
+    if (status) status.textContent = teamStatus({ outcomes: state.operation.seats.map((s) => s.outcome) });
     const list = $("period-seat-list"); list.replaceChildren();
     const rows = node("ul", undefined, "period-seat-rows");
     for (const seat of state.operation.seats) rows.append(outcomeRow(seat, state));
@@ -429,7 +455,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     const id = getChannelId();
     continueRequest = { requestId: newId(), sent: false };
     error("period-continue-error");
-    $("period-focus").value = ""; $("period-focus").readOnly = false;
+    $("period-focus").value = DEFAULT_FOCUS; $("period-focus").readOnly = false;
     $("period-seat-list").replaceChildren();
     const suggestion = $("period-use-handoff");
     suggestion.hidden = true;
@@ -440,7 +466,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
       suggestion.title = checkpoint.next;
       suggestion.onclick = () => {
         const box = $("period-focus");
-        if (box.value.trim()) box.value = (box.value.trim() + "\n" + checkpoint.next).slice(0, box.maxLength);
+        if (box.value.trim() && box.value.trim() !== DEFAULT_FOCUS) box.value = (box.value.trim() + "\n" + checkpoint.next).slice(0, box.maxLength);
         else box.value = checkpoint.next;
         suggestion.hidden = true;
         box.focus();
@@ -448,7 +474,7 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     }).catch(() => {}); // The saved team can still be used without a checkpoint.
     $("period-continue-cancel").hidden = false;
     $("period-seats-help").hidden = false;
-    $("period-continue-note").textContent = "Members that come back use model quota on their platforms. Each reads the project record and confirms its tasks before working.";
+    $("period-continue-note").textContent = "Members that come back use model quota on their platforms. Each reads the project record before working.";
     if (returnFor !== id) returnData = null;
     renderSeats();
     $("period-continue-dialog").showModal();
@@ -480,10 +506,8 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     continueRequest.sent = true;
     $("period-focus").readOnly = true;
     $("period-use-handoff").hidden = true;
-    $("period-continue-submit").textContent = "Done";
-    $("period-continue-cancel").hidden = true;
-    $("period-seats-help").hidden = true;
-    $("period-continue-note").textContent = "Each member's step updates here as it happens. You can close this; the channel page keeps showing anyone who isn't back yet.";
+    // No second step in the dialog: the channel page shows each member coming back.
+    $("period-continue-dialog").close();
   }
 
   $("channel-stop").onclick = confirmStop;

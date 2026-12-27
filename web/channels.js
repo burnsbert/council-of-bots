@@ -26,14 +26,16 @@ export function channelIdentityDetails(agent = {}) {
   ].join(" · ");
 }
 
-// Display one occupant per rotated seat. History still has all memberships.
-export function rosterAgents(agents = []) {
+// One entry per team seat: its current session, or its last one. Earlier sessions
+// (rotations, every Continue) and members removed from the team stay in history only.
+export function rosterAgents(agents = [], seats = []) {
   const replaced = new Set(agents.map((a) => a.revivedFrom).filter(Boolean));
-  const latest = new Map();
-  for (const a of agents) if (a.seatId && a.sessionNumber > 1)
-    latest.set(a.seatId, Math.max(latest.get(a.seatId) || 1, a.sessionNumber));
-  return agents.filter((a) => !replaced.has(a.id) &&
-    !(a.leftAt && latest.get(a.seatId) > (a.sessionNumber || 1)));
+  const retired = new Set(seats.filter((s) => s.retiredAt).map((s) => s.id));
+  const rank = (a) => [a.leftAt ? 0 : 1, a.sessionNumber || 1, a.joinedAt || 0];
+  const newer = (a, b) => { const x = rank(a), y = rank(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; };
+  const best = new Map();
+  for (const a of agents) if (a.seatId && (!best.has(a.seatId) || newer(a, best.get(a.seatId)))) best.set(a.seatId, a);
+  return agents.filter((a) => !replaced.has(a.id) && (!a.seatId || (best.get(a.seatId) === a && !(a.leftAt && retired.has(a.seatId)))));
 }
 // The Send to list: Everyone, then the orchestrator if there is one, then the
 // other current agents, each shown by its name alone.
@@ -168,13 +170,13 @@ export function createChannelUI({
   };
   const readReceipts = createReadReceipts((reader) => historicalLabel(reader.id, reader.name));
   $("collaboration").innerHTML = `
-    <header class="channel-header"><div><div class="eyebrow">WORK CHANNEL</div><h1 id="channel-title"></h1><p id="channel-brief"></p><button type="button" id="channel-milestone-line" class="channel-milestone-line" hidden></button></div><div class="channel-header-actions"><button type="button" id="channel-invite" class="primary">Invite existing agents</button><button type="button" id="channel-continue" class="primary" hidden>Continue in new channel</button><button type="button" id="channel-show-terminal" hidden>Show terminals</button><button type="button" id="channel-stop">Stop for now</button><button type="button" id="channel-period-continue" class="primary" hidden>Continue…</button></div></header>
+    <header class="channel-header"><div><div class="eyebrow">WORK CHANNEL</div><h1 id="channel-title"></h1><details id="channel-brief-box"><summary><span>Brief</span><span id="channel-brief-peek"></span></summary><p id="channel-brief"></p></details><button type="button" id="channel-milestone-line" class="channel-milestone-line" hidden></button></div><div class="channel-header-actions"><button type="button" id="channel-invite" class="primary">Invite existing agents</button><button type="button" id="channel-stop">Stop for now</button><button type="button" id="channel-period-continue" class="primary" hidden>Continue…</button><button type="button" id="channel-continue" class="primary" hidden>Continue in new channel</button></div></header>
     <section id="channel-needs-you" class="channel-needs-you" aria-label="Needs you" hidden><strong class="channel-needs-you-label"><span id="channel-needs-you-total" class="channel-needs-you-total"></span>Needs you</strong><span id="channel-needs-you-items" class="channel-needs-you-items"></span><span id="channel-needs-you-mode" class="channel-needs-you-mode"></span></section>
     <section id="channel-period" class="channel-period" aria-label="Stop and continue" aria-live="polite" hidden></section>
     <p id="channel-ended-banner" class="channel-ended-banner" role="status" hidden></p>
     <p id="channel-pause-banner" class="channel-pause-banner" role="status" hidden>Paused. Agents were asked to reach a stopping point and wait. Unpause to tell them to continue.</p>
     <section id="channel-invite-welcome" class="channel-invite-welcome" hidden aria-labelledby="channel-invite-welcome-heading"><div><div class="eyebrow">BUILD YOUR PROJECT TEAM</div><h2 id="channel-invite-welcome-heading">Bring your agents into this channel</h2><p>Open or create the agent sessions you want to work with in their own apps or CLIs, then paste the invitation prompt into each one.</p><p class="channel-help">Use agents you already have open, or start new sessions in your preferred frameworks. Each agent joins from its own session and keeps its existing tools.</p></div><button type="button" id="channel-invite-welcome-button" class="primary">Invite existing agents</button></section>
-    <div class="channel-layout"><div class="channel-feed"><nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-milestones-tab" aria-pressed="false">Milestones (0)</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button></nav><section id="channel-milestone-board" hidden aria-label="Milestones"></section><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><section id="channel-human-questions" class="channel-human-questions" aria-label="Questions waiting for your answer" hidden></section><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div>
+    <nav class="channel-work-tabs" aria-label="Work channel views"><button type="button" id="channel-activity-tab" aria-pressed="true">Activity</button><button type="button" id="channel-milestones-tab" aria-pressed="false">Milestones (0)</button><button type="button" id="channel-tasks-tab" aria-pressed="false">Active tasks (0)</button><button type="button" id="channel-completed-tab" aria-pressed="false">Completed tasks (0)</button><button type="button" id="channel-decisions-tab" aria-pressed="false">Decisions (0)</button><button type="button" id="channel-questions-tab" aria-pressed="false">Q&A (0)</button><button type="button" id="channel-files-tab" aria-pressed="false">Files (0)</button><div class="channel-bar-actions"><div class="channel-more"><button type="button" id="channel-more-button" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More actions">⋯</button><div id="channel-more-menu" role="menu" hidden><button type="button" id="channel-show-terminal" role="menuitem" hidden>Show terminals</button><div class="channel-more-label">Conductor views</div><button type="button" role="menuitem" data-desk="now">Overview</button><button type="button" role="menuitem" data-desk="plan">Plan</button><button type="button" role="menuitem" data-desk="checks">Checks</button><button type="button" role="menuitem" data-desk="handoff">Handoff</button><button type="button" role="menuitem" data-desk="insights">Insights</button></div></div></div></nav><div class="channel-layout"><div class="channel-feed"><section id="channel-milestone-board" hidden aria-label="Milestones"></section><section id="channel-decision-board" hidden aria-label="Shared decisions"></section><section id="channel-question-board" hidden aria-label="Human Q&A"></section><section id="channel-files-board" hidden aria-label="Files"></section><section id="channel-task-board" hidden aria-label="Shared tasks"></section><div class="channel-feed-note">Asynchronous project work · no rounds. You can see every message, including DMs.</div><p id="channel-error" role="alert" hidden></p><div id="channel-messages" role="log" aria-label="Channel activity" aria-live="polite"></div><section id="channel-human-questions" class="channel-human-questions" aria-label="Questions waiting for your answer" hidden></section><form id="channel-composer"><div class="channel-recipient"><label for="channel-to">Send to</label><select id="channel-to"><option value="everyone">Everyone</option></select><span id="channel-dm-note">Broadcast to all agents</span></div><textarea id="channel-message" rows="2" maxlength="64000" placeholder="Give direction, share a decision, or ask for an update…" aria-label="Channel message" required></textarea><div class="channel-send-row"><small>Enter to send · Shift+Enter for a new line</small><div class="channel-send-actions"><button type="button" id="channel-pause">Pause</button><button type="submit" id="channel-send" class="primary">Send</button></div></div></form></div><aside class="channel-team" aria-label="Project team"><div class="channel-team-heading"><h2>Who’s working on what</h2><span id="channel-agent-count"></span></div><p id="channel-project-path"></p><div id="channel-orchestrator"></div>
       <label class="channel-delegation"><input type="checkbox" id="channel-orchestration-only"><span>Orchestration only<small>The orchestrator must delegate all tasks, including research, implementation and testing.</small></span></label>
       <div class="channel-team-tools"><button type="button" id="channel-setup">Set up team</button><button type="button" id="channel-launch">Launch orchestrator</button><button type="button" id="channel-edit-team">Edit team</button><button type="button" id="channel-work-history">Work history</button></div><div id="channel-agents"></div></aside></div>`;
   const dialogs = document.createElement("div");
@@ -639,7 +641,10 @@ export function createChannelUI({
     const { channel, agents } = state,
       active = agents.filter((a) => !a.leftAt);
     $("channel-title").textContent = channel.title;
+    // The brief stays folded to one line so the Activity stream keeps the height.
     $("channel-brief").textContent = channel.purpose;
+    $("channel-brief-peek").textContent = (channel.purpose || "").trim().split("\n")[0];
+    $("channel-brief-box").hidden = !(channel.purpose || "").trim();
     const line = headerLine(state);
     $("channel-milestone-line").textContent = line; $("channel-milestone-line").hidden = !line;
     $("channel-milestone-line").title = "Current milestone and its finished tasks. Open the Milestones tab.";
@@ -727,7 +732,7 @@ export function createChannelUI({
     renderRecipients();
     const list = $("channel-agents");
     list.replaceChildren();
-    const team = teamRows(rosterAgents(agents), state.seats);
+    const team = teamRows(rosterAgents(agents, state.seats), state.seats);
     if (!active.length && !halted && !readOnly)
       list.append(
         node(
@@ -1353,6 +1358,14 @@ export function createChannelUI({
     void loadInvitation();
   };
   $("channel-invite-welcome-button").onclick = () => $("channel-invite").click();
+  // One bar: tabs on the left, the rarely used actions in the ⋯ menu on the far right.
+  const moreMenu = $("channel-more-menu"), moreButton = $("channel-more-button");
+  const closeMore = () => { moreMenu.hidden = true; moreButton.setAttribute("aria-expanded", "false"); };
+  moreButton.onclick = (e) => { e.stopPropagation(); moreMenu.hidden = !moreMenu.hidden; moreButton.setAttribute("aria-expanded", String(!moreMenu.hidden)); };
+  moreMenu.addEventListener("click", (e) => { if (e.target.closest("button")) closeMore(); });
+  for (const b of moreMenu.querySelectorAll("[data-desk]")) b.onclick = () => desk.show(b.dataset.desk);
+  document.addEventListener("click", (e) => { if (!moreMenu.hidden && !e.target.closest(".channel-more")) closeMore(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !moreMenu.hidden) { closeMore(); moreButton.focus(); } });
   $("channel-access-copy").onclick = safely(async () => { await navigator.clipboard.writeText($("channel-access-prompt").value); toast("Recovery prompt copied."); });
   $("channel-copy-prompt").onclick = safely(async () => {
     if (!invite) return;
@@ -1463,6 +1476,8 @@ export function createChannelUI({
       if (!id) return;
       $("channel-title").textContent = "Loading channel…";
       $("channel-brief").textContent = "";
+      $("channel-brief-peek").textContent = "";
+      $("channel-brief-box").open = false;
       $("channel-milestone-line").hidden = true;
       $("channel-agents").replaceChildren();
       $("channel-messages").replaceChildren();

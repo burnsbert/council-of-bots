@@ -15,7 +15,7 @@ import { TerminalWake } from "./channel-terminal-wake.js";
 import { ChannelClaudeBackground, ChannelSeatHosts } from "./channel-claude-background.js";
 import { channelHttp } from "./channel-http.js";
 import { listFolders } from "./folders.js";
-import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress, validateFileAccess, fileAccess } from "./settings.js";
+import { readSettings, saveSettings, validateHumanName, validateOrchestratorName, validateTaskPrefix, taskPrefix, orchestratorName, humanAddress, validateFileAccess, fileAccess, validateMinStint, minStintMinutes, validateMaxStint, maxStintMinutes, validateStints } from "./settings.js";
 import {
   assignedLists,
   assignedSecondaryLists,
@@ -445,6 +445,14 @@ export async function startServer({
             try { patch.fileAccess = validateFileAccess(body.fileAccess); }
             catch (error) { fail(400, error.message); }
           }
+          if (Object.hasOwn(body, "minStintMinutes")) {
+            try { patch.minStintMinutes = validateMinStint(body.minStintMinutes); }
+            catch (error) { fail(400, error.message); }
+          }
+          if (Object.hasOwn(body, "maxStintMinutes")) {
+            try { patch.maxStintMinutes = validateMaxStint(body.maxStintMinutes); }
+            catch (error) { fail(400, error.message); }
+          }
           if (Object.hasOwn(body, "randomizeNames")) {
             if (typeof body.randomizeNames !== "boolean") fail(400, "Random names must be on or off");
             patch.randomizeNames = body.randomizeNames;
@@ -457,6 +465,8 @@ export async function startServer({
             if (channel) fail(409, `${orchestrator} is already an agent's name in ${channel}. Choose another name for the orchestrator.`);
           }
           if (!Object.keys(patch).length) fail(400, "No supported settings supplied");
+          try { validateStints({ ...readSettings(root), ...patch }); }
+          catch (error) { fail(400, error.message); }
           saveSettings(root, patch);
           if (orchestrator !== previousOrchestrator) channels.renameOrchestrators();
           if (patch.humanName !== undefined && patch.humanName !== previousHumanName) {
@@ -477,6 +487,8 @@ export async function startServer({
           randomizeNames: settings.randomizeNames === true,
           taskPrefix: taskPrefix(root),
           fileAccess: fileAccess(root),
+          minStintMinutes: minStintMinutes(root),
+          maxStintMinutes: maxStintMinutes(root),
           lists: listNameLists(root).map(({ id, title, names, kind }) => ({ id, title, names, kind })),
           namePlatforms: invitationPlatforms.map(({ id, label }) => ({ id, label })),
         });

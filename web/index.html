@@ -1905,6 +1905,12 @@
           <option value="all-write">Read and write, full file system</option>
         </select>
         <p id="file-access-note" class="channel-help" aria-live="polite"></p>
+        <label for="min-stint">Minimum stint before rotation (minutes)</label>
+        <input id="min-stint" type="number" min="10" max="1440" step="1" placeholder="180" aria-describedby="min-stint-help">
+        <p id="min-stint-help" class="channel-help">No agent session is rotated on a schedule before it has run this long, however many compactions it has had. Defaults to 180 (3 hours). 10 to 1440. You can still rotate an agent by hand at any time.</p>
+        <label for="max-stint">Maximum stint before rotation (minutes)</label>
+        <input id="max-stint" type="number" min="10" max="1440" step="1" placeholder="360" aria-describedby="max-stint-help">
+        <p id="max-stint-help" class="channel-help">Once an agent session has run this long, it finishes its current task, saves a handoff and is replaced by a fresh session. Between the minimum and the maximum, only compactions (set per project) can rotate it sooner. Defaults to 360 (6 hours). Can't be less than the minimum.</p>
         <div class="guidance-heading">
           <label for="project-guidance">Project guidance</label>
           <button id="project-guidance-reset" class="text-button" type="button" aria-controls="project-guidance" aria-label="Return project guidance to default" hidden>Return to default</button>

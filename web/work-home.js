@@ -160,9 +160,9 @@ export function createWorkHome({ api, folderPicker, node, toast, advanced, onLau
     const p = policies[rotation.value];
     $("wh-rotation-note").textContent = profile.id === "invite" ? (rotation.value === "manual" ?
       "You choose when to invite a replacement. Your sessions stay open." :
-      `Flag after ${p.compactions} reported compaction${p.compactions === 1 ? "" : "s"} or ${p.actions} work actions. You invite each replacement.`) :
+      `Flag after ${p.compactions} reported compaction${p.compactions === 1 ? "" : "s"} or the maximum stint in Settings. You invite each replacement.`) :
       rotation.value === "manual" ? "Request a fresh session from the team overview." :
-      `One at a time · ${p.compactions} compaction${p.compactions === 1 ? "" : "s"} or ${p.actions} work actions · ${p.gapMinutes} min apart`;
+      `One at a time · ${p.compactions} compaction${p.compactions === 1 ? "" : "s"} or the maximum stint in Settings · ${p.gapMinutes} min apart`;
     pinLabel();
   }
   rotation.onchange = describeRotation;

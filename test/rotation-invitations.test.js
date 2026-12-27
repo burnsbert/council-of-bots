@@ -1,4 +1,5 @@
 import test from "node:test";
+import { DEFAULT_MIN_STINT_MINUTES } from "../src/settings.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -51,6 +52,8 @@ test("invited sessions get recommendations only, a scoped preview and atomic tak
   const { app, c, id, joinMember, outgoing, original, member, api, human, current, form, advance } = await fixture(t);
   const second = joinMember("Ada");
   assert.equal(c.teamLeadId(id), outgoing.id);
+  // Sessions older than the minimum stint, so a schedule may rotate them.
+  c.run("UPDATE agents SET joinedAt=joinedAt-?", DEFAULT_MIN_STINT_MINUTES * 60000);
   const report = await api("/rotation", { ...outgoing.grant, action: "report", compactions: 3 }, original.token);
   assert.equal(report.rotation.action, null);
   await c.rotation.inspect(id);

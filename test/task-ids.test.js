@@ -290,6 +290,37 @@ test("the settings API saves and reports the task prefix, and refuses a bad one"
   assert.equal(blank.data.taskPrefix, "COB", "blank puts the default back");
 });
 
+test("the settings API saves and reports the minimum stint before rotation, 180 minutes by default", async (t) => {
+  const { call, root } = await api(t);
+  assert.equal((await call("/settings")).data.minStintMinutes, 180);
+  const saved = await call("/settings", { minStintMinutes: 240 }, "PUT");
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.minStintMinutes, 240);
+  assert.equal(readSettings(root).minStintMinutes, 240);
+  for (const bad of [5, 2000, 90.5, "90"]) {
+    const refused = await call("/settings", { minStintMinutes: bad }, "PUT");
+    assert.equal(refused.status, 400);
+    assert.match(refused.data.error, /minimum stint/i);
+  }
+  assert.equal((await call("/settings")).data.minStintMinutes, 240, "unchanged");
+});
+
+test("the settings API saves the maximum stint, 360 minutes by default, and never below the minimum", async (t) => {
+  const { call, root } = await api(t);
+  assert.equal((await call("/settings")).data.maxStintMinutes, 360);
+  const saved = await call("/settings", { minStintMinutes: 120, maxStintMinutes: 300 }, "PUT");
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.maxStintMinutes, 300);
+  assert.equal(readSettings(root).maxStintMinutes, 300);
+  const below = await call("/settings", { maxStintMinutes: 90 }, "PUT");
+  assert.equal(below.status, 400);
+  assert.match(below.data.error, /maximum stint.*minimum/i);
+  const raised = await call("/settings", { minStintMinutes: 400 }, "PUT");
+  assert.equal(raised.status, 400, "raising the minimum past the maximum is refused too");
+  for (const bad of [5, 3000, 90.5]) assert.equal((await call("/settings", { maxStintMinutes: bad }, "PUT")).status, 400);
+  assert.equal((await call("/settings")).data.maxStintMinutes, 300, "unchanged");
+});
+
 test("over HTTP an agent creates a task with or without an ID, and reads and updates it by that ID", async (t) => {
   const { app, call } = await api(t);
   const channel = app.channels.create({ title: "HTTP IDs" }).channel;

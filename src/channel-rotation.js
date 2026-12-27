@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fail, string } from "./store.js";
-import { rotationMode, eligibleRuns, workload, dueFirst, hasPeer } from "./rotation-policy.js";
+import { rotationMode, eligibleRuns, workload, dueFirst, hasPeer, MAX_STINT } from "./rotation-policy.js";
 import { RotationInvitations, reusedSession } from "./rotation-invitations.js";
 import { policies } from "./rotation-options.js";
 import { rotationBlocker, rotationAssignments, acceptAssignments } from "./rotation-work.js";
 import { RotationCompactions } from "./rotation-compactions.js";
 import { checks } from "./work-control.js";
 import { memberName } from "./channel-names.js";
-import { orchestratorName } from "./settings.js";
+import { orchestratorName, rotationStints } from "./settings.js";
 import { instructionRevision } from "./work-method.js";
 
 const conflict = (message) => fail(409, message);
@@ -106,7 +106,7 @@ export class ChannelRotation {
     }
     return { mode, members, current, last: project(last),
       completed: c.get("SELECT count(*) AS n FROM channel_rotations WHERE channelId=? AND state='accepted'", id).n,
-      nextAt: this.nextAt(mode, last) };
+      nextAt: this.nextAt(mode, last), stints: rotationStints(c.root) };
   }
   self(id, agentId) {
     const c = this.c, mode = c.channel(id).rotationMode;
@@ -119,7 +119,9 @@ export class ChannelRotation {
     const r = this.current(id);
     if (r?.fromAgentId === agentId) {
       if (r.state === "requested") return { ...info, ...fields(r), action: "handoff",
-        instruction: "Finish the current safe step. Park all edits and jobs, then POST /rotation with action handoff, safe:true, summary, next, evidence, risks, rotationId and your grant. Omit secrets and DMs. Do not leave. " +
+        instruction: (r.reason.endsWith(MAX_STINT) ?
+          "This session has run its maximum stint. Finish the task you're working on and complete it with evidence, or reach the current safe step if you hold no task. Don't start another or take on new work. Then park" :
+          "Finish the current safe step. Park") + " all edits and jobs, then POST /rotation with action handoff, safe:true, summary, next, evidence, risks, rotationId and your grant. Omit secrets and DMs. Do not leave. " +
           (invited ? "The Human will invite a fresh session. Your app stays open." : "Council closes this session.") };
       if (r.handoff) return { ...info, ...fields(r), action: "wait", instruction: invited ?
         "Stay parked on this project. Check for cancellation until the replacement takes over. When this membership expires, stop monitoring this channel. Do not leave or rejoin." :
@@ -352,6 +354,8 @@ export class ChannelRotation {
       return;
     }
     if (elapsed < REMIND_AFTER || r.error) return;
+    // A session on its maximum stint may take as long as its current task needs.
+    if (r.state === "requested" && r.reason.endsWith(MAX_STINT)) return;
     if (elapsed >= ATTENTION_AFTER) {
       const asking = r.state === "requested";
       const error = asking ? "No handoff after 20 minutes. The original member still owns its tasks." :

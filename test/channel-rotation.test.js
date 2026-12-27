@@ -12,8 +12,12 @@ import { recordCheck } from "../src/work-control.js";
 import { readUnread } from "../src/channel-read-link.js";
 import { mentionsName } from "../src/channel-notifications.js";
 import { recipientOptions, recipientSelection, rosterAgents } from "../web/channels.js";
+import { saveSettings, DEFAULT_MIN_STINT_MINUTES } from "../src/settings.js";
 
-async function fixture(t, count = 3) {
+// Sessions this old may rotate on a schedule. Most tests start with them aged.
+const settle = (c) => c.run("UPDATE agents SET joinedAt=joinedAt-?", DEFAULT_MIN_STINT_MINUTES * 60000);
+
+async function fixture(t, count = 3, { aged = true } = {}) {
   let now = Date.now();
   const root = mkdtempSync(join(tmpdir(), "council-rotate-"));
   const c = new Channels(root, { now: () => now, identityResolver: { resolve: () => ({}) } });
@@ -58,6 +62,8 @@ async function fixture(t, count = 3) {
     seats.push(seat);
     members.push(claim(seat));
   }
+  // Aged sessions are past the minimum stint and, unless a test sets it, far from the maximum.
+  if (aged) { settle(c); saveSettings(root, { maxStintMinutes: 1440 }); }
   const current = () => c.rotation.current(id);
   const view = () => c.rotation.view(id);
   const self = (agent) => workBrief(c, id, agent).self.rotation;
@@ -118,6 +124,7 @@ test("a quintet at the threshold stays staggered for several passes, including t
     assert.equal(successor.name, seat.name + "-" + (2 + Math.floor(i / 5)));
     assert.equal(successor.rotation.compactions, 0);
     accept(successor);
+    settle(c);
     members[index] = successor;
     assert.equal(c.teamLeadId(id), members[0].id);
     assert.equal(starts.length, 6 + i);
@@ -184,7 +191,6 @@ test("a rotation never overlaps another, preserves the lead and waits for explic
   assert.equal(current().state, "accepting");
   assert.equal(starts.length, 4);
   assert.deepEqual(accept(fresh).transferred, [task.id]);
-  assert.equal(view().members.find((m) => m.agentId === fresh.id).actions, 0);
   assert.equal(c.tasks.get(id, task.id).assigneeId, fresh.id);
   assert.equal(c.tasks.get(id, task.id).readiness.holdsScopes, true);
   assert.equal(view().completed, 1);
@@ -356,24 +362,57 @@ test("manual, light and frequent policies, stale requests, an unavailable engine
   assert.equal(view().mode, "manual");
 });
 
-test("activity fallback ignores idle time, status, polling and receipts, and never rotates a solo agent", async (t) => {
+test("work actions never rotate anyone, and a solo agent never rotates", async (t) => {
   const solo = await fixture(t, 1);
   solo.report(solo.members[0], 10);
   await solo.advance(86400000);
   assert.equal(solo.current(), undefined);
   const { c, id, members: [lead, worker], view, current, advance, human } = await fixture(t, 2);
   human("configure", { mode: "frequent" });
-  for (let i = 0; i < 25; i++) {
-    c.status(id, worker.id, { work: "Idle", phase: "idle" });
-    c.deliveryPage(worker, 0, 100);
-  }
-  await advance(86400000, [lead]);
-  assert.equal(view().members[1].actions, 0);
+  for (let i = 0; i < 200; i++) c.message(id, worker, { text: "Progress " + i });
+  await advance(60 * 60000, [lead, worker]);
   assert.equal(current(), undefined);
-  for (let i = 0; i < 20; i++) c.message(id, worker, { text: "Progress " + i });
-  await advance();
-  assert.equal(current().reason, "20 work actions");
-  assert.equal(view().members[1].signal, null);
+  assert.equal(view().members[1].reason, null);
+});
+
+test("a session up the maximum stint finishes its current task, then hands off, and is never dropped for taking time", async (t) => {
+  const { c, id, members, current, view, self, human, advance, park } = await fixture(t, 3, { aged: false });
+  const [, worker] = members;
+  saveSettings(c.root, { minStintMinutes: 10, maxStintMinutes: 60 });
+  human("configure", { mode: "light" });
+  await advance(60 * 60000 - 1, members);
+  assert.equal(current(), undefined);
+  await advance(1, members);
+  assert.equal(current().fromAgentId, worker.id, "all joined together, so the lead waits for a later turn");
+  assert.equal(current().reason, "Up 1 h · maximum stint");
+  const instruction = self(worker).instruction;
+  assert.match(instruction, /Finish the task you're working on/);
+  assert.match(instruction, /Don't start another/);
+  await advance(45 * 60000, members);
+  assert.equal(current().state, "requested", "taking time to finish a task doesn't cancel the swap");
+  assert.equal(current().error, null);
+  park(worker);
+  assert.equal(current().state, "parked");
+  assert.equal(view().members.find((m) => m.agentId === members[0].id).reason, "Up 1 h 45 min · maximum stint", "the lead is due too and waits its turn");
+});
+
+test("no session rotates on a schedule before the minimum stint, 3 hours unless set", async (t) => {
+  const due = async (minutes, set) => {
+    const { c, id, members, current, view, human, report, advance } = await fixture(t, 3, { aged: false });
+    if (set) saveSettings(c.root, { minStintMinutes: set });
+    const [, worker] = members;
+    human("configure", { mode: "frequent" });
+    report(worker, 5);
+    for (let i = 0; i < 30; i++) c.message(id, worker, { text: "Progress " + i });
+    await advance(minutes * 60000 - 1, members);
+    assert.equal(current(), undefined);
+    assert.equal(view().members.find((m) => m.agentId === worker.id).reason, null);
+    await advance(1, members);
+    assert.equal(current().fromAgentId, worker.id);
+    assert.equal(current().reason, "5 reported compactions");
+  };
+  await due(180);
+  await due(45, 45);
 });
 
 test("the original run selects compaction telemetry, a busy member waits and a changed launch profile is excluded", async (t) => {

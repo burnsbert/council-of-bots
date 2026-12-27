@@ -1,5 +1,7 @@
 import { policies } from "../src/rotation-options.js";
 
+const span = (minutes) => [minutes >= 60 ? `${Math.floor(minutes / 60)} h` : "", minutes % 60 ? `${minutes % 60} min` : ""].filter(Boolean).join(" ");
+
 const stages = {
   requested: ["Handoff requested", "Waiting for a safe stopping point. The current session keeps its work until then."],
   inviting: ["Ready to invite", "The original member is parked. Paste a private prompt into a fresh session on the same platform. You can cancel until it confirms."],
@@ -70,7 +72,7 @@ export function showHandoffs(channelId, seatId, name, { node, line, note, button
 
 export function rotationPanel(state, { node, line, note, button, api, refresh, toast, review }) {
   const { channel, rotation } = state;
-  const { current, members, mode, completed, last, nextAt } = rotation;
+  const { current, members, mode, completed, last, nextAt, stints = { min: 180, max: 360 } } = rotation;
   const active = !channel.pausedAt && !channel.stoppedAt && !channel.stoppingAt && !channel.endedAt && !channel.archived;
   const policy = policies[mode];
   const hasInvites = members.some((m) => m.invited);
@@ -199,7 +201,7 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
   }
   if (!channel.stoppedAt && !channel.endedAt && !channel.stoppingAt && !channel.archived) details.append(controls);
   details.append(note(mode === "manual" ? "Only rotate on request. Council waits for a safe handoff and a confirmed takeover." :
-    `Due after ${policy.compactions} compaction${policy.compactions === 1 ? "" : "s"} or ${policy.actions} work actions.` +
+    `No session rotates before ${span(stints.min)}. After that, ${policy.compactions} compaction${policy.compactions === 1 ? "" : "s"} make${policy.compactions === 1 ? "s" : ""} it due, and at ${span(Math.max(stints.min, stints.max))} it finishes its current task and hands off. Set both times in Settings.` +
     (hasHosted ? ` Council terminals rotate one at a time, at least ${policy.gapMinutes} min after the previous takeover.` : "")));
   if (hasInvites) details.append(note("You decide when to replace invited members. Council leaves their apps open and skips local compaction scans."));
   if (!current && active && hasHosted && nextAt > Date.now()) details.append(note("Next automatic rotation no earlier than " + stamp(nextAt) + "."));
@@ -209,11 +211,11 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
   // A refreshed member keeps the same place in the team list.
   const order = new Map(state.seats.map((seat, i) => [seat.id, seat.id === channel.leadSeatId ? -1 : i]));
   for (const member of [...members].sort((a, b) => order.get(a.seatId) - order.get(b.seatId))) {
-    const { agentId, name, signal, compactions, actions, blocker } = member;
+    const { agentId, name, signal, compactions, joinedAt, blocker } = member;
     const row = node("div", undefined, "wr-member");
     const copy = node("div");
     const count = signal ? `${compactions} ${signal} compaction${compactions === 1 ? "" : "s"}` : "No compaction count";
-    const detail = [member.invited ? "Invited" : "", member.reason ? "Due" : "", count, `${actions} work action${actions === 1 ? "" : "s"}`];
+    const detail = [member.invited ? "Invited" : "", member.reason ? "Due" : "", count, `Up ${span(Math.floor((Date.now() - joinedAt) / 60000)) || "0 min"}`];
     copy.append(node("strong", name), note(detail.filter(Boolean).join(" · ")));
     if (blocker) copy.append(note(blocker));
     row.append(copy);
@@ -235,8 +237,7 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
       `${last.name} · rotation cancelled at ${stamp(last.updatedAt)}`));
     if (last.handoff) details.append(handoff(last, node, note));
   }
-  details.append(note("Work actions include sent messages, task updates, decisions and checks. " +
-    (hasHosted ? "Council counts local checkpoints for supported hosted terminals. " : "") + "Idle time and polling don’t count."));
+  if (hasHosted) details.append(note("Council counts compactions locally for supported hosted terminals."));
   root.append(details, notice);
   return root;
 }

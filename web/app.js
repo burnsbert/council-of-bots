@@ -4454,6 +4454,8 @@ $("workspace-settings").onclick = safely(async () => {
   $("randomize-names").checked = settings.randomizeNames === true;
   $("task-prefix").value = settings.taskPrefix || "COB";
   $("file-access").value = settings.fileAccess || "project-read";
+  $("min-stint").value = settings.minStintMinutes ?? 180;
+  $("max-stint").value = settings.maxStintMinutes ?? 360;
   fileAccessNote();
   $("workspace-settings-error").hidden = true;
   $("workspace-settings-dialog").showModal();
@@ -4474,6 +4476,7 @@ $("workspace-settings-form").onsubmit = async (event) => {
         humanName: $("human-name").value, orchestratorName: $("orchestrator-name").value,
         projectGuidance: projectEditor.value(), orchestratorGuidance: orchestratorEditor.value(),
         randomizeNames: $("randomize-names").checked, taskPrefix: $("task-prefix").value, fileAccess: $("file-access").value,
+        minStintMinutes: Number($("min-stint").value), maxStintMinutes: Number($("max-stint").value),
       },
       true,
       "PUT",

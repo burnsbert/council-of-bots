@@ -59,6 +59,31 @@ export function fileAccess(root) {
   return readSettings(root).fileAccess || DEFAULT_FILE_ACCESS;
 }
 
+// Rotation on a schedule: no session rotates before the minimum stint, and
+// every session rotates once it has run the maximum, after finishing its
+// current task. Compactions in between can rotate it sooner. The Human can
+// still rotate one by hand at any time.
+export const DEFAULT_MIN_STINT_MINUTES = 180;
+export const DEFAULT_MAX_STINT_MINUTES = 360;
+const stintMinutes = (value, label) => {
+  if (!Number.isInteger(value) || value < 10 || value > 1440)
+    throw new Error(`The ${label} stint must be a whole number of minutes from 10 to 1440`);
+  return value;
+};
+export const validateMinStint = (value) => stintMinutes(value, "minimum");
+export const validateMaxStint = (value) => stintMinutes(value, "maximum");
+export function validateStints(settings) {
+  if (settings.minStintMinutes !== undefined) validateMinStint(settings.minStintMinutes);
+  if (settings.maxStintMinutes !== undefined) validateMaxStint(settings.maxStintMinutes);
+  if (stints(settings).max < stints(settings).min)
+    throw new Error("The maximum stint can't be shorter than the minimum stint");
+}
+const stints = (settings) => ({ min: settings.minStintMinutes ?? DEFAULT_MIN_STINT_MINUTES,
+  max: settings.maxStintMinutes ?? DEFAULT_MAX_STINT_MINUTES });
+export const rotationStints = (root) => stints(readSettings(root));
+export function minStintMinutes(root) { return rotationStints(root).min; }
+export function maxStintMinutes(root) { return rotationStints(root).max; }
+
 export function taskPrefix(root) {
   return readSettings(root).taskPrefix || DEFAULT_TASK_PREFIX;
 }
@@ -102,6 +127,8 @@ export function readSettings(root) {
     if (settings.orchestratorName !== undefined) settings.orchestratorName = validateOrchestratorName(settings.orchestratorName);
     if (settings.taskPrefix !== undefined) settings.taskPrefix = validateTaskPrefix(settings.taskPrefix);
     if (settings.fileAccess !== undefined) validateFileAccess(settings.fileAccess);
+    if (settings.minStintMinutes !== undefined) validateMinStint(settings.minStintMinutes);
+    if (settings.maxStintMinutes !== undefined) validateMaxStint(settings.maxStintMinutes);
     return settings;
   } catch (e) {
     if (e.code === "ENOENT") return {};
@@ -117,6 +144,7 @@ export function saveSettings(root, patch) {
   if (settings.orchestratorName !== undefined) settings.orchestratorName = validateOrchestratorName(settings.orchestratorName);
   if (settings.taskPrefix !== undefined) settings.taskPrefix = validateTaskPrefix(settings.taskPrefix);
   if (settings.fileAccess !== undefined) validateFileAccess(settings.fileAccess);
+  validateStints(settings);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const temp = join(root, `.settings-${randomUUID()}.tmp`);
   try {

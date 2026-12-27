@@ -1,4 +1,5 @@
 import test from "node:test";
+import { DEFAULT_MIN_STINT_MINUTES } from "../src/settings.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -117,6 +118,8 @@ test("one real terminal rotates while the team stays online and the successor ex
     assert.fail("Timed out waiting for " + files.join(", "));
   };
   await waitFor("codex.ready", "claude.ready", "antigravity.ready");
+  // Sessions older than the minimum stint, so a schedule may rotate them.
+  c.run("UPDATE agents SET joinedAt=joinedAt-?", DEFAULT_MIN_STINT_MINUTES * 60000);
   const [lead, builder, reviewer] = c.seats.list(id);
   const run = (seat) => c.terminalHost.get(id, seat.id);
   const unchanged = [run(lead), run(reviewer)], oldRun = run(builder);

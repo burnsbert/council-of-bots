@@ -1,5 +1,6 @@
 import { fail } from "./store.js";
 import { policies } from "./rotation-options.js";
+import { rotationStints } from "./settings.js";
 import { memberName } from "./channel-names.js";
 
 export function rotationMode(mode) {
@@ -9,7 +10,7 @@ export function rotationMode(mode) {
 
 export function eligibleRuns(c, id, periodId) {
   const runs = c.all(`SELECT r.id AS runId,r.seatId,r.agentId,r.nativeSessionId,
-      a.name,a.sessionNumber,a.lastSeen,s.version,s.engine,s.leadKind,s.hostKind,x.reported,x.detected
+      a.name,a.sessionNumber,a.lastSeen,a.joinedAt,s.version,s.engine,s.leadKind,s.hostKind,x.reported,x.detected
     FROM channel_seat_runs r JOIN channel_seats s ON s.id=r.seatId
     JOIN channel_period_bindings b ON b.seatId=r.seatId AND b.agentId=r.agentId AND b.periodId=r.periodId
     JOIN agents a ON a.id=r.agentId
@@ -30,24 +31,30 @@ export function eligibleRuns(c, id, periodId) {
 // are checking in. An invitation handoff itself is an atomic membership swap.
 export const hasPeer = (runs, seatId) => runs.some((r) => r.seatId !== seatId && r.online);
 
-// Polls, wake-ups and receipts are not contributions. Count separately from compactions.
+// A session is due on compactions or on time, never on how much it posts.
+// None is due before the minimum stint; every one is due at the maximum.
+export const MAX_STINT = "maximum stint";
+const upFor = (ms) => {
+  const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60;
+  return [h ? `${h} h` : "", m || !h ? `${m} min` : ""].filter(Boolean).join(" ");
+};
 export function workload(c, id, runs, mode) {
-  const p = policies[mode];
+  const p = policies[mode], { min, max } = rotationStints(c.root);
   return runs.map((r) => {
-    const actions = c.get(`SELECT COUNT(*) AS n FROM channel_events
-      WHERE channelId=? AND authorId=? AND type<>'task.takeover' AND (type='message' OR type LIKE 'task.%' OR type LIKE 'decision.%'
-        OR type LIKE 'question.%' OR type LIKE 'milestone.%' OR type LIKE 'work.%')`, id, r.agentId).n;
     const compactions = Math.max(r.reported ?? 0, r.detected ?? 0);
     const signal = r.reported == null && r.detected == null ? null :
       r.detected != null && r.detected >= (r.reported || 0) ? "detected" : "reported";
-    const reason = compactions >= p.compactions ? `${compactions} ${signal} compaction${compactions === 1 ? "" : "s"}` :
-      actions >= p.actions ? `${actions} work actions` : null;
+    const age = c.now() - r.joinedAt;
+    const reason = age < min * 60000 ? null :
+      age >= Math.max(min, max) * 60000 ? `Up ${upFor(age)} · ${MAX_STINT}` :
+      compactions >= p.compactions ? `${compactions} ${signal} compaction${compactions === 1 ? "" : "s"}` : null;
     return { seatId: r.seatId, agentId: r.agentId, name: r.name, lead: !!r.leadKind,
-      invited: r.invited, online: r.online, actions, compactions, signal, reason };
+      invited: r.invited, online: r.online, joinedAt: r.joinedAt, compactions, signal, reason };
   });
 }
 
-// Prefer actual context pressure. On a tie, keep the lead present for the first handoff.
+// Prefer actual context pressure, then the longest-running session. On a tie,
+// keep the lead present for the first handoff.
 export function dueFirst(a, b) {
-  return b.compactions - a.compactions || b.actions - a.actions || Number(a.lead) - Number(b.lead);
+  return b.compactions - a.compactions || a.joinedAt - b.joinedAt || Number(a.lead) - Number(b.lead);
 }

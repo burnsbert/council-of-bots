@@ -703,6 +703,8 @@ export function createChannelUI({
       );
     const orchestrator = agents.find((a) => a.id === channel.orchestratorId);
     const leadSeat = (state.seats || []).find((s) => s.id === channel.leadSeatId && !s.retiredAt);
+    // A team that has an orchestrator, running or coming back, doesn't need another one.
+    $("channel-launch").hidden = readOnly || (!!orchestrator && !orchestrator.leftAt) || leadSeat?.leadKind === "orchestrator";
     $("channel-orchestrator").textContent = channel.endedAt != null ? "Project ended. History is available for reference." : orchestrator
       ? `${orchestrator.name} is orchestrating this project${state.orchestratorKind ? ` · ${orchestratorLabel(state.orchestratorKind, state.fileAccess)}` : ""}.`
       : leadSeat?.leadKind === "directed" ? `No orchestrator assigned. ${leadSeat.name} is the team lead, and you direct.`

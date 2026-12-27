@@ -210,6 +210,25 @@ test("Claude's folder-trust question is answered Yes in a folder Council made, c
   assert.equal(writes.length, count, "answered once");
 });
 
+// agy 1.6.4's question, as it draws it in a Council terminal.
+const AGY_TRUST = (yes) => ["Accessing workspace:", "/tmp/council/working-sessions/x", "Do you trust the contents of this project?",
+  "Antigravity CLI requires permission to read, edit, and execute", "files here.", `${yes ? ">" : " "} Yes, I trust this folder`, `${yes ? " " : ">"} No, exit`,
+  "  ↑/↓ Navigate · enter Confirm", "                                      auto · Gemini Neon · xhigh"];
+
+test("Antigravity's folder-trust question is answered Yes in a folder Council made", async (t) => {
+  const { c, run, writes, tick } = await fixture(t, { join: false });
+  c.run("UPDATE channel_seats SET engine='antigravity' WHERE id=?", run.seatId);
+  run.shown = AGY_TRUST(false);
+  tick();
+  assert.deepEqual(writes, ["\x1b[B"], "never Enter on No");
+  run.shown = AGY_TRUST(true);
+  tick();
+  assert.deepEqual(writes.at(-1), "\r", "Enter with Yes selected");
+  const count = writes.length;
+  tick(); tick();
+  assert.equal(writes.length, count, "answered once");
+});
+
 test("the trust question in a folder the Human chose is left to the Human", async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "council-own-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));

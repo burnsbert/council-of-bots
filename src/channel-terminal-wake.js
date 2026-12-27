@@ -69,7 +69,8 @@ export class TerminalWake {
       } catch { /* a run that closed meanwhile */ }
     }
   }
-  // Claude asks whether to trust a folder the first time it starts there. A folder
+  // Claude and Antigravity ask whether to trust a folder the first time they start
+  // there (Claude marks the choice with ❯, agy with >). A folder
   // Council made for the member is empty and Council's own, so Council answers Yes,
   // pressing Enter only once Yes is the selected choice. A folder the Human chose is
   // theirs to answer. Returns whether the screen was that question.
@@ -81,8 +82,8 @@ export class TerminalWake {
     const c = this.channels;
     const seat = c.get("SELECT engine,cwdOwner FROM channel_seats WHERE id=?", run.seatId);
     const joined = c.get("SELECT agentId FROM channel_seat_runs WHERE id=?", run.launchId)?.agentId;
-    if (seat?.engine !== "claude" || seat.cwdOwner !== "council" || joined || this.now() - (run.lastInputAt ?? 0) < TYPING_MS) return true;
-    if (/❯/.test(lines[yes])) {
+    if (!["claude", "antigravity"].includes(seat?.engine) || seat.cwdOwner !== "council" || joined || this.now() - (run.lastInputAt ?? 0) < TYPING_MS) return true;
+    if (/^\s*[❯>]/.test(lines[yes])) {
       run.child.write("\r");
       run.trusted = true;
     } else if ((run.trustSteps = (run.trustSteps ?? 0) + 1) <= 4) run.child.write("\x1b[B");

@@ -12,6 +12,7 @@ import { instructionRevision } from "./work-method.js";
 
 const conflict = (message) => fail(409, message);
 const manualRequest = "Requested by you";
+const unresponsive = "Stopped responding";
 const REMIND_AFTER = 5 * 60000;
 const ATTENTION_AFTER = 20 * 60000;
 const open = (ch) => !ch.archived && ch.endedAt == null && ch.stoppedAt == null && ch.stoppingAt == null && ch.pausedAt == null;
@@ -214,6 +215,37 @@ export class ChannelRotation {
       rotationId, id, periodId, run.seatId, run.version, run.name, nextName, run.agentId, run.runId, reason, now, now);
     c.event(id, "rotation.requested", { rotationId, seatId: run.seatId, invited: run.invited }, null, run.agentId);
   }
+  // A member that stopped reading can't hand off, so Council writes the handoff and
+  // replaces it as usual. Once per seat and work period: a second silent session
+  // needs the Human.
+  repair(id, agentId) {
+    const c = this.c;
+    c.atomic(() => {
+      // An earlier replacement that never joined must not block this one.
+      this.abandon(id);
+      const periodId = c.periods.currentId(id);
+      const member = c.agent(id, agentId);
+      this.request(id, periodId, agentId, unresponsive);
+      const r = this.current(id);
+      if (c.get("SELECT 1 FROM channel_rotations WHERE periodId=? AND seatId=? AND reason=? AND id<>?", periodId, r.seatId, unresponsive, r.id))
+        conflict("This seat was already replaced for not responding. Check its tool and terminal.");
+      const note = {
+        summary: `The previous session stopped responding and left no handoff. Its last work note: ${member.work || "none"}`.slice(0, 1800),
+        next: `It never read events after #${member.readThrough}. Read the current tasks and messages, and ask the lead to resend anything sent only to the previous session.`,
+        evidence: "", risks: "Check for unfinished edits before changing its files.",
+      };
+      c.run("UPDATE channel_rotations SET handoff=?,state='parked',updatedAt=? WHERE id=?", JSON.stringify(note), c.now(), r.id);
+      c.event(id, "rotation.parked", fields(r), agentId);
+    });
+  }
+  // Ends a failed replacement whose successor never joined, so it stops holding the
+  // period's one rotation slot. With a seat, ends that seat's unjoined rotation.
+  abandon(id, seatId) {
+    const r = this.current(id);
+    if (!r || r.toAgentId || (seatId ? r.seatId !== seatId : r.state !== "failed")) return false;
+    this.cancel(r);
+    return true;
+  }
   command(id, agent, input) {
     const c = this.c, { action, periodId, rotationId } = input;
     return c.atomic(() => {
@@ -309,13 +341,16 @@ export class ChannelRotation {
   }
   schedule(id) {
     const c = this.c, ch = c.channel(id);
+    const held = this.current(id);
+    // A replacement that failed to join blocks everyone else only for so long.
+    if (!this.stopping && held?.state === "failed" && c.now() - held.updatedAt >= ATTENTION_AFTER) this.abandon(id);
     if (this.stopping || !open(ch) || ch.rotationMode === "manual" || this.current(id)) return;
     const periodId = c.periods.currentId(id);
     if (!periodId || c.now() < this.nextAt(ch.rotationMode, this.latest(id))) return;
     const runs = eligibleRuns(c, id, periodId);
     if (runs.length < 2) return;
     const selected = workload(c, id, runs, ch.rotationMode).sort(dueFirst)
-      .find((m) => !m.invited && hasPeer(runs, m.seatId) && m.reason && !rotationBlocker(c, id, m.agentId) &&
+      .find((m) => !m.invited && hasPeer(runs, m.seatId) && m.reason && !rotationBlocker(c, id, m.agentId) && !c.limits?.view(m.seatId) &&
         !c.get(`SELECT 1 FROM channel_rotations r JOIN agents a ON a.id=r.fromAgentId
           WHERE r.periodId=? AND a.id=? AND r.state='cancelled' AND r.error IS NOT NULL AND r.endedAt>=a.lastSeen`, periodId, m.agentId));
     if (selected) this.request(id, periodId, selected.agentId, selected.reason);

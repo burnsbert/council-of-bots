@@ -569,3 +569,19 @@ test("the roster shows one entry per seat and drops members removed from the tea
   // Hegel's live session, George's last session while the project is stopped, no Marcel.
   assert.deepEqual(rosterAgents(agents, seats).map((a) => a.id), ["h3", "g2", "x1"]);
 });
+
+test("a member that stopped responding is replaced without its handoff, keeping its tasks, once per seat", async (t) => {
+  const { c, id, members: [, builder], seats, claim, current, accept, advance, closes } = await fixture(t);
+  const task = c.tasks.create(id, null, { title: "Opening lines", assigneeId: builder.id });
+  c.rotation.repair(id, builder.id);
+  assert.equal(current().state, "parked");
+  await advance();
+  assert.equal(current().state, "joining", current().error);
+  assert.equal(closes.length, 1);
+  const fresh = claim(seats[1]);
+  assert.match(fresh.rotation.handoff.summary, /stopped responding/);
+  assert.deepEqual(accept(fresh).transferred, [task.id]);
+  assert.equal(c.tasks.get(id, task.id).assigneeId, fresh.id);
+  assert.throws(() => c.rotation.repair(id, fresh.id), /already replaced/);
+  assert.equal(current(), undefined, "the refused repair leaves nothing open");
+});

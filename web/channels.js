@@ -918,11 +918,17 @@ export function createChannelUI({
       list.append(card);
     }
   }
+  // A member whose tool is out of quota, and when Council will bring it back.
+  function usageLimitText({ resetsAt, estimated }) {
+    const when = new Date(resetsAt).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+    return estimated ? `Out of quota. No reset time given, so Council will try again ${when}.` : `Out of quota until ${when}. Council will bring it back then.`;
+  }
   // The lead's role, a Council start's progress, and the one thing to do about it.
   function addRun(card, seat, halted) {
     const lines = [];
     // A joined lead already carries the Orchestrator or Team lead chip.
     if (seat.leadKind && !(state.agents || []).some((a) => a.seatId === seat.id && !a.leftAt)) lines.push(node("small", `Lead: ${leadLabel(seat.leadKind)}`, "channel-seat-lead"));
+    if (seat.usageLimit) lines.push(node("small", usageLimitText(seat.usageLimit), "channel-seat-run is-attention"));
     const line = runLine(seat.run);
     if (line) lines.push(node("small", line.text, "channel-seat-run" + (["renew", "start"].includes(line.action) || seat.run.state === "unknown" ? " is-attention" : "")));
     if (lines.length) (card.querySelector(".channel-agent-actions") ? card.querySelector(".channel-agent-actions").before(...lines) : card.append(...lines));
@@ -1195,6 +1201,9 @@ export function createChannelUI({
         "work.method": () => `${historicalLabel(e.authorId, null, e.createdAt)} updated the working plan · #${e.id}`,
         "work.check-start": () => `${historicalLabel(e.authorId, null, e.createdAt)} reserved ${p.resource} for #${e.id} · ${p.name}`,
         "work.check-end": () => `Check #${p.runId} · ${p.outcome} · ${p.evidence}`,
+        "member.stalled": () => `${historicalLabel(p.id)} stopped responding. ${p.action}`,
+        "member.limited": () => `${p.name} is out of quota${p.estimated ? "" : ` until ${new Date(p.resetsAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`}.`,
+        "member.resumed": () => `${p.name} is back from its usage limit. ${p.how}`,
         "agent.joined": () => `${memberLabel()} joined · ${channelIdentityDetails(p)}`,
         "agent.identity": () =>
           `${memberLabel()} updated session details · ${channelIdentityDetails(p)}`,

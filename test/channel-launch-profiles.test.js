@@ -167,3 +167,10 @@ test("a Node script CLI on the bundled Node starts with the launch arguments of 
     assert.equal(JSON.parse(run.stdout).at(-1), Buffer.byteLength(prompt));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("a member doesn't inherit the agent session Council was started from", async () => {
+  const { childEnvironment } = await import("../src/channel-launch.js");
+  const kept = { PATH: "p", CLAUDE_CODE_USE_BEDROCK: "1", ANTHROPIC_API_KEY: "k" };
+  const session = { CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", CLAUDE_CODE_SESSION_ID: "s", CLAUDE_CODE_MESSAGING_TOKEN: "t", CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_PID: "1", AI_AGENT: "a", COUNCIL_BINDING: "b" };
+  assert.deepEqual(childEnvironment({ ...kept, ...session }), kept);
+});

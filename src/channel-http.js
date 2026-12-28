@@ -260,6 +260,7 @@ export async function channelHttp({
       }
       if (isBrowser) for (const seat of snapshot.seats) {
         seat.terminal = terminalHost.browserSummary(id, seat.id);
+        seat.usageLimit = channels.limits.view(seat.id);
         if (seat.hostKind === "invited" && seat.cwdOwner === "council") seat.folderObservation = channels.periods.folderObservation(seat);
       }
       if (readNotice()) delete snapshot.identityRequest;

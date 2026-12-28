@@ -26,8 +26,12 @@ function checkKickoffSeat(c, seat) {
   if (seat.cwdOwner === "human" && c.get("SELECT 1 FROM channel_kickoffs WHERE channelId=?", seat.channelId))
     kickoffFolder(c.root, seat.cwd);
 }
-// A started CLI gets the user's environment minus Council's own bridge secrets.
-export const childEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(COUNCIL|CONVERSO)_BINDING$/i.test(key)));
+// A started CLI gets the user's environment minus Council's own bridge secrets and,
+// when an agent session started Council, that session's variables: its messaging
+// token, and markers that make a member run as its child. The user's own settings
+// (CLAUDE_CODE_USE_BEDROCK and the like) stay.
+const PRIVATE_ENV = /^((COUNCIL|CONVERSO)_BINDING|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|AI_AGENT|CLAUDE_CODE_(CHILD_\w+|SESSION_\w+|MESSAGING_\w+|ENTRYPOINT|EXECPATH|STARTER_READS_FOLDER_SETTINGS))$/i;
+export const childEnvironment = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([key]) => !PRIVATE_ENV.test(key)));
 // Known aliases match by platform; anything else must be the same ID once
 // normalized, so two different unknown engines never match.
 export function sameEngine(reported, expected) {

@@ -185,6 +185,11 @@ export function keySequence(key, applicationCursor) {
   if (arrow) return (applicationCursor ? "\x1bO" : "\x1b[") + arrow;
   return { escape: "\x1b", tab: "\t" }[key] ?? "";
 }
+// The arrow a plain keydown is, or null.
+export function arrowKey({ key, altKey, ctrlKey, metaKey, shiftKey }) {
+  if (altKey || ctrlKey || metaKey || shiftKey) return null;
+  return { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" }[key] ?? null;
+}
 export function ctrlChar(ch) {
   if (ch === " ") return "\x00";
   if (ch === "?") return "\x7f";
@@ -557,7 +562,8 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
     if (selected !== seatId) return;
     update();
     s.term.refresh(0, s.term.rows - 1);
-    if (focus) $("terminal-member").focus();
+    // Keys belong to the terminal, not the member list: arrows there would switch members.
+    if (focus) s.term.focus();
   }
 
   function hide({ quiet } = {}) {
@@ -576,6 +582,14 @@ export function createTerminalUI({ api, fetchRaw, node, getState, getChannelId, 
   }
 
   $("terminal-member").onchange = () => void open($("terminal-member").value);
+  // Arrows on the member list go to the shown terminal. Alt+Down still opens the list.
+  $("terminal-member").onkeydown = (e) => {
+    const key = arrowKey(e), s = sessions.get(selected);
+    if (!key || !s) return;
+    e.preventDefault();
+    s.term.focus();
+    type(s, keySequence(key, s.term.modes.applicationCursorKeysMode));
+  };
   $("terminal-hide").onclick = () => hide();
   $("terminal-expand").onclick = () => { userExpanded = true; setExpanded(true); };
   $("terminal-back").onclick = () => { if (narrow.matches) hide(); else { userExpanded = false; setExpanded(false); } };

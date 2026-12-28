@@ -10,8 +10,8 @@ const NOTICES = ["channel.orchestration-only", "agent.renamed", "human.address-c
 // Instructions for a specific membership, including workers who do not lead.
 const ROTATION_NOTICES = ["rotation.requested", "rotation.takeover", "rotation.cancelled"];
 const TARGETED = ["team.suggestion-requested", ...ROTATION_NOTICES];
-// A member joining: news for the team lead alone, so it can hand out work.
-const LEAD_ONLY = ["agent.joined"];
+// A member joining or going silent: news for the team lead alone, so it can hand out work.
+const LEAD_ONLY = ["agent.joined", "member.stalled", "member.limited", "member.resumed"];
 const ALERT_TYPES = ["work.check-end", "work.ready", "period.stopping", "period.stopped", "period.reconnect-requested", "message", ...NOTICES, ...TARGETED, ...LEAD_ONLY, "channel.orchestrator"];
 
 export const isLeadOnlyType = (type) => LEAD_ONLY.includes(type);

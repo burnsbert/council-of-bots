@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { startServer } from "../src/server.js";
 import { claimSeat } from "../src/channel-access.js";
 import { TerminalScreen } from "../src/channel-terminal-screen.js";
-import { TerminalWake, QUIET_MS, TYPING_MS, RETRY_MS } from "../src/channel-terminal-wake.js";
+import { TerminalWake, QUIET_MS, TYPING_MS, RETRY_MS, NUDGE_MS, REPAIR_MS, RESET_GRACE_MS, URGENT_MS } from "../src/channel-terminal-wake.js";
+import { limitNotice, resetTime } from "../src/channel-usage-limits.js";
 
 // A member Council runs in its terminal can't hear the channel once its turn ends.
 // Council types one line into its prompt when something new is there for it.
@@ -79,11 +80,11 @@ test("an idle terminal member is woken once for something new addressed to it, w
   tick(RETRY_MS);
   assert.equal(writes.length, 4, "then once more if it still hasn't read");
   tick(RETRY_MS * 3);
-  assert.equal(writes.length, 4, "and no more than that");
+  assert.equal(writes.length, 7, "then only the cleared-prompt nudge for a member gone silent");
   read();
   c.message(id, null, { text: "Next thing" });
   tick();
-  assert.equal(writes.length, 6, "a new broadcast from the Human after it read rings again");
+  assert.equal(writes.length, 9, "a new broadcast from the Human after it read rings again");
 });
 
 test("Council doesn't type while the member is busy, the Human is typing, or the screen is asking something", async (t) => {
@@ -315,4 +316,164 @@ test("the team lead is woken when a member joins, so it can hand out work; other
   const third = c.get("SELECT * FROM channel_events WHERE channelId=? AND type='agent.joined' ORDER BY id DESC LIMIT 1", id);
   assert.equal(n.isRelevantEvent({ ...third, payload: JSON.parse(third.payload) }, member(bob.self.id), context(bob.self.id)), false, "a member who doesn't lead isn't alerted to joins");
   assert.ok(cy.self.id);
+});
+
+test("a member's own spelling of its engine doesn't stop Codex's hint counting as an empty prompt", async (t) => {
+  const { c, id, agentId, run, writes, tick } = await fixture(t);
+  c.run("UPDATE channel_seats SET engine='codex' WHERE id=?", run.seatId);
+  c.run("UPDATE agents SET engine='Codex' WHERE id=?", agentId);
+  const screen = new TerminalScreen(() => {});
+  t.after(() => screen.dispose());
+  await screen.write("› \x1b[2mAsk Codex to do anything\x1b[0m\x1b[1;3H");
+  run.screen = screen;
+  c.message(id, null, { text: "Start", to: agentId });
+  tick();
+  tick(QUIET_MS);
+  assert.equal(writes.length, 2);
+});
+
+test("a grey hint in Antigravity's prompt is empty; typed text isn't", async (t) => {
+  const { readyForInput } = await import("../src/channel-terminal-wake.js");
+  const screen = new TerminalScreen(() => {});
+  t.after(() => screen.dispose());
+  await screen.write("> \x1b[38;2;154;160;166mAuto mode: edits auto-approved\x1b[0m\x1b[1;3H");
+  assert.equal(readyForInput(screen.lines(), "antigravity", screen), true);
+  await screen.write("\x1b[2J\x1b[H> typed words\x1b[1;3H");
+  assert.equal(readyForInput(screen.lines(), "antigravity", screen), false);
+});
+
+test("a member that never reads is prompted again on any screen, then replaced once, and the lead is told", async (t) => {
+  const { c, id, agentId, run, writes, tick } = await fixture(t);
+  const replaced = [];
+  c.rotation.repair = (...args) => replaced.push(args);
+  run.shown = ["❯ something Council can't read as empty"];
+  run.seenScreen = run.shown.join("\n");
+  c.message(id, null, { text: "Start", to: agentId });
+  tick();
+  assert.deepEqual(writes, []);
+  tick(NUDGE_MS);
+  assert.equal(writes[0], "\x15", "clears the prompt first");
+  assert.match(writes[1], /^Council: new activity/);
+  assert.equal(writes[2], "\r");
+  tick(REPAIR_MS);
+  assert.deepEqual(replaced, [[id, agentId]]);
+  tick(REPAIR_MS);
+  assert.equal(replaced.length, 1, "once");
+  assert.equal(c.get("SELECT count(*) n FROM channel_events WHERE channelId=? AND type='member.stalled'", id).n, 1);
+});
+
+test("a silent member at a question is reported, never typed at or replaced", async (t) => {
+  const { c, id, agentId, run, writes, tick } = await fixture(t);
+  c.rotation.repair = () => assert.fail("replaced");
+  run.shown = [" Do you want to proceed?", " ❯ 1. Yes", "   2. No"];
+  run.seenScreen = run.shown.join("\n");
+  c.message(id, null, { text: "Start", to: agentId });
+  tick();
+  tick(NUDGE_MS);
+  tick(REPAIR_MS);
+  assert.deepEqual(writes, []);
+  assert.equal(c.get("SELECT count(*) n FROM channel_events WHERE channelId=? AND type='member.stalled'", id).n, 1);
+});
+
+test("a member that reads, or keeps working, is left alone", async (t) => {
+  const { c, id, agentId, run, writes, tick, read } = await fixture(t);
+  c.rotation.repair = () => assert.fail("replaced");
+  c.message(id, null, { text: "Start", to: agentId });
+  tick();
+  read();
+  tick(NUDGE_MS);
+  tick(REPAIR_MS);
+  assert.equal(writes.length, 2, "it read");
+  c.message(id, null, { text: "More", to: agentId });
+  tick();
+  for (let i = 0; i < 100; i++) { run.shown = [...PROMPT, `Working (${i}s)`]; tick(10_000); }
+  assert.equal(writes.includes("\x15"), false);
+});
+
+// Claude Code 2.1.358's question has the same heading as Codex's.
+test("Claude's newer \"Trust this folder?\" question is answered Yes", async (t) => {
+  const ask = (yes) => [" Trust this folder?", "", " E:\\project", "", " Files here can run code without asking. Learn more", "",
+    ` ${yes ? " " : "❯"} No, exit`, ` ${yes ? "❯" : " "} Yes, I trust this folder`, "", " enter to confirm · esc to cancel"];
+  const { run, writes, tick } = await fixture(t, { join: false });
+  run.shown = ask(false);
+  tick();
+  assert.deepEqual(writes, ["\x1b[B"]);
+  run.shown = ask(true);
+  tick();
+  assert.deepEqual(writes.at(-1), "\r");
+});
+
+const AGY_QUOTA = [
+  "⚠ You've reached your Google AI Pro quota limit. Resets 5:04 AM.",
+  "You can upgrade to a Google AI Ultra plan to receive higher rate limits.",
+  "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+  "Antigravity CLI  quota limit reached",
+  "> Upgrade to AI Ultra",
+  "  Not now",
+  "Keyboard: ↑/↓ Navigate  enter Select  esc Close",
+];
+
+test("reset times and limit notices are read from each tool's own words", () => {
+  const now = new Date(2026, 11, 28, 3, 27).getTime();
+  assert.equal(resetTime(AGY_QUOTA[0], now), new Date(2026, 11, 28, 5, 4).getTime());
+  assert.equal(resetTime("Individual quota reached. Resets in 1h37m13s.", now), now + 5833000);
+  assert.equal(resetTime("You've hit your limit · resets 1am", now), new Date(2026, 11, 29, 1, 0).getTime());
+  assert.equal(resetTime("You've hit your weekly limit · resets Dec 31, 10am", now), new Date(2026, 11, 31, 10, 0).getTime());
+  assert.equal(resetTime("You've hit your usage limit. Try again in 2 days 3 hours.", now), now + 183600000);
+  assert.equal(resetTime("Quota limit reached", now), null);
+  assert.ok(limitNotice(AGY_QUOTA));
+  assert.ok(limitNotice(["■ You've hit your usage limit. Try again at 5:04 PM."]));
+  assert.ok(limitNotice(["  ⎿  Claude usage limit reached. Your limit will reset at 3pm"]));
+  assert.equal(limitNotice(["• I handled the case where you've reached your plan limit."]), null);
+});
+
+test("a member out of quota is shown as such, left alone, and brought back after the reset", async (t) => {
+  const { c, id, agentId, run, writes, tick } = await fixture(t);
+  c.message(id, null, { text: "Ada, please start", to: agentId });
+  run.shown = AGY_QUOTA;
+  // The fixture's clock is its own; the member was last heard from before it.
+  c.run("UPDATE agents SET lastSeen=0 WHERE id=?", agentId);
+  tick();
+  const seat = run.seatId;
+  const limit = c.limits.view(seat);
+  assert.equal(limit.estimated, false);
+  for (let i = 0; i < 4; i++) tick(NUDGE_MS);
+  assert.deepEqual(writes, [], "nothing typed while it is out of quota");
+  tick(limit.resetsAt + RESET_GRACE_MS);
+  tick(QUIET_MS);
+  assert.ok(writes.length && writes.every((w) => w === "\x1b"), "only Escape reaches a quota menu");
+  assert.ok(!writes.includes("\r"), "Enter would pick the upgrade offer");
+  run.shown = ["⚠ You've reached your Google AI Pro quota limit. Resets 5:04 AM.", "", "❯ "];
+  tick(QUIET_MS);
+  tick(QUIET_MS);
+  assert.match(writes.at(-2), /usage limit has reset/);
+  assert.equal(writes.at(-1), "\r");
+  assert.equal(c.limits.view(seat), null);
+  assert.ok(c.get("SELECT 1 FROM channel_events WHERE channelId=? AND type='member.limited'", id));
+  assert.ok(c.get("SELECT 1 FROM channel_events WHERE channelId=? AND type='member.resumed'", id));
+});
+
+test("a note left unsent in the input box is submitted", async (t) => {
+  const { c, id, agentId, run, writes, tick } = await fixture(t);
+  c.message(id, null, { text: "Ada, please start", to: agentId });
+  run.shown = ["", "› Council: new activity in \"Wake\" (#9). Read it: curl.exe -sS http://x/r/y", "", "", "  status"];
+  run.screen.visibleCursor = () => ({ row: 3, column: 2 });
+  tick();
+  tick(QUIET_MS);
+  assert.deepEqual(writes, ["\r"]);
+});
+
+test("the Human's unread message reaches a member in the middle of a long turn, once", async (t) => {
+  const { c, id, agentId, run, writes, tick } = await fixture(t);
+  let second = 0;
+  // A working screen changes on every look.
+  const work = (ms) => { run.shown = [`Working (${++second}s)`, "────", "❯ ", "────"]; tick(ms); };
+  c.message(id, null, { text: "Are you there?", to: agentId });
+  work(5000);
+  assert.deepEqual(writes, [], "given a minute to read it on its own");
+  work(URGENT_MS);
+  assert.equal(writes.length, 2, JSON.stringify(writes));
+  assert.match(writes[0], /^Council: new activity/);
+  work(URGENT_MS);
+  assert.equal(writes.length, 2, "one note for it");
 });

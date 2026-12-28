@@ -32,6 +32,7 @@ import { channelFolder } from "./session-access.js";
 import { mkdirSync } from "node:fs";
 import { ChannelLaunch } from "./channel-launch.js";
 import { ChannelRotation } from "./channel-rotation.js";
+import { UsageLimits } from "./channel-usage-limits.js";
 import { rotationMode } from "./rotation-policy.js";
 import { launchProfiles } from "./channel-launch-profiles.js";
 
@@ -191,6 +192,7 @@ export class Channels extends EventEmitter {
         this.seats = new ChannelSeats(this);
         this.launch = new ChannelLaunch(this);
         this.rotation = new ChannelRotation(this);
+        this.limits = new UsageLimits(this);
         this.lead = new ChannelLead(this);
         this.proposals = new ChannelTeamProposals(this);
         this.research = new ChannelResearch(this);

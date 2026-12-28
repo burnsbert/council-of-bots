@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LIMITS, clampGeometry, splitUtf8, createLineReader, createSequencer, createInputQueue, terminalView, keySequence, ctrlChar, keyAction, createDrawQueue, followsLaunch, mergeable } from "../web/channel-terminal.js";
+import { LIMITS, clampGeometry, splitUtf8, createLineReader, createSequencer, createInputQueue, terminalView, keySequence, ctrlChar, keyAction, createDrawQueue, followsLaunch, mergeable, arrowKey } from "../web/channel-terminal.js";
 
 const bytes = (s) => new TextEncoder().encode(s).length;
 
@@ -201,4 +201,11 @@ test("keys typed meanwhile merge only as plain text: a control key is always its
   assert.equal(mergeable("ab", "c"), true);
   assert.equal(mergeable("ab", "\r"), false);
   assert.equal(mergeable("line\rnext", "z"), false, "a pasted chunk with Enter stays whole and alone");
+});
+
+test("a plain arrow on the member list is for the terminal; Alt+Down still opens the list", () => {
+  assert.equal(arrowKey({ key: "ArrowDown" }), "down");
+  assert.equal(arrowKey({ key: "ArrowUp" }), "up");
+  assert.equal(arrowKey({ key: "ArrowDown", altKey: true }), null);
+  assert.equal(arrowKey({ key: "Enter" }), null);
 });

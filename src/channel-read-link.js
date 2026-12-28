@@ -143,6 +143,12 @@ export function describeEvent(e, me, nameOf) {
       return `${who(p.actorId)} acknowledged #${p.eventId}${p.note ? `: ${indent(p.note)}` : ""}`;
     case "agent.joined":
       return `${p.id === me.id ? "you" : oneLine(p.name)} joined (${oneLine(p.engine)})`;
+    case "member.limited":
+      return `${oneLine(p.name)} is out of quota until ${new Date(p.resetsAt).toISOString()}${p.estimated ? " (estimated)" : ""}. Don't wait on it; reassign anything urgent.`;
+    case "member.resumed":
+      return `${oneLine(p.name)} is back from its usage limit. ${oneLine(p.how)}`;
+    case "member.stalled":
+      return `${oneLine(p.name)} stopped responding. ${oneLine(p.action)}`;
     case "agent.left":
       return `${oneLine(p.name)} left`;
     case "agent.status": {

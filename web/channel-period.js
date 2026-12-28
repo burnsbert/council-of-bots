@@ -156,11 +156,15 @@ const dialogHtml = `
   <dialog id="period-continue-dialog" class="channel-dialog period-continue-dialog" aria-labelledby="period-continue-heading">
     <form id="period-continue-form">
       <h2 id="period-continue-heading">Continue the project</h2>
+      <div class="period-columns">
+      <div class="period-brief">
       <section id="period-preflight" class="channel-help"></section>
       <label for="period-focus">What should the team do this time?</label>
       <textarea id="period-focus" rows="3" maxlength="4000" placeholder="What the team should do next"></textarea>
       <button type="button" id="period-use-handoff" class="work-link" hidden>Use the handoff’s next step</button>
+      </div>
       <div class="period-seats-scroll"><fieldset class="period-seats"><legend>Team</legend><p id="period-seats-help" class="channel-help">Untick members to continue with part of the team. Unticked members stay offline.</p><div id="period-seat-list"></div></fieldset></div>
+      </div>
       <p id="period-continue-note" class="channel-help">Members that come back use model quota on their platforms. Each reads the project record before working.</p>
       <p id="period-continue-error" role="alert" hidden></p>
       <div class="channel-dialog-actions"><button type="button" id="period-continue-cancel" data-close="period-continue-dialog">Cancel</button><button type="submit" id="period-continue-submit" class="primary">Continue</button></div>
@@ -399,8 +403,16 @@ export function createPeriodUI({ api, node, getState, getChannelId, refresh, con
     const status = node("p", seats.length ? teamStatus({ plans: seats.map((s) => s.plan) }) : "");
     status.id = "period-team-status";
     summary.append(status);
-    if (state.checkpoint?.next) summary.append(node("p", "Saved next step · " + state.checkpoint.next));
-    if (state.memory?.method?.lessons) summary.append(node("p", "Remember · " + state.memory.method.lessons));
+    // Saved notes can run to pages, so they get a small box that scrolls and leaves room for the team.
+    const notes = [["Saved next step", state.checkpoint?.next], ["Remember", state.memory?.method?.lessons]].filter(([, text]) => text);
+    if (notes.length) {
+      const box = node("div", undefined, "period-notes");
+      box.tabIndex = 0;
+      box.setAttribute("role", "region");
+      box.setAttribute("aria-label", "Notes from last time");
+      for (const [label, text] of notes) box.append(node("strong", label), node("p", text));
+      summary.append(box);
+    }
     $("period-continue-submit").disabled = continuing || !returnData?.stoppedPeriodId;
     if (!seats.length) list.append(node("p", returnData?.error ? `Couldn't load the team: ${returnData.error}` : returnData ? "No saved team members." : "Loading the team…", "channel-help"));
     for (const s of seats) {

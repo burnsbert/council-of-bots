@@ -921,13 +921,30 @@
 .period-status.is-missing, .period-status.is-failed, .period-status.is-needs_attention, .period-status.is-unavailable { color: var(--danger); }
 .period-reconnect { flex-basis: 100%; display: flex; gap: 8px; align-items: flex-start; }
 .period-reconnect code { flex: 1; padding: 6px 8px; background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; white-space: normal; overflow-wrap: anywhere; user-select: all; }
-.period-continue-dialog { width: min(640px, calc(100vw - 32px)); }
+.period-continue-dialog { width: min(1120px, calc(100vw - 32px)); max-width: none; height: min(760px, calc(100vh - 32px)); }
 .period-continue-dialog textarea { width: 100%; }
-/* Only the team scrolls, in whatever height is left: the dialog itself never gets a
-   scrollbar, so nothing that appears (an error, the handoff link) can move the buttons. */
+/* Brief on the left, team on the right, each scrolling on its own, so long notes
+   never push the team or the buttons out of view. */
 .period-continue-dialog form { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .period-continue-dialog form > * { flex: 0 0 auto; }
-.period-continue-dialog form > .period-seats-scroll { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.period-continue-dialog form > .period-columns { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: minmax(0, 1fr); gap: 24px; }
+.period-brief { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+.period-brief > * { flex: 0 0 auto; }
+.period-brief > #period-preflight { display: flex; flex-direction: column; flex: 1 1 0; min-height: 120px; }
+.period-brief > textarea { min-height: 96px; }
+.period-continue-dialog .period-notes { flex: 0 1 auto; min-height: 60px; overflow-y: auto; margin: 6px 0 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.period-notes p { margin: 2px 0 6px; }
+.period-seats-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.period-seats-scroll .period-seats { margin-top: 0; }
+.period-continue-dialog #period-seat-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); column-gap: 20px; }
+.period-continue-dialog #period-seat-list > :not(label) { grid-column: 1 / -1; }
+@media (max-width: 800px) {
+  .period-continue-dialog { height: auto; }
+  .period-continue-dialog form { overflow-y: auto; }
+  .period-continue-dialog form > .period-columns { flex: 0 0 auto; display: block; }
+  .period-brief, .period-seats-scroll { overflow: visible; }
+  .period-continue-dialog .period-notes { max-height: 140px; }
+}
 .period-seats { border: 0; padding: 0; margin: 12px 0 0; }
 .period-seats legend { font-weight: 600; padding: 0; }
 .channel-dialog label.period-seat-option { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13px; }

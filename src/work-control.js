@@ -47,7 +47,7 @@ export function publishPlan(c, id, agent, body) {
       if (!offer?.seatId || !offer.memberId || !offer.taskId) fail(400, "Confirm each returning task, seat and member.");
       const task = c.tasks.get(id, offer.taskId);
       if (task.rechecking || task.handoff || task.status === "blocked" || task.readiness.state === "waiting" ||
-          c.rotation.current(id)?.seatId === offer.seatId)
+          c.rotation.forSeat(id, offer.seatId))
         fail(409, "Review outstanding handoffs, blockers and rechecks separately.");
       return c.tasks.update(id, offer.taskId, null, {
         action: "assign", returningSeat: offer.seatId, assigneeId: offer.memberId,

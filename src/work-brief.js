@@ -43,7 +43,7 @@ function lastBroadcast(c, id) {
     AND json_extract(payload,'$.text') NOT IN (?,?) ORDER BY id DESC LIMIT 1`, id, channelPauseText, channelResumeText);
 }
 
-function nextStep({ state, agent, ch, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, reservations, latest, rotating }) {
+function nextStep({ state, agent, ch, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, reservations, latest, rotationFor }) {
   if (state === "finished") return "This channel has ended. No more work can be assigned here.";
   if (state === "stopped") return agent ? "Stop work and monitoring. Wait for Continue." :
     `Review the handoff${work.length ? " for " + work[0].id : ""}${reservations.length ? " and outstanding checks" : ""} before choosing which seats to continue.`;
@@ -78,7 +78,9 @@ function nextStep({ state, agent, ch, lead, awaitingLead, active, seatId, name, 
   if (inherited) return `Confirm ownership of ${inherited.id} with the lead. Your seat matches, but the membership changed.`;
   if (manages) {
     const absent = work.find((t) => (t.assigneeId && !active(t.assigneeId)) || (t.handoff && !active(t.handoff.to)));
-    if (absent && rotating?.fromAgentId === absent.assigneeId)
+    const rotating = absent?.assigneeId && rotationFor(absent.assigneeId);
+    if (rotating?.deferredAt != null) return `Keep ${absent.id} reserved for ${rotating.name}. The handoff is held for review. Continue independent work.`;
+    if (rotating && rotating.fromAgentId === absent.assigneeId)
       return rotating.state === "failed" ? `Check the failed rotation for ${rotating.name} before reassigning ${absent.id}.` :
         `Keep ${absent.id} reserved for ${rotating.name} until the fresh session confirms takeover. Continue independent work.`;
     if (absent) return `Restore or reassign ${absent.id}. ${name(!active(absent.assigneeId) ? absent.assigneeId : absent.handoff.to)} has no active grant.`;
@@ -140,7 +142,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const naming = active(actor) && !rotation?.action && namingRequest(ch, agent?.id);
   // Only a current grant is evidence that a session can take work. Use the
   // running member's identity, not the seat's preferences for its next start.
-  const rotating = c.rotation.current(id);
+  const rotationFor = (memberId) => c.rotation.forMember(id, memberId);
   const team = agent && actor === lead && !awaitingLead ? activeTeam(c, id, ch, members.values(), work) : null;
   const method = methodFor(c, id, ch.purpose);
   const memory = projectMemory(decisions, method);
@@ -173,7 +175,7 @@ export function workBrief(c, id, agent = null, { periodId } = {}) {
   const delivered = done.length && c.get(`SELECT 1 FROM channel_events
     WHERE channelId=? AND type='task.complete' AND id>=? LIMIT 1`, id, period?.firstEventId ?? 0);
   const next = clip(state === "working" && rotation?.action ? "Check self.rotation. " + rotation.instruction :
-    naming?.instruction ?? nextStep({ state, agent, ch: { ...ch, focus: period?.focus, delivered }, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, latest, reservations: checks.running, rotating }), 220);
+    naming?.instruction ?? nextStep({ state, agent, ch: { ...ch, focus: period?.focus, delivered }, lead, awaitingLead, active, seatId, name, work, questions, milestone, done, latest, reservations: checks.running, rotationFor }), 220);
   const lines = [
     `${clip(ch.title, 90)} · ${state}${agent ? " · " + name(actor) : ""}`,
     "Shared excerpts only. Review unread messages and current assignments before acting. DMs are excluded.",

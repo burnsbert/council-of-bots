@@ -162,7 +162,6 @@ export class TerminalWake {
     }
     if (!member) {
       // It hit the limit before joining, and its join link has since expired.
-      limits.resume(run, now, "Council is starting it again.");
       void this.restart(run);
       return true;
     }
@@ -174,12 +173,21 @@ export class TerminalWake {
   }
   async restart(run) {
     const c = this.channels, { channelId, seatId, launchId } = run;
+    if (run.restarting) return;
+    run.restarting = true;
+    const starting = () => c.limits.resume(run, this.now(), "Council is starting it again.");
     try {
+      // A replacement keeps its handoff, and waits until it can be retried.
+      const retried = await c.rotation.relaunch(channelId, seatId, launchId);
+      if (retried) starting();
+      if (retried !== null) return;
+      starting();
       await c.terminalHost.close(channelId, seatId, launchId);
-      c.rotation.abandon(channelId, seatId);
       await c.launch.start(channelId, { requestId: randomUUID(), seatIds: [seatId] });
     } catch (error) {
       console.error("Could not restart a member after its usage limit reset", error.message);
+    } finally {
+      run.restarting = false;
     }
   }
   check(run) {

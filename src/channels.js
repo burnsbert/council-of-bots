@@ -517,14 +517,14 @@ export class Channels extends EventEmitter {
     // An invited team can have an implicit lead. A refresh keeps the seat's
     // seniority, without backdating the successor's own arrival. While an
     // empty seat is parked it can hold the place but cannot exercise it.
-    const pending = this.rotation.current(id);
     return this.get(`SELECT a.id FROM channel_seats s
       LEFT JOIN channel_period_bindings b ON b.seatId=s.id AND b.revokedAt IS NULL
       LEFT JOIN agents a ON a.id=b.agentId AND a.leftAt IS NULL
       JOIN agents senior ON senior.id=CASE WHEN a.sessionNumber=1 THEN a.id ELSE (
         SELECT agentId FROM channel_period_bindings WHERE seatId=s.id ORDER BY grantVersion LIMIT 1) END
-      WHERE s.channelId=? AND (a.id IS NOT NULL OR s.id=?)
-      ORDER BY senior.joinedAt,senior.rowid LIMIT 1`, id, pending?.handoff ? pending.seatId : null)?.id ?? null;
+      WHERE s.channelId=? AND (a.id IS NOT NULL OR EXISTS (
+        SELECT 1 FROM channel_rotations r WHERE r.seatId=s.id AND r.endedAt IS NULL AND r.handoff IS NOT NULL))
+      ORDER BY senior.joinedAt,senior.rowid LIMIT 1`, id)?.id ?? null;
   }
   snapshot(id, agent = null) {
     const channel = this.publicChannel(this.channel(id));
@@ -721,11 +721,9 @@ export class Channels extends EventEmitter {
     const slots = this.all(`SELECT r.slot FROM channel_name_reservations r JOIN channel_seats s ON s.id=r.seatId
       WHERE s.channelId=? AND s.retiredAt IS NULL AND s.leadKind IS NOT 'orchestrator' AND s.id IS NOT ?`,
       id, exceptSeat).map((r) => r.slot);
-    const rotation = this.rotation.current(id);
-    if (rotation?.handoff && rotation.seatId !== exceptSeat) {
-      const slot = this.get("SELECT slot FROM agents WHERE id=?", rotation.fromAgentId)?.slot;
-      if (slot != null) slots.push(slot);
-    }
+    for (const { slot } of this.all(`SELECT a.slot FROM channel_rotations r JOIN agents a ON a.id=r.fromAgentId
+      WHERE r.channelId=? AND r.endedAt IS NULL AND r.handoff IS NOT NULL AND r.seatId IS NOT ? AND a.slot IS NOT NULL`,
+      id, exceptSeat)) slots.push(slot);
     return slots;
   }
   availableSlot(id, engine, claim = null) {
@@ -799,6 +797,10 @@ export class Channels extends EventEmitter {
         Number(!asOrchestrator && (claimed ? !!seat.autoNamed : !input.name)),
       );
       const agent = this.agent(id, agentId);
+      if (!claimed && managed && (attempt || previousSeat)) {
+        agent.sessionNumber = this.rotation.numberFor({ id: attempt?.seatId || previousSeat });
+        this.run("UPDATE agents SET sessionNumber=? WHERE id=?", agent.sessionNumber, agent.id);
+      }
       if (claimed) {
         this.run("DELETE FROM channel_name_reservations WHERE seatId=?", claimed.seat.id);
         this.launch.bind(id, agent, claimed, input);
@@ -846,7 +848,7 @@ export class Channels extends EventEmitter {
         (a) => a.id === recipient || key(a.name) === key(String(recipient)) || key(memberName(a)) === key(String(recipient)),
       );
     if (!a || a.leftAt) fail(400, "Recipient is not a current channel agent");
-    const rotation = this.rotation.current(id);
+    const rotation = this.rotation.forMember(id, a.id);
     if (rotation?.handoff && rotation.fromAgentId === a.id)
       fail(409, "This member has parked for rotation. Wait for the fresh session before sending a direct message.");
     return a.id;
@@ -936,8 +938,7 @@ export class Channels extends EventEmitter {
     const orchestrator = this.writable(id).orchestratorId === agentId;
     const a = this.agent(id, agentId);
     if (a.leftAt) fail(409, "This session has already left.");
-    const r = this.rotation.current(id);
-    if (r && (r.fromAgentId === agentId || r.toAgentId === agentId))
+    if (this.rotation.forMember(id, agentId))
       fail(409, "Finish the rotation before renaming this member.");
     if (orchestrator && typeof name === "string" && name.trim() === a.name) return this.publicAgent(a);
     if (orchestrator) fail(409, "The orchestrator's name is set in Settings");
@@ -1019,7 +1020,7 @@ export class Channels extends EventEmitter {
         "UPDATE channels SET orchestratorId=NULL,orchestratorGuidance='' WHERE id=?",
         id,
       );
-      const r = this.rotation.current(id);
+      const r = this.rotation.forMember(id, agentId);
       this.event(id, "channel.orchestrator", { agentId: null, name: null,
         ...(r?.fromAgentId === agentId && r.handoff ? { rotatingTo: r.nextName } : {}) });
     }

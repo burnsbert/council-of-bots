@@ -9,10 +9,34 @@ const stages = {
   closing: ["Closing the old session", "Waiting for the original terminal to exit."],
   launching: ["Opening a fresh session", "Keeping the same role, folder and launch settings."],
   joining: ["Waiting for the new session", "Check Terminal if the CLI asks you to sign in or trust a folder."],
-  accepting: ["Reviewing the handoff", "Waiting for the new session to confirm its assignments. All other rotations are on hold."],
-  failed: ["Rotation needs attention", "No other member will rotate while this is unresolved."],
+  accepting: ["Reviewing the handoff", "Waiting for the new session to confirm its assignments."],
+  failed: ["Rotation needs attention", "Check the terminal before retrying."],
 };
 const stamp = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+export function seatRotation(rotation, seatId) {
+  if (!seatId) return null;
+  if (rotation?.current?.seatId === seatId) return rotation.current;
+  const held = rotation?.deferred?.find(r => r.seatId === seatId);
+  return held ? { ...held, state: "held" } : null;
+}
+export const parked = r => r?.state === "held" || (!!r?.handoff && r.state !== "accepting");
+
+export function memberTiming(m, mode, now = Date.now()) {
+  const age = span(Math.max(0, Math.floor((now - m.joinedAt) / 60000))) || "0 min";
+  const parts = [age];
+  if (m.invited) parts.push("Invited");
+  if (m.reason && (m.invited || m.tracking == null)) parts.push("Due");
+  if (m.signal) parts.push(`${m.compactions} compaction${m.compactions === 1 ? "" : "s"}${m.signal === "reported" ? " reported" : ""}`);
+  if (mode !== "manual" && !m.invited) {
+    const tracking = { missing: "Session ID missing", pending: "Checking count", unavailable: "Auto count unavailable",
+      reported: m.signal ? "" : "Reports only" };
+    parts.push(tracking[m.tracking]);
+    if (m.eligibleAt != null) parts.push(m.eligibleAt <= now ? (m.overdue ? "Overdue" : "Due now") :
+      (m.eligibleAt === m.maximumAt ? "Due by " : "Eligible ") + stamp(m.eligibleAt));
+  }
+  return parts.filter(Boolean).join(" · ");
+}
 
 function handoff(r, node, note) {
   const details = node("details", undefined, "wr-note");
@@ -72,7 +96,7 @@ export function showHandoffs(channelId, seatId, name, { node, line, note, button
 
 export function rotationPanel(state, { node, line, note, button, api, refresh, toast, review }) {
   const { channel, rotation } = state;
-  const { current, members, mode, completed, last, nextAt, stints = { min: 180, max: 360 } } = rotation;
+  const { current, members, deferred = [], mode, completed, last, stints = { min: 180, max: 360 } } = rotation;
   const active = !channel.pausedAt && !channel.stoppedAt && !channel.stoppingAt && !channel.endedAt && !channel.archived;
   const policy = policies[mode];
   const hasInvites = members.some((m) => m.invited);
@@ -186,8 +210,10 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
   const summary = node("summary");
   summary.dataset.key = "rotation";
   const title = node("span", "Session rotation");
-  const count = members.filter((m) => m.reason && m.seatId !== current?.seatId).length;
-  const label = [policy.label, count && active ? `${count} due` : "", completed ? `${completed} completed` : ""].filter(Boolean);
+  const count = members.filter(m => m.seatId !== current?.seatId &&
+    (m.eligibleAt != null ? m.eligibleAt <= Date.now() : (m.invited || m.tracking == null) && m.reason)).length;
+  const label = [policy.label, count && active ? `${count} due` : "", deferred.length ? `${deferred.length} held` : "",
+    completed ? `${completed} completed` : ""].filter(Boolean);
   summary.append(title, node("span", label.join(" · ")));
   details.append(summary);
   const controls = node("div", undefined, "work-switch");
@@ -201,22 +227,32 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
   }
   if (!channel.stoppedAt && !channel.endedAt && !channel.stoppingAt && !channel.archived) details.append(controls);
   details.append(note(mode === "manual" ? "Only rotate on request. Council waits for a safe handoff and a confirmed takeover." :
-    `No session rotates before ${span(stints.min)}. After that, ${policy.compactions} compaction${policy.compactions === 1 ? "" : "s"} make${policy.compactions === 1 ? "s" : ""} it due, and at ${span(Math.max(stints.min, stints.max))} it finishes its current task and hands off. Set both times in Settings.` +
-    (hasHosted ? ` Council terminals rotate one at a time, at least ${policy.gapMinutes} min after the previous takeover.` : "")));
+    `Rotate after ${policy.compactions} compaction${policy.compactions === 1 ? "" : "s"} and at least ${span(stints.min)}. At ${span(Math.max(stints.min, stints.max))}, finish the current task and hand off.` +
+    (hasHosted ? ` One at a time, ${policy.gapMinutes} min apart. Overdue teammates go first and skip the gap.` : "")));
   if (hasInvites) details.append(note("You decide when to replace invited members. Council leaves their apps open and skips local compaction scans."));
-  if (!current && active && hasHosted && nextAt > Date.now()) details.append(note("Next automatic rotation no earlier than " + stamp(nextAt) + "."));
+  for (const held of deferred) {
+    const row = node("div", undefined, "wr-member");
+    const copy = node("div");
+    copy.append(node("strong", held.name), note("Handoff held · assignments reserved"));
+    row.append(copy);
+    if (active) {
+      const resume = submit("Resume handoff", "resume", { rotationId: held.id });
+      resume.disabled = !!current;
+      resume.title = current ? "Wait for the active handoff to finish" : "Reopen the handoff without launching a new session";
+      row.append(resume);
+    }
+    details.append(row);
+  }
   if (active && hasHosted && members.filter((m) => m.online).length < 2)
     details.append(note("Rotation needs another teammate who checked in within five minutes. A running terminal alone is insufficient."));
   if (!current && last?.state === "cancelled" && last.error) details.append(note(last.name + " · " + last.error));
   // A refreshed member keeps the same place in the team list.
   const order = new Map(state.seats.map((seat, i) => [seat.id, seat.id === channel.leadSeatId ? -1 : i]));
   for (const member of [...members].sort((a, b) => order.get(a.seatId) - order.get(b.seatId))) {
-    const { agentId, name, signal, compactions, joinedAt, blocker } = member;
+    const { agentId, name, blocker } = member;
     const row = node("div", undefined, "wr-member");
     const copy = node("div");
-    const count = signal ? `${compactions} ${signal} compaction${compactions === 1 ? "" : "s"}` : "No compaction count";
-    const detail = [member.invited ? "Invited" : "", member.reason ? "Due" : "", count, `Up ${span(Math.floor((Date.now() - joinedAt) / 60000)) || "0 min"}`];
-    copy.append(node("strong", name), note(detail.filter(Boolean).join(" · ")));
+    copy.append(node("strong", name), note(memberTiming(member, mode)));
     if (blocker) copy.append(note(blocker));
     row.append(copy);
     if (!current && !blocker && active && (member.invited || members.some((m) => m.seatId !== member.seatId && m.online))) {
@@ -226,8 +262,8 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
       const rotate = button(member.invited ? "Replace…" : "Rotate…", () => review.edit((member.invited ? "Replace " : "Rotate ") + name + "?", explanation, [], "Request handoff", () => send("request", { agentId })));
       rotate.setAttribute("aria-label", (member.invited ? "Replace " : "Rotate ") + name);
       row.append(rotate);
-    } else if (current?.seatId === member.seatId || member.reason) {
-      row.append(node("small", current?.seatId === member.seatId ? "Rotating" : blocker ? "On hold" : "Due"));
+    } else if (current?.seatId === member.seatId) {
+      row.append(node("small", "Rotating"));
     }
     details.append(row);
   }
@@ -237,7 +273,6 @@ export function rotationPanel(state, { node, line, note, button, api, refresh, t
       `${last.name} · rotation cancelled at ${stamp(last.updatedAt)}`));
     if (last.handoff) details.append(handoff(last, node, note));
   }
-  if (hasHosted) details.append(note("Council counts compactions locally for supported hosted terminals."));
   root.append(details, notice);
   return root;
 }

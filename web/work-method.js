@@ -1,4 +1,5 @@
 import { methods, methodDefaults } from "../src/method-options.js";
+import { seatRotation } from "./work-rotation.js";
 
 // Human-facing controls for the same working plan used by the lead.
 // All recommendations are drafts. They never claim a task or start a check.
@@ -93,7 +94,7 @@ export function workMethodUI({ api, refresh, review, node, button, heading, line
     const offers = [];
     for (const task of state.tasks) {
       if (!["assigned","in_progress"].includes(task.status) || !task.assigneeSeatId || task.rechecking || task.handoff ||
-          task.readiness.state === "waiting" || task.assigneeSeatId === rotation?.current?.seatId) continue;
+          task.readiness.state === "waiting" || seatRotation(rotation, task.assigneeSeatId)) continue;
       const seat = state.seats.find(s => s.id === task.assigneeSeatId && !s.retiredAt);
       if (!seat?.agentId || seat.agentId === task.assigneeId || channel.orchestrationOnly && channel.orchestratorId === seat.agentId) continue;
       offers.push({ seatId: seat.id, memberId: seat.agentId, taskId: task.id, version: task.version });

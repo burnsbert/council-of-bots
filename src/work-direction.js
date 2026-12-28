@@ -20,14 +20,13 @@ function buildSpecialty(task) {
 }
 
 export function activeTeam(c, id, ch, members, tasks) {
-  const rotating = c.rotation.current(id);
   const load = new Map();
   for (const t of tasks) if (t.status !== "completed" && t.status !== "cancelled")
     load.set(t.assigneeId, (load.get(t.assigneeId) ?? 0) + 1);
   return [...members].filter(m => m.seatId).map(m => ({
     id: m.id, seatId: m.seatId, name: m.name, roles: Array.isArray(m.roles) ? m.roles : c.rolesOf(m), engine: m.engine, model: m.model || null, effort: m.effort || null,
     phase: m.phase, lastSeen: m.lastSeen, openAssignments: load.get(m.id) ?? 0,
-    ...(m.seatId === rotating?.seatId ? { rotating: true } : {}),
+    ...(c.rotation.forSeat(id, m.seatId) ? { rotating: true } : {}),
     ...(ch.orchestrationOnly && m.id === ch.orchestratorId ? { coordinationOnly: true } : {}),
   }));
 }

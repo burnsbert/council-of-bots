@@ -30,7 +30,7 @@ function checkKickoffSeat(c, seat) {
 // when an agent session started Council, that session's variables: its messaging
 // token, and markers that make a member run as its child. The user's own settings
 // (CLAUDE_CODE_USE_BEDROCK and the like) stay.
-const PRIVATE_ENV = /^((COUNCIL|CONVERSO)_BINDING|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|AI_AGENT|CLAUDE_CODE_(CHILD_\w+|SESSION_\w+|MESSAGING_\w+|ENTRYPOINT|EXECPATH|STARTER_READS_FOLDER_SETTINGS))$/i;
+const PRIVATE_ENV = /^((COUNCIL|CONVERSO)_BINDING|CODEX_THREAD_ID|ANTIGRAVITY_CONVERSATION_ID|CLAUDE_SESSION_ID|CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|AI_AGENT|CLAUDE_CODE_(CHILD_\w+|SESSION_\w+|MESSAGING_\w+|ENTRYPOINT|EXECPATH|STARTER_READS_FOLDER_SETTINGS))$/i;
 export const childEnvironment = (env = process.env) => Object.fromEntries(Object.entries(env).filter(([key]) => !PRIVATE_ENV.test(key)));
 // Known aliases match by platform; anything else must be the same ID once
 // normalized, so two different unknown engines never match.
@@ -222,7 +222,15 @@ export class ChannelLaunch {
     return c.atomic(() => {
       const checked = this.check(channelId, seatId, input);
       if (!checked.redeliver) {
-        const joined = c.join(channelId, input, false, { seatClaim: { seatId, checked } });
+        // Council generated this UUID and passed it to Claude via --session-id.
+        // A requested resume ID, in contrast, is never evidence that resume worked.
+        const { run } = checked;
+        const chosen = run.tool === "claude" && run.launchMode === "fresh" &&
+          ["terminal", "claude_bg"].includes(run.mode) ? run.requestedNativeId : null;
+        const supplied = [input.sessionName, input.sessionId].find(value =>
+          value != null && (typeof value !== "string" || value.trim()));
+        const sessionName = supplied ?? chosen ?? "";
+        const joined = c.join(channelId, { ...input, sessionName }, false, { seatClaim: { seatId, checked } });
         // A member returning through Continue gets the catch-up with its join.
         const catchUp = checked.run.attemptId ? c.periods.catchUp(channelId, c.agent(channelId, joined.self.id), checked.run.periodId) : undefined;
         return { runId: checked.run.id, ...joined, ...(catchUp ? { catchUp } : {}) };

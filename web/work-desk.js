@@ -2,7 +2,7 @@ import { bot } from "./work-home.js";
 import { primaryRolesButton } from "./work-roles.js";
 import { workReview } from "./work-review.js";
 import { workMethodUI } from "./work-method.js";
-import { rotationPanel, showHandoffs } from "./work-rotation.js";
+import { rotationPanel, showHandoffs, seatRotation, parked } from "./work-rotation.js";
 import { runLine, startable } from "./channel-setup.js";
 import { awaitsReview } from "./channel-attention.js";
 import { assigneeLabel, taskStatusLabels } from "./channel-tasks.js";
@@ -208,7 +208,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     if (!closed(t) && t.assigneeId && t.assigneeId !== "human" && !c.endedAt && !c.stoppedAt && !c.stoppingAt &&
         !state.seats.some((s) => s.agentId === t.assigneeId)) {
       const replacement = state.seats.find((s) => s.id === t.assigneeSeatId && !s.retiredAt)?.agentId;
-      const rotating = state.rotation?.current?.seatId === t.assigneeSeatId && !!state.rotation?.current;
+      const rotating = seatRotation(state.rotation, t.assigneeSeatId);
       const issue = node("p", rotating ? "Session rotation in progress. Ownership stays reserved until takeover." :
         `${name(t.assigneeId)} has no current work grant.`, "wd-reason");
       card.append(issue);
@@ -337,7 +337,7 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     const setup = !$("channel-setup").hidden && run && button("Set up team", click("channel-setup"));
     const edit = !$("channel-edit-team").hidden && run && link("Edit team", click("channel-edit-team"));
     panel.append(heading(`Team${active.length ? " · " + joined.length + "/" + active.length + " joined" : ""}`, edit, setup));
-    if (state.rotation && (state.rotation.current || state.rotation.last || state.rotation.members.length || active.some((s) => ["planned", "terminal"].includes(s.hostKind))))
+    if (state.rotation && (state.rotation.current || state.rotation.deferred?.length || state.rotation.last || state.rotation.members.length || active.some((s) => ["planned", "terminal"].includes(s.hostKind))))
       panel.append(rotationPanel(state, { node, line, note, button, api, refresh, toast, review }));
     if (!active.length) {
       const empty = node("div", undefined, "work-memo");
@@ -345,15 +345,16 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
       if (run) empty.append(line(action("Invite sessions", click("channel-invite")), button("Launch orchestrator", click("channel-launch"))));
       panel.append(empty);
     }
-    if (run && !c.orchestratorId && !c.pausedAt && joined.length && !(c.leadSeatId && state.rotation?.current?.seatId === c.leadSeatId) && !active.some((s) => s.id === c.leadSeatId && s.run?.state === "starting")) {
-      const choices = joined.map((s) => [s.agentId, `${name(s.agentId)} · ${s.engine}`]);
+    const available = joined.filter(s => !seatRotation(state.rotation, s.id));
+    if (run && !c.orchestratorId && !c.pausedAt && available.length && !seatRotation(state.rotation, c.leadSeatId) && !active.some((s) => s.id === c.leadSeatId && s.run?.state === "starting")) {
+      const choices = available.map((s) => [s.agentId, `${name(s.agentId)} · ${s.engine}`]);
       panel.append(line(note("No orchestrator is directing this session."), link("Choose orchestrator", () => {
         review.edit("Choose an orchestrator", "The selected member becomes the team lead and takes the orchestrator name. Assignments stay with their current owners.", [
           ["agentId", "Active member", choices[0][0], { choices }],
         ], "Assign lead", async (body) => { await api(`/channels/${c.id}/orchestrator`, body); await refresh(); });
       })));
     }
-    const staged = active.filter((s) => s.id !== state.rotation?.current?.seatId && startable(s, agents));
+    const staged = active.filter((s) => !seatRotation(state.rotation, s.id) && startable(s, agents));
     const lead = active.find((s) => s.id === c.leadSeatId);
     if (run && !c.pausedAt && staged.length && lead?.leadKind === "orchestrator") {
       const invite = node("div", undefined, "work-memo");
@@ -379,8 +380,9 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
       const runStatus = runLine(s.run);
       const staged = s.hostKind === "planned";
       const lead = s.id === c.leadSeatId || (a && a.id === c.orchestratorId);
-      const rotation = state.rotation?.current?.seatId === s.id ? state.rotation.current : null;
-      const status = rotation?.state === "accepting" ? "Reviewing handoff" : ["parked", "inviting"].includes(rotation?.state) ? "Parked" :
+      const rotation = seatRotation(state.rotation, s.id);
+      const status = rotation?.state === "held" ? "Handoff held" :
+        rotation?.state === "accepting" ? "Reviewing handoff" : ["parked", "inviting"].includes(rotation?.state) ? "Parked" :
         a ? stale ? "No recent check-in" : a.phase : staged ? "Staged" : s.run?.state || "Offline";
       const failed = ticket?.results.find((r) => r.seatId === s.id && r.code);
       const card = node("article", undefined, "wd-agent");
@@ -423,11 +425,11 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
         info.append(note("Open Terminal to check for a folder trust prompt."));
       if (a && ["error", "queued", "disconnected"].includes(a.notification?.state))
         info.append(node("p", "Direct alert delivery unconfirmed. Check the full channel.", "wd-reason"));
-      if (a && run && !(rotation?.handoff && rotation.state !== "accepting")) controls.append(link("Message", () => direct(a.id)));
+      if (a && run && !parked(rotation)) controls.append(link("Message", () => direct(a.id)));
       if (s.terminal && s.run?.mode === "terminal" && ["starting","joined","unknown"].includes(s.run.state))
         controls.append(link("Terminal", () => { openTool("activity"); showTerminal(s.id); }));
-      if (run && runStatus?.action === "command") controls.append(button("Get command", () => setupUI.openCommand(s.id)));
-      if (run && runStatus?.action === "renew") controls.append(button("Renew link", async () => {
+      if (run && rotation?.state !== "held" && runStatus?.action === "command") controls.append(button("Get command", () => setupUI.openCommand(s.id)));
+      if (run && rotation?.state !== "held" && runStatus?.action === "renew") controls.append(button("Renew link", async () => {
         try { await setupUI.renew(s.id, s.run.startId); } catch (e) { toast(e.message); }
       }));
       card.append(bot(lead ? 0 : ++workerIndex), info, controls);
@@ -484,7 +486,8 @@ export function createWorkDesk({ api, node, toast, getState, refresh, setupUI, t
     controls(state);
     if (!["now", "plan"].includes(tab)) return;
     const c = state.channel;
-    const next = JSON.stringify([tab, phase(c), state.memory?.method.eventId, state.direction, tab === "now" && state.rotation, rotation?.expiresAt > Date.now(),
+    const ageMinute = tab === "now" && panel.querySelector(".wr-settings[open]") ? Math.floor(Date.now() / 60000) : null;
+    const next = JSON.stringify([tab, phase(c), state.memory?.method.eventId, state.direction, ageMinute, tab === "now" && state.rotation, rotation?.expiresAt > Date.now(),
       state.rotation?.nextAt > Date.now(), state.checkpoint?.eventId, state.operation?.seats?.map((s) => [s.seatId, s.outcome]), c.purpose, c.orchestratorId, c.leadSeatId, c.orchestrationOnly, state.currentPeriod?.focus, state.seats.map((s) => [s.id,s.agentId,s.retiredAt,s.name,s.roles,s.run,s.version]), state.agents.map((a) => [a.id,a.work,a.phase,a.name,a.leftAt,a.model,a.engine,a.effort,a.notification?.state,Date.now() - a.lastSeen > 300000]), state.tasks.map((t) => [t.id, t.version, taskState(t), t.readiness?.reasons]), ...[state.questions,state.milestones,state.decisions].map((list) => list.map((item) => [item.id,item.version]))]);
     if (key === next) return;
     key = next;

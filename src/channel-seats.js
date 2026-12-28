@@ -108,7 +108,8 @@ export class ChannelSeats {
         agent.engine, agent.model, agent.effort, channel.projectPath, channel.projectPath ? "human" : "council", agent.managed ? "managed" : "invited");
     }
     c.run("INSERT INTO channel_seat_runs(id,seatId,periodId,agentId,state) VALUES(?,?,?,?,'joined')", randomUUID(), id, period, agent.id);
-    c.run("INSERT INTO channel_period_bindings VALUES(?,?,?,1,NULL)", period, id, agent.id);
+    c.run(`INSERT INTO channel_period_bindings SELECT ?,?,?,COALESCE(MAX(grantVersion),0)+1,NULL
+      FROM channel_period_bindings WHERE seatId=?`, period, id, agent.id, id);
     if (previousSeat) this.syncProfile(agent);
     return id;
   }
@@ -243,7 +244,7 @@ export class ChannelSeats {
     try {
       return c.atomic(() => {
         const old = fresh ? null : this.get(channelId, id);
-        if (old && c.rotation.current(channelId)?.seatId === id)
+        if (old && c.rotation.forSeat(channelId, id))
           fail(409, "Finish or cancel the rotation before editing this seat.");
         if (old && (old.retiredAt != null || old.version !== input.version)) fail(409, "Seat retired or changed; refresh before editing");
         if (fresh && (typeof id !== "string" || !uuid.test(id))) fail(400, "Choose a valid seat ID");

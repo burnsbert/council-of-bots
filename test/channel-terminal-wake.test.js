@@ -453,6 +453,23 @@ test("a member out of quota is shown as such, left alone, and brought back after
   assert.ok(c.get("SELECT 1 FROM channel_events WHERE channelId=? AND type='member.resumed'", id));
 });
 
+test("a member that hit its limit before joining stays limited until its restart can work", async (t) => {
+  const { c, run, tick } = await fixture(t, { join: false });
+  const answers = [false, true];
+  c.rotation.relaunch = async () => answers.shift();
+  run.shown = [AGY_QUOTA[0], "", "❯ "];
+  tick();
+  const limit = c.limits.view(run.seatId);
+  tick(limit.resetsAt + RESET_GRACE_MS);
+  tick(QUIET_MS);
+  await new Promise(setImmediate);
+  assert.ok(c.limits.view(run.seatId), "still waiting");
+  tick(QUIET_MS);
+  await new Promise(setImmediate);
+  assert.equal(c.limits.view(run.seatId), null);
+  assert.deepEqual(answers, []);
+});
+
 test("a note left unsent in the input box is submitted", async (t) => {
   const { c, id, agentId, run, writes, tick } = await fixture(t);
   c.message(id, null, { text: "Ada, please start", to: agentId });

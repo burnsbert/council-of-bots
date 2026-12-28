@@ -28,11 +28,12 @@ const project = (row) => row ? {
 
 // Durable sequence: ask -> park -> confirm exit -> fresh launch -> explicit acceptance.
 // Only the departing member may park. No time limit or telemetry can authorize a close.
-// A failed or ambiguous transition keeps the channel's only rotation slot.
+// A failed transfer can be set aside. Its seat stays fenced until recovery.
 export class ChannelRotation {
   constructor(c) {
     this.c = c;
     this.counter = new RotationCompactions();
+    this.tracking = new Map();
     this.jobs = new Map();
     this.stopping = false;
     // Existing channels must opt in. New channels choose Balanced at creation.
@@ -49,8 +50,7 @@ export class ChannelRotation {
         seatId TEXT NOT NULL, seatVersion INTEGER NOT NULL, name TEXT NOT NULL, nextName TEXT NOT NULL,
         fromAgentId TEXT NOT NULL, fromRunId TEXT NOT NULL, toRunId TEXT, toAgentId TEXT,
         reason TEXT NOT NULL, state TEXT NOT NULL, handoff TEXT, error TEXT, transferred TEXT,
-        requestedAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, endedAt INTEGER);
-      CREATE UNIQUE INDEX IF NOT EXISTS one_rotation_per_period ON channel_rotations(periodId) WHERE endedAt IS NULL;
+        requestedAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, endedAt INTEGER, deferredAt INTEGER);
       CREATE INDEX IF NOT EXISTS rotation_history ON channel_rotations(channelId,updatedAt);
       CREATE INDEX IF NOT EXISTS rotation_seat ON channel_rotations(seatId);
       CREATE INDEX IF NOT EXISTS seat_grant_order ON channel_period_bindings(seatId,grantVersion);
@@ -60,11 +60,28 @@ export class ChannelRotation {
         UPDATE channel_rotations SET state='cancelled',endedAt=NEW.endedAt,updatedAt=NEW.endedAt
           WHERE periodId=NEW.id AND endedAt IS NULL;
       END;`);
+    c.atomic(() => {
+      if (!c.all("PRAGMA table_info(channel_rotations)").some((col) => col.name === "deferredAt"))
+        c.db.exec("ALTER TABLE channel_rotations ADD COLUMN deferredAt INTEGER");
+      c.db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS one_active_rotation ON channel_rotations(periodId)
+          WHERE endedAt IS NULL AND deferredAt IS NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS one_pending_transfer ON channel_rotations(seatId)
+          WHERE endedAt IS NULL;
+        DROP INDEX IF EXISTS one_rotation_per_period;`);
+    });
     this.invites = new RotationInvitations(c);
   }
   current(id) {
     return this.c.get(`SELECT * FROM channel_rotations WHERE periodId=(
-      SELECT id FROM channel_periods WHERE channelId=? AND endedAt IS NULL) AND endedAt IS NULL`, id);
+      SELECT id FROM channel_periods WHERE channelId=? AND endedAt IS NULL) AND endedAt IS NULL AND deferredAt IS NULL`, id);
+  }
+  forSeat(id, seatId) {
+    return seatId && this.c.get("SELECT * FROM channel_rotations WHERE channelId=? AND seatId=? AND endedAt IS NULL", id, seatId);
+  }
+  forMember(id, agentId) {
+    return this.c.get(`SELECT * FROM channel_rotations WHERE channelId=? AND endedAt IS NULL
+      AND (fromAgentId=? OR toAgentId=?)`, id, agentId, agentId);
   }
   latest(id) {
     return this.c.get("SELECT * FROM channel_rotations WHERE channelId=? AND endedAt IS NOT NULL ORDER BY updatedAt DESC,rowid DESC LIMIT 1", id);
@@ -90,7 +107,8 @@ export class ChannelRotation {
   view(id) {
     const c = this.c, mode = c.channel(id).rotationMode, r = this.current(id), last = this.latest(id);
     const runs = eligibleRuns(c, id, c.periods.currentId(id));
-    const members = workload(c, id, runs, mode);
+    const nextAt = this.nextAt(mode, last);
+    const members = workload(c, id, runs, mode, nextAt, last?.seatId);
     if (members.length) {
       const running = checks(c, id).running, tasks = c.tasks.rows(id);
       for (const m of members) m.blocker = rotationBlocker(c, id, m.agentId, running, tasks);
@@ -105,9 +123,11 @@ export class ChannelRotation {
       current.invited = true;
       current.expiresAt = this.invites.expiry(r);
     }
-    return { mode, members, current, last: project(last),
+    const deferred = c.all(`SELECT id,seatId,name,nextName FROM channel_rotations
+      WHERE channelId=? AND endedAt IS NULL AND deferredAt IS NOT NULL ORDER BY deferredAt`, id);
+    return { mode, members, current, deferred, last: project(last),
       completed: c.get("SELECT count(*) AS n FROM channel_rotations WHERE channelId=? AND state='accepted'", id).n,
-      nextAt: this.nextAt(mode, last), stints: rotationStints(c.root) };
+      nextAt, stints: rotationStints(c.root) };
   }
   self(id, agentId) {
     const c = this.c, mode = c.channel(id).rotationMode;
@@ -117,7 +137,9 @@ export class ChannelRotation {
     const counts = c.get("SELECT * FROM rotation_counts WHERE agentId=?", agentId);
     const invited = run.hostKind === "invited";
     const info = { mode, invited, compactions: Math.max(counts?.reported ?? 0, counts?.detected ?? 0), action: null };
-    const r = this.current(id);
+    const r = this.forMember(id, agentId);
+    if (r?.deferredAt != null)
+      return { ...info, ...fields(r), action: "wait", instruction: "This handoff is on hold. Keep the work parked until the Human resumes it." };
     if (r?.fromAgentId === agentId) {
       if (r.state === "requested") return { ...info, ...fields(r), action: "handoff",
         instruction: (r.reason.endsWith(MAX_STINT) ?
@@ -141,12 +163,10 @@ export class ChannelRotation {
   }
   // While leadership is moving, do not temporarily promote a different worker.
   holdingLead(id, seatId) {
-    const r = seatId && this.current(id);
-    return !!r?.handoff && r.seatId === seatId;
+    return !!this.forSeat(id, seatId)?.handoff;
   }
   waiting(id, agentId) {
-    const r = this.current(id);
-    return !!r?.handoff && (r.fromAgentId === agentId || r.toAgentId === agentId);
+    return !!this.forMember(id, agentId)?.handoff;
   }
   active(id, periodId) {
     if (this.stopping || !open(this.c.channel(id)) || !periodId || periodId !== this.c.periods.currentId(id))
@@ -154,23 +174,22 @@ export class ChannelRotation {
   }
   // Only a fresh host start for this exact rotation can fill the temporarily empty seat.
   guardStart(id, seatId, runId) {
-    const r = this.current(id);
-    if (r?.seatId === seatId && (r.state !== "launching" || r.toRunId !== runId))
+    const r = this.forSeat(id, seatId);
+    if (r && (r.state !== "launching" || r.toRunId !== runId))
       conflict("This seat is rotating. Use the rotation controls to resolve it.");
   }
   guardLead(id, seatId) {
-    const r = this.current(id);
-    if (r && (r.seatId === seatId || this.c.channel(id).leadSeatId === r.seatId))
+    if (this.forSeat(id, seatId) || this.forSeat(id, this.c.channel(id).leadSeatId))
       conflict("Finish the rotation before changing this member’s leadership role.");
   }
-  // A failed start consumes no number. Once a seat has rotated, fresh starts
-  // continue its sequence across work periods. An exact resume keeps its number.
+  // Count each new context across work periods, including the first Continue.
+  // A failed start consumes no number. An exact resume keeps its number.
   numberFor(seat, resume = false) {
     const previous = this.c.get(`SELECT a.sessionNumber FROM channel_period_bindings b JOIN agents a ON a.id=b.agentId
-      WHERE b.seatId=? ORDER BY b.grantVersion DESC LIMIT 1`, seat.id);
+      WHERE b.seatId=? ORDER BY b.grantVersion DESC,b.rowid DESC LIMIT 1`, seat.id);
     if (!previous) return 1;
     const n = previous.sessionNumber;
-    return resume || (n === 1 && this.current(seat.channelId)?.seatId !== seat.id) ? n : n + 1;
+    return resume ? n : n + 1;
   }
   launchIdentity(seat, resume = false) {
     const sessionNumber = this.numberFor(seat, resume);
@@ -178,8 +197,9 @@ export class ChannelRotation {
     return { ...seat, name: memberName({ name, sessionNumber }) };
   }
   joined(id, seat, run, agent) {
-    const c = this.c, r = this.current(id);
-    if (!r || r.seatId !== seat.id) return;
+    const c = this.c, r = this.forSeat(id, seat.id);
+    if (!r) return;
+    if (r.deferredAt != null) conflict("This handoff is on hold. Resume it before joining.");
     this.active(id, r.periodId);
     const invited = seat.hostKind === "invited" && run.mode === "invited" && r.state === "inviting";
     if ((!invited && (!["launching", "joining"].includes(r.state) || run.mode !== "terminal")) ||
@@ -221,8 +241,8 @@ export class ChannelRotation {
   repair(id, agentId) {
     const c = this.c;
     c.atomic(() => {
-      // An earlier replacement that never joined must not block this one.
-      this.abandon(id);
+      // A failed replacement is set aside now: a silent member can't wait it out.
+      this.releaseStalled(id, true);
       const periodId = c.periods.currentId(id);
       const member = c.agent(id, agentId);
       this.request(id, periodId, agentId, unresponsive);
@@ -238,13 +258,48 @@ export class ChannelRotation {
       c.event(id, "rotation.parked", fields(r), agentId);
     });
   }
-  // Ends a failed replacement whose successor never joined, so it stops holding the
-  // period's one rotation slot. With a seat, ends that seat's unjoined rotation.
-  abandon(id, seatId) {
-    const r = this.current(id);
-    if (!r || r.toAgentId || (seatId ? r.seatId !== seatId : r.state !== "failed")) return false;
-    this.cancel(r);
+  // Starts a replacement that ran out of quota before joining again, with the same
+  // saved handoff, so its tasks still pass to it. Returns null when the seat has no
+  // such handoff, false while the retry couldn't work yet, and true once queued.
+  // Nothing is closed while it has to wait.
+  async relaunch(id, seatId, runId) {
+    const c = this.c, r = this.forSeat(id, seatId);
+    if (!r?.handoff) return null;
+    const active = this.current(id);
+    if (r.toAgentId || r.toRunId !== runId || this.stopping || this.jobs.has(id) || active && active.id !== r.id ||
+        !open(c.channel(id)) || r.periodId !== c.periods.currentId(id) || rotationBlocker(c, id, r.fromAgentId) ||
+        !hasPeer(eligibleRuns(c, id, r.periodId), seatId)) return false;
+    // Take the one rotation slot before the exit is awaited.
+    c.run("UPDATE channel_rotations SET deferredAt=NULL,state='failed',error=?,updatedAt=? WHERE id=?",
+      "The replacement ran out of quota before joining.", c.now(), r.id);
+    const exit = await c.terminalHost.close(id, seatId, runId);
+    if (exit?.launchId !== runId || exit.status !== "exited") return false;
+    c.atomic(() => this.requeue(this.current(id), null));
     return true;
+  }
+  // Puts a failed replacement back in line, keeping its handoff.
+  requeue(r, actor) {
+    const c = this.c, id = r.channelId, seat = c.seats.get(id, r.seatId);
+    if (seat.agentId && seat.agentId !== r.fromAgentId || seat.version !== r.seatVersion || seat.retiredAt != null)
+      conflict("The seat changed. Review the team before starting anyone.");
+    if (!seat.agentId && c.launch.liveRun(r.seatId)) conflict("Confirm the previous terminal exited first.");
+    const nextName = this.launchIdentity(seat).name;
+    c.run("UPDATE channel_rotations SET state='parked',error=NULL,toAgentId=NULL,toRunId=NULL,nextName=?,updatedAt=? WHERE id=?", nextName, c.now(), r.id);
+    c.event(id, "rotation.retry", fields(r), actor);
+  }
+  // A failed launch or stalled takeover must not tie up the team. Keep the
+  // seat, handoff and ownership guards intact, including for an ambiguous exit.
+  releaseStalled(id, failedNow = false) {
+    const c = this.c, r = this.current(id);
+    if (!r || this.stopping || !open(c.channel(id)) ||
+        !(r.state === "failed" || r.state === "accepting" && r.error) ||
+        c.now() - r.updatedAt < ATTENTION_AFTER && !(failedNow && r.state === "failed")) return;
+    if (!r.handoff) return this.cancel(r);
+    // With no other pair to rotate, leave the recovery controls in place.
+    const others = eligibleRuns(c, id, r.periodId).filter(m => m.seatId !== r.seatId);
+    if (!others.some(m => !m.invited && hasPeer(others, m.seatId))) return;
+    c.run("UPDATE channel_rotations SET deferredAt=? WHERE id=?", c.now(), r.id);
+    c.event(id, "rotation.attention", { ...fields(r), error: "Handoff held for review. Other seats can rotate." });
   }
   command(id, agent, input) {
     const c = this.c, { action, periodId, rotationId } = input;
@@ -257,6 +312,16 @@ export class ChannelRotation {
           c.run("UPDATE channels SET rotationMode=? WHERE id=?", mode, id);
           c.event(id, "rotation.configured", { mode }, "human");
           if (mode === "manual" && r?.state === "requested" && r.reason !== manualRequest) this.cancel(r);
+        } else if (action === "resume") {
+          this.active(id, periodId);
+          if (r || this.jobs.has(id)) conflict("Wait for the active rotation to finish.");
+          if (typeof rotationId !== "string") conflict("Choose a held handoff.");
+          const held = c.get("SELECT * FROM channel_rotations WHERE id=? AND periodId=? AND endedAt IS NULL AND deferredAt IS NOT NULL",
+            rotationId, periodId);
+          if (!held) conflict("This handoff is no longer on hold.");
+          c.run("UPDATE channel_rotations SET deferredAt=NULL,updatedAt=? WHERE id=?", c.now(), held.id);
+          if (held.state === "accepting") c.event(id, "rotation.takeover", fields(held), "human", held.toAgentId);
+          else c.event(id, "rotation.retry", fields(held), "human");
         } else if (action === "request") {
           this.request(id, periodId, input.agentId, manualRequest);
         } else {
@@ -272,13 +337,7 @@ export class ChannelRotation {
             if (c.seats.get(id, r.seatId).hostKind === "invited")
               conflict("Cancel this request and check the invited member before trying again.");
             if (r.state !== "failed" || !r.handoff || this.jobs.has(id)) conflict("This rotation cannot be retried yet.");
-            const seat = c.seats.get(id, r.seatId);
-            if (seat.agentId && seat.agentId !== r.fromAgentId || seat.version !== r.seatVersion || seat.retiredAt != null)
-              conflict("The seat changed. Review the team before starting anyone.");
-            if (!seat.agentId && c.launch.liveRun(r.seatId)) conflict("Confirm the previous terminal exited first.");
-            const nextName = this.launchIdentity(seat).name;
-            c.run("UPDATE channel_rotations SET state='parked',error=NULL,toAgentId=NULL,toRunId=NULL,nextName=?,updatedAt=? WHERE id=?", nextName, c.now(), r.id);
-            c.event(id, "rotation.retry", fields(r), "human");
+            this.requeue(r, "human");
           } else if (action === "remind" && ["requested", "accepting"].includes(r.state)) {
             this.active(id, periodId);
             c.event(id, r.state === "requested" ? "rotation.requested" : "rotation.takeover",
@@ -341,16 +400,16 @@ export class ChannelRotation {
   }
   schedule(id) {
     const c = this.c, ch = c.channel(id);
-    const held = this.current(id);
-    // A replacement that failed to join blocks everyone else only for so long.
-    if (!this.stopping && held?.state === "failed" && c.now() - held.updatedAt >= ATTENTION_AFTER) this.abandon(id);
+    this.releaseStalled(id);
     if (this.stopping || !open(ch) || ch.rotationMode === "manual" || this.current(id)) return;
     const periodId = c.periods.currentId(id);
-    if (!periodId || c.now() < this.nextAt(ch.rotationMode, this.latest(id))) return;
+    if (!periodId) return;
+    const last = this.latest(id), nextAt = this.nextAt(ch.rotationMode, last);
     const runs = eligibleRuns(c, id, periodId);
     if (runs.length < 2) return;
-    const selected = workload(c, id, runs, ch.rotationMode).sort(dueFirst)
-      .find((m) => !m.invited && hasPeer(runs, m.seatId) && m.reason && !rotationBlocker(c, id, m.agentId) && !c.limits?.view(m.seatId) &&
+    const selected = workload(c, id, runs, ch.rotationMode, nextAt, last?.seatId).sort(dueFirst)
+      .find((m) => m.eligibleAt != null && m.eligibleAt <= c.now() &&
+        hasPeer(runs, m.seatId) && m.reason && !rotationBlocker(c, id, m.agentId) && !c.limits?.view(m.seatId) &&
         !c.get(`SELECT 1 FROM channel_rotations r JOIN agents a ON a.id=r.fromAgentId
           WHERE r.periodId=? AND a.id=? AND r.state='cancelled' AND r.error IS NOT NULL AND r.endedAt>=a.lastSeen`, periodId, m.agentId));
     if (selected) this.request(id, periodId, selected.agentId, selected.reason);
@@ -389,14 +448,16 @@ export class ChannelRotation {
       return;
     }
     if (elapsed < REMIND_AFTER || r.error) return;
-    // A session on its maximum stint may take as long as its current task needs.
-    if (r.state === "requested" && r.reason.endsWith(MAX_STINT)) return;
+    // A responsive member can finish its current task. A silent member must
+    // not reserve the queue forever merely because its stint elapsed.
+    if (r.state === "requested" && r.reason.endsWith(MAX_STINT) &&
+        c.now() - c.agent(id, r.fromAgentId).lastSeen <= 300000) return;
     if (elapsed >= ATTENTION_AFTER) {
       const asking = r.state === "requested";
       const error = asking ? "No handoff after 20 minutes. The original member still owns its tasks." :
         "Takeover has waited 20 minutes. Inspect the replacement or close it and retry. Assignments remain reserved.";
       c.run("UPDATE channel_rotations SET error=? WHERE id=?", error, r.id);
-      if (asking && r.reason !== manualRequest) this.cancel(r);
+      if (asking && (r.reason !== manualRequest || run.mode === "terminal")) this.cancel(r);
       else c.event(id, "rotation.attention", { ...fields(r), error });
       return;
     }
@@ -456,6 +517,7 @@ export class ChannelRotation {
       if (seat.hostKind === "invited") {
         if (seat.agentId !== r.fromAgentId || seat.version !== r.seatVersion)
           this.failRotation(r, "The invited member left or changed. Cancel the handoff and review the team.");
+        c.atomic(() => this.releaseStalled(id));
         return;
       }
       if (r.state === "parked") {
@@ -467,7 +529,7 @@ export class ChannelRotation {
         this.failRotation(r, "The previous rotation was interrupted. Check the terminal before retrying.");
       } else if (["requested", "joining", "accepting"].includes(r.state)) {
         const runId = r.state === "requested" ? r.fromRunId : r.toRunId;
-        const run = c.get("SELECT state,claimExpiresAt FROM channel_seat_runs WHERE id=?", runId);
+        const run = c.get("SELECT state,claimExpiresAt,mode FROM channel_seat_runs WHERE id=?", runId);
         const host = c.terminalHost.get(id, r.seatId);
         if (!run || !["starting", "joined"].includes(run.state) || host?.launchId !== runId || !["starting", "running"].includes(host.status))
           this.failRotation(r, "The expected session is no longer running. Inspect its terminal before continuing.");
@@ -475,17 +537,22 @@ export class ChannelRotation {
           this.failRotation(r, "The seat changed. Cancel this request and review the team.");
         else c.atomic(() => this.checkDeadline(r, run));
       }
+      // Run the timeout even if nobody sends a new compaction report.
+      c.atomic(() => this.releaseStalled(id));
       return;
     }
     if (ch.rotationMode === "manual") return;
     const periodId = c.periods.currentId(id), runs = eligibleRuns(c, id, periodId);
-    if (runs.length < 2) return;
     for (const run of runs) {
       if (this.stopping) return;
       if (run.invited || !run.nativeSessionId) continue;
       const value = await this.counter.sample({ engine: run.engine, sessionName: run.nativeSessionId });
       if (this.stopping || !c.get("SELECT 1 FROM channels WHERE id=?", id) || c.periods.currentId(id) !== periodId ||
           !open(c.channel(id)) || c.channel(id).rotationMode === "manual" || this.current(id)) return;
+      if (["codex", "claude"].includes(run.engine)) {
+        this.tracking.set(run.agentId, value == null ? "unavailable" : "automatic");
+        if (this.tracking.size > 512) this.tracking.delete(this.tracking.keys().next().value);
+      }
       if (value != null && value !== run.detected && c.periods.grant(id, run.agentId)) this.record(run.agentId, value, "detected");
     }
     c.atomic(() => this.schedule(id));

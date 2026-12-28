@@ -356,6 +356,7 @@ test("Stop now closes an assembled team's managed coordinator and Continue start
   assert.equal(starts, 2);
   const next = c.agent(id, c.channel(id).orchestratorId);
   assert.notEqual(next.id, first.id);
+  assert.equal(next.sessionNumber, first.sessionNumber + 1);
   assert.equal(c.seats.seatId(next.id), seatId);
   assert.ok(!c.history(id, next).events.some((e) => e.id === dm.id));
 });

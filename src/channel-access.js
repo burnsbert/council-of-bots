@@ -4,6 +4,7 @@ import { join, resolve, isAbsolute } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loopbackUrl } from "./notification-adapters.js";
+import { channelNamePlatform } from "./channel-names.js";
 
 const cli = fileURLToPath(new URL("../bin/council-of-bots.js", import.meta.url));
 export const channelRequestCommand = () => `${JSON.stringify(process.execPath)} ${JSON.stringify(cli)} channel-request`;
@@ -31,6 +32,21 @@ function protect(value, decrypt = false) {
 }
 // Join files and session-access files share one protection (decision af7cacf0).
 export const protectSecret = (value) => protect(value);
+
+// This helper runs inside the member's CLI. Never infer a thread from the
+// Council server's environment, a shared folder, or the latest transcript.
+export function claimSession(input, env = process.env) {
+  for (const value of [input.sessionName, input.sessionId]) {
+    if (value == null) continue;
+    if (typeof value !== "string") throw new Error("Session ID must be text");
+    if (value.trim()) return value;
+  }
+  const platform = channelNamePlatform(input.engine);
+  const id = platform === "codex" ? env.CODEX_THREAD_ID :
+    platform === "claude" ? env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID :
+    platform === "antigravity" ? env.ANTIGRAVITY_CONVERSATION_ID : null;
+  return /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id || "") ? id : undefined;
+}
 // The one-time seat claim (team-setup-contract.md section 5). The helper only
 // reads the join file: a sandboxed agent can't write to COUNCIL_HOME, so the
 // server writes the member's session-access file and deletes the join file.
@@ -42,7 +58,8 @@ export async function claimSeat(input) {
   const claim = data.protection === "dpapi-current-user" ? await protect(data.claim, true) : process.platform !== "win32" && data.protection === "owner-only-file" ? data.claim : null;
   if (typeof claim !== "string" || !/^[a-f0-9]{64}$/.test(claim)) throw new Error("Invalid protected join claim");
   const body = { startId: data.startId, claim, actualCwd: input.actualCwd ?? process.cwd() };
-  for (const field of ["engine", "model", "effort", "sessionName", "sessionId"]) if (input[field] != null) body[field] = input[field];
+  for (const field of ["engine", "model", "effort"]) if (input[field] != null) body[field] = input[field];
+  body.sessionName = claimSession(input);
   const response = await fetch(`${data.channelUrl}/seats/${data.seatId}/claim`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(30000),
   });

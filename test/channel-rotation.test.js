@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Channels } from "../src/channels.js";
 import { ChannelTerminalHost } from "../src/channel-terminal-host.js";
+import { ChannelRotation } from "../src/channel-rotation.js";
 import { initialContext } from "../src/channel-access.js";
 import { workBrief } from "../src/work-brief.js";
 import { recordCheck } from "../src/work-control.js";
@@ -13,6 +14,7 @@ import { readUnread } from "../src/channel-read-link.js";
 import { mentionsName } from "../src/channel-notifications.js";
 import { recipientOptions, recipientSelection, rosterAgents } from "../web/channels.js";
 import { saveSettings, DEFAULT_MIN_STINT_MINUTES } from "../src/settings.js";
+import { memberTiming, parked, seatRotation } from "../web/work-rotation.js";
 
 // Sessions this old may rotate on a schedule. Most tests start with them aged.
 const settle = (c) => c.run("UPDATE agents SET joinedAt=joinedAt-?", DEFAULT_MIN_STINT_MINUTES * 60000);
@@ -80,6 +82,148 @@ async function fixture(t, count = 3, { aged = true } = {}) {
   return { c, id, host, periodId, members, seats, starts, closes, claim, current, view, self, human, post, report, park, accept, advance };
 }
 
+test("upgrading the rotation table preserves the pending handoff and still enforces one active rotation", async t => {
+  const { c, members: [, worker], current, report, park, view } = await fixture(t);
+  report(worker, 2);
+  park(worker);
+  const before = current();
+  await c.rotation.close();
+  c.db.exec(`DROP INDEX one_active_rotation;
+    DROP INDEX one_pending_transfer;
+    ALTER TABLE channel_rotations DROP COLUMN deferredAt;
+    CREATE UNIQUE INDEX one_rotation_per_period ON channel_rotations(periodId) WHERE endedAt IS NULL;`);
+  c.rotation = new ChannelRotation(c);
+  assert.equal(current().id, before.id);
+  assert.equal(current().handoff, before.handoff);
+  assert.deepEqual(view().deferred, []);
+  assert.throws(() => c.run(`INSERT INTO channel_rotations(id,channelId,periodId,seatId,seatVersion,name,nextName,fromAgentId,
+    fromRunId,reason,state,requestedAt,updatedAt) SELECT 'another',channelId,periodId,'other',seatVersion,name,nextName,
+    fromAgentId,fromRunId,reason,state,requestedAt,updatedAt FROM channel_rotations`), /UNIQUE constraint failed.*periodId/);
+});
+
+test("overdue seats go oldest first, bypassing the gap only for another overdue member", async t => {
+  const { c, id, members, seats, current, report, park, advance, claim, accept, view } = await fixture(t, 4, { aged: false });
+  const [lead, oldest, second, busy] = members;
+  saveSettings(c.root, { minStintMinutes: 10, maxStintMinutes: 60 });
+  for (const [agent, minutes] of [[oldest, 75], [second, 63], [busy, 35]])
+    c.run("UPDATE agents SET joinedAt=joinedAt-? WHERE id=?", minutes * 60000, agent.id);
+  c.rotation.record(busy.id, 9, "reported");
+  report(second, 3);
+  assert.equal(current().fromAgentId, oldest.id);
+  park(oldest);
+  await advance();
+  const fresh = claim(seats[1]);
+  accept(fresh);
+  await advance();
+  assert.equal(current().fromAgentId, second.id);
+  assert.equal(view().members.find(m => m.agentId === busy.id).eligibleAt, view().nextAt);
+  park(second);
+  await advance();
+  const other = claim(seats[2]);
+  accept(other);
+  await advance(15 * 60000 - 1, [lead, fresh, other, busy]);
+  assert.equal(current(), undefined);
+  await advance(1);
+  assert.equal(current().fromAgentId, busy.id);
+  assert.equal(c.rotation.view(id).completed, 2);
+});
+
+test("a stalled takeover holds only its seat and resumes with the same assignments and successor", async t => {
+  const { c, id, members: [lead, worker, other], seats, current, view, self, report, human, park, advance, claim, accept, closes } = await fixture(t);
+  const task = c.tasks.create(id, null, { title: "Fix import", assigneeId: worker.id, writeScopes: ["src/import.js"] });
+  c.tasks.update(id, task.id, worker, { action: "accept", version: task.version });
+  report(worker, 2);
+  park(worker);
+  await advance();
+  const fresh = claim(seats[1]), held = current();
+  report(other, 2);
+  await advance(20 * 60000, [lead, other]);
+  assert.equal(current(), undefined);
+  assert.deepEqual(view().deferred.map(r => r.id), [held.id]);
+  assert.equal(self(fresh).action, "wait");
+  assert.equal(c.rotation.waiting(id, fresh.id), true);
+  assert.equal(c.tasks.get(id, task.id).assigneeId, worker.id);
+  assert.match(workBrief(c, id, lead).next, /reserved/);
+  assert.ok(!view().members.some(m => m.seatId === seats[1].id));
+  assert.throws(() => c.rotation.guardStart(id, seats[1].id, randomUUID()), { status: 409 });
+  assert.throws(() => accept(fresh), { status: 409 });
+  await advance();
+  assert.equal(current().fromAgentId, other.id);
+  assert.ok(parked(seatRotation(view(), seats[1].id)));
+  assert.equal(seatRotation(view(), seats[2].id).state, "requested");
+  assert.equal(seatRotation(view(), seats[0].id), null);
+  assert.throws(() => human("resume", { rotationId: held.id }), { status: 409 });
+  human("cancel");
+  human("resume", { rotationId: held.id });
+  assert.equal(current().toAgentId, fresh.id);
+  assert.equal(parked(seatRotation(view(), seats[1].id)), false);
+  assert.equal(self(fresh).handoff.summary, "private rotation note");
+  accept(fresh);
+  assert.equal(c.tasks.get(id, task.id).assigneeId, fresh.id);
+  assert.equal(view().deferred.length, 0);
+  assert.equal(view().completed, 1);
+  assert.equal(closes.length, 1);
+});
+
+test("a silent member past maximum stint cannot block a different overdue member", async t => {
+  const { c, members: [lead, worker, other], current, advance, view, closes } = await fixture(t);
+  saveSettings(c.root, { minStintMinutes: 10, maxStintMinutes: 60 });
+  await advance();
+  assert.equal(current().fromAgentId, worker.id);
+  await advance(20 * 60000, [lead, other]);
+  assert.equal(current(), undefined);
+  assert.equal(view().members.find(m => m.agentId === worker.id).eligibleAt, view().nextAt);
+  await advance();
+  assert.equal(current().fromAgentId, other.id);
+  assert.deepEqual(closes, []);
+});
+
+test("a failed launch releases the queue on a timer without losing the handoff or closing an unconfirmed terminal", async t => {
+  const { c, members: [lead, worker, other], current, view, report, human, park, advance, closes } = await fixture(t);
+  report(worker, 2);
+  park(worker);
+  const tools = c.launch.tools;
+  c.launch.tools = async () => ({ executable: null });
+  await advance();
+  assert.equal(current().state, "failed");
+  const failed = current();
+  c.launch.tools = tools;
+  await advance(20 * 60000, [lead, other]);
+  assert.equal(current(), undefined);
+  assert.equal(view().deferred[0].id, failed.id);
+  report(other, 2);
+  assert.equal(current().fromAgentId, other.id);
+  human("cancel");
+  human("resume", { rotationId: failed.id });
+  assert.equal(current().handoff, failed.handoff);
+  human("retry");
+  assert.equal(current().state, "parked");
+  assert.deepEqual(closes, []);
+});
+
+test("an exact late identity and a hosted Claude launch restore counts without mistaking missing data for zero", async t => {
+  const { c, id, members: [lead, worker, other], view, advance } = await fixture(t);
+  const session = randomUUID();
+  c.run("UPDATE channel_seat_runs SET nativeSessionId=NULL WHERE agentId IN (?,?,?)", lead.id, worker.id, other.id);
+  c.run("UPDATE agents SET sessionName='' WHERE id IN (?,?)", lead.id, worker.id);
+  c.run("UPDATE channel_seats SET engine='claude' WHERE id=?", worker.seatId);
+  c.run("UPDATE channel_seat_runs SET tool='claude',launchProfile=json_set(launchProfile,'$[0]','claude'),requestedNativeId=? WHERE agentId=?", session, worker.id);
+  const sampled = [];
+  c.rotation.counter = { sample: async ({ sessionName, engine }) => { sampled.push([engine, sessionName]); return sessionName === session ? 0 : null; } };
+  await advance();
+  assert.deepEqual(sampled, [["claude", session], ["codex", other.sessionName]]);
+  const [missing, tracked, unavailable] = view().members;
+  assert.equal(missing.tracking, "missing");
+  assert.equal(tracked.tracking, "automatic");
+  assert.equal(unavailable.tracking, "unavailable");
+  assert.match(memberTiming(missing, "balanced", c.now()), /Session ID missing/);
+  assert.match(memberTiming(tracked, "balanced", c.now()), /3 h .*0 compactions .*Due by/);
+  assert.match(memberTiming(unavailable, "balanced", c.now()), /Auto count unavailable/);
+  assert.doesNotMatch(memberTiming(unavailable, "balanced", c.now()), /0 compactions/);
+  assert.equal(view().members.find(m => m.agentId === other.id).signal, null);
+  assert.equal(JSON.stringify(view()).includes(session), false);
+});
+
 test("a mixed team needs a recent invited peer before rotating its hosted lead", async (t) => {
   const { c, id, members: [lead], report, advance, current, park, starts, closes, human } = await fixture(t, 1);
   const invited = c.join(id, { name: "Plato", engine: "claude", invite: c.channel(id).invite, sessionName: randomUUID() }).self;
@@ -103,6 +247,78 @@ test("a mixed team needs a recent invited peer before rotating its hosted lead",
   assert.equal(current().state, "failed");
   assert.deepEqual(closes, []);
   assert.equal(starts.length, 1);
+});
+
+test("repairing a silent member doesn't wait for another seat's failed replacement, which keeps its handoff", async t => {
+  const { c, members: [, worker, other], current, view, report, park, advance } = await fixture(t);
+  report(worker, 2);
+  park(worker);
+  c.launch.tools = async () => ({ executable: null });
+  await advance();
+  const failed = current();
+  assert.equal(failed.state, "failed");
+  c.rotation.repair(c.channel(failed.channelId).id, other.id);
+  assert.equal(current().fromAgentId, other.id);
+  assert.deepEqual(view().deferred.map(r => r.id), [failed.id]);
+});
+
+// A replacement that launched and never joined, as when its tool is out of quota.
+async function unjoined(t) {
+  const x = await fixture(t);
+  const { c, id, members: [, worker], current, report, park, advance } = x;
+  const task = c.tasks.create(id, null, { title: "Fix import", assigneeId: worker.id });
+  c.tasks.update(id, task.id, worker, { action: "accept", version: task.version });
+  report(worker, 2);
+  park(worker);
+  await advance();
+  assert.equal(current().state, "joining", current().error);
+  return { ...x, task, replacement: current() };
+}
+
+for (const held of [false, true])
+  test(`a replacement out of quota is started again with its handoff and tasks (${held ? "held" : "still active"})`, async t => {
+    const { c, id, members: [lead, worker, other], seats, current, view, advance, claim, accept, task, replacement, closes } = await unjoined(t);
+    if (held) {
+      await advance(21 * 60000, [lead, other]);
+      await advance(21 * 60000, [lead, other]);
+      assert.equal(view().deferred.length, 1);
+    }
+    assert.equal(await c.rotation.relaunch(id, seats[1].id, replacement.toRunId), true);
+    assert.equal(closes.length, 2);
+    await advance(2000, [lead, other]);
+    assert.equal(current().state, "joining", current().error);
+    const fresh = claim(seats[1]);
+    assert.ok(fresh.rotation.handoff);
+    accept(fresh);
+    assert.equal(c.tasks.get(id, task.id).assigneeId, fresh.id);
+    assert.notEqual(fresh.id, worker.id);
+  });
+
+test("a quota retry waits, closing nothing, for a free rotation slot and an online teammate", async t => {
+  const { c, id, members: [lead, , other], seats, current, view, report, human, advance, replacement, closes } = await unjoined(t);
+  const retry = () => c.rotation.relaunch(id, seats[1].id, replacement.toRunId);
+  await advance(21 * 60000, [lead, other]);
+  await advance(21 * 60000, [lead, other]);
+  report(other, 2);
+  assert.equal(current().fromAgentId, other.id);
+  assert.equal(await retry(), false, "another rotation holds the slot");
+  human("cancel");
+  c.run("UPDATE agents SET lastSeen=0 WHERE id IN (?,?)", lead.id, other.id);
+  assert.equal(await retry(), false, "nobody is online");
+  assert.equal(closes.length, 1);
+  assert.equal(view().deferred.length, 1);
+  c.run("UPDATE agents SET lastSeen=? WHERE id IN (?,?)", c.now(), lead.id, other.id);
+  assert.equal(await retry(), true);
+});
+
+test("a quota retry doesn't start anyone until the old terminal confirms it exited", async t => {
+  const { c, id, host, seats, current, replacement, starts } = await unjoined(t);
+  const before = starts.length;
+  host.close = async () => ({ launchId: replacement.toRunId, status: "unknown" });
+  assert.equal(await c.rotation.relaunch(id, seats[1].id, replacement.toRunId), false);
+  assert.equal(current().state, "failed");
+  assert.equal(current().handoff, replacement.handoff);
+  assert.equal(starts.length, before);
 });
 
 test("a quintet at the threshold stays staggered for several passes, including the lead", async (t) => {
@@ -433,8 +649,8 @@ test("the original run selects compaction telemetry, a busy member waits and a c
   assert.throws(() => c.seats.update(id, seats[0].id, { action: "edit", version: current().seatVersion, model: "" }), /rotation/);
 });
 
-test("no unconfirmed exit, stale launch or failed replacement can advance the queue", async (t) => {
-  const { c, id, host, members: [lead, worker], seats, starts, current, report, park, human, advance } = await fixture(t);
+test("an unconfirmed exit remains fenced even after releasing the rotation slot", async (t) => {
+  const { c, id, host, members: [lead, worker], seats, starts, current, view, report, park, human, advance } = await fixture(t);
   report(worker, 2);
   park(worker);
   const close = host.close.bind(host);
@@ -449,8 +665,11 @@ test("no unconfirmed exit, stale launch or failed replacement can advance the qu
   report(lead, 6);
   await advance(86400000, [lead]);
   assert.equal(starts.length, 3);
-  assert.equal(current().fromAgentId, worker.id);
+  assert.equal(current(), undefined);
+  assert.equal(view().deferred[0].seatId, seats[1].id);
   await assert.rejects(c.launch.reserve(id, seats[1].id, { requestId: randomUUID() }), /rotating/);
+  human("resume", { rotationId: view().deferred[0].id });
+  assert.equal(current().fromAgentId, worker.id);
   host.close = close;
   await close(id, seats[1].id, starts[1]);
   host.start = () => { throw Error("fixture start failed"); };

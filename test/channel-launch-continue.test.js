@@ -11,7 +11,22 @@ const noRealTools = {
   catalog: { list: async () => realToolReached("tool catalog"), resolve: async () => realToolReached("tool catalog"), public: (engines) => engines },
   sessionFactory: () => realToolReached("agent session factory"),
 };
-import { claimSeat } from "../src/channel-access.js";
+import { claimSeat, claimSession } from "../src/channel-access.js";
+
+// These tests may run inside an agent session, whose own ID a blank claim would pick up.
+for (const name of ["CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"]) delete process.env[name];
+
+test("the join helper selects only the calling engine's exact session, with explicit identity first", () => {
+  const env = { CODEX_THREAD_ID: "00000000-0000-0000-0000-000000000001",
+    CLAUDE_CODE_SESSION_ID: "00000000-0000-0000-0000-000000000002",
+    ANTIGRAVITY_CONVERSATION_ID: "00000000-0000-0000-0000-000000000003" };
+  assert.equal(claimSession({ engine: "Codex CLI" }, env), env.CODEX_THREAD_ID);
+  assert.equal(claimSession({ engine: "Claude Code", sessionName: " " }, env), env.CLAUDE_CODE_SESSION_ID);
+  assert.equal(claimSession({ engine: "agy" }, env), env.ANTIGRAVITY_CONVERSATION_ID);
+  assert.equal(claimSession({ engine: "codex", sessionId: "explicit" }, env), "explicit");
+  assert.equal(claimSession({ engine: "codex" }, { CODEX_THREAD_ID: "latest" }), undefined);
+  assert.equal(claimSession({ engine: "other" }, env), undefined);
+});
 
 // Continue for Council-started seats (team-setup-contract.md section 8). Tools and
 // the terminal host are fakes: no agent CLI runs here.
@@ -92,7 +107,10 @@ test("a terminal seat whose process exited is started again on Continue, resumin
   assert.equal(first.mode, "terminal");
   const sessionId = started[0].argv[started[0].argv.indexOf("--session-id") + 1];
   const run = c.get("SELECT * FROM channel_seat_runs WHERE id=?", first.startId);
-  await claim(run, sessionId);
+  const initial = await claim(run, "");
+  assert.equal(initial.self.sessionName, sessionId, "a blank claim preserves Claude's launch ID");
+  assert.equal(c.get("SELECT nativeSessionId FROM channel_seat_runs WHERE id=?", run.id).nativeSessionId, sessionId);
+  assert.equal(initial.self.name, "Ada");
   c.terminalHost.emit("exit", { channelId: c.get("SELECT channelId FROM channel_seats WHERE id=?", seat.id).channelId, seatId: seat.id, launchId: first.startId, code: 0, at: c.now(), status: "exited" });
   c.run("UPDATE channel_seat_runs SET processStatus='exited' WHERE id=?", first.startId);
   await resume(await stop());
@@ -101,8 +119,24 @@ test("a terminal seat whose process exited is started again on Continue, resumin
   assert.equal(started.length, 2);
   assert.equal(started[1].launchId, again.id);
   assert.deepEqual(started[1].argv.slice(-3, -1), ["--resume", sessionId]);
-  await claim(again, sessionId);
+  assert.equal((await claim(again, sessionId)).self.name, "Ada", "an exact resume keeps its number");
   assert.equal(attempt().confirmedMode, "resume");
+});
+
+test("a resume request alone cannot prove the same context returned on Continue", async (t) => {
+  const { c, id, seat, stop, resume, attempt, launched, claim, call } = await fixture(t, { terminal: true });
+  const first = (await call("/seats/start", { requestId: "s1", seatIds: [seat.id] })).data.results[0];
+  const run = c.get("SELECT * FROM channel_seat_runs WHERE id=?", first.startId);
+  await claim(run, "");
+  c.terminalHost.emit("exit", { channelId: id, seatId: seat.id, launchId: run.id, code: 0, at: c.now(), status: "exited" });
+  c.run("UPDATE channel_seat_runs SET processStatus='exited' WHERE id=?", run.id);
+  await resume(await stop());
+  const again = await launched();
+  assert.equal(again.launchMode, "resume");
+  const fresh = await claim(again, "");
+  assert.equal(fresh.self.sessionName, "");
+  assert.equal(attempt().confirmedMode, "fresh_context");
+  assert.equal(fresh.self.name, "Ada-2");
 });
 
 test("a seat whose process may still be running is unavailable until its exit is confirmed", async (t) => {
@@ -126,7 +160,7 @@ test("pressing Start on a seat with an open Continue attempt answers that attemp
   assert.equal(pressed.mode, "manual", JSON.stringify(pressed));
   const run = c.get("SELECT * FROM channel_seat_runs WHERE id=?", pressed.startId);
   assert.equal(run.attemptId, attempt().id);
-  await claim(run, "ada-2");
+  assert.equal((await claim(run, "ada-2")).self.name, "Ada-2");
   assert.equal(attempt().outcome, "confirmed");
 });
 
@@ -179,7 +213,8 @@ test("an invited member whose own session is gone is replaced on Continue by a C
   assert.notEqual(c.agent(id, old.self.id).leftAt, null, "the old membership left so the new session takes its name");
   const fresh = "9b1d6a3c-0f8e-4f0a-9d55-6f1e2b3c4d5e";
   const joined = await claimSeat({ joinFile: c.launch.joinFile(run.id), engine: "claude", sessionName: fresh, actualCwd: c.seats.get(id, seatId).cwd });
-  assert.equal(joined.self.name, "Zed");
+  assert.equal(joined.self.name, "Zed-2");
+  assert.equal(joined.self.baseName, "Zed");
   assert.equal(c.get("SELECT outcome FROM channel_reconnects WHERE id=?", attempt.id).outcome, "confirmed");
   const [previous] = joined.catchUp.previousSessions;
   assert.equal(previous.sessionId, oldSession);

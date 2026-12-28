@@ -94,7 +94,8 @@ test("a revived orchestrator has the same setup, takes the role, and sees its pr
 
   const revived = await sessions.revive(id, first.id);
   assert.equal(channels.channel(id).orchestratorId, revived.id);
-  assert.equal(revived.name, "Orchestrator");
+  assert.equal(revived.name, "Orchestrator-2");
+  assert.equal(revived.baseName, "Orchestrator");
   assert.equal(revived.revivedFrom, first.id);
   const [before, after] = launched.map((s) => s.config);
   assert.deepEqual([after.engine, after.model, after.effort], [before.engine, before.model, before.effort]);

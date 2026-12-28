@@ -1,4 +1,5 @@
 import { createWorkDesk } from "./work-desk.js";
+import { seatRotation, parked } from "./work-rotation.js";
 import { briefPrompt, createWorkHome, nameHint, validBrief } from "./work-home.js";
 import { parseRoleList, validateRoles } from "./work-roles.js";
 export { parseRoleList, validateRoles };
@@ -717,7 +718,7 @@ export function createChannelUI({
       endedAt: channel.endedAt,
       archived: channel.archived,
       role: channel.orchestratorId,
-      rotation: [state.rotation?.current?.seatId, state.rotation?.current?.state],
+      rotation: [state.rotation?.current?.seatId, state.rotation?.current?.state, state.rotation?.deferred?.map(r => r.seatId)],
       kind: state.orchestratorKind,
       lead: channel.leadSeatId,
       period: channel.currentPeriodId,
@@ -1017,14 +1018,13 @@ export function createChannelUI({
   function renderRecipients() {
     if (!state) return;
     const { channel, agents } = state;
-    const r = state.rotation?.current;
-    const parked = r?.handoff && r.state !== "accepting" ? r.seatId : null;
+    const leadRotation = seatRotation(state.rotation, channel.leadSeatId);
     const recipients = channel.stoppedAt || channel.stoppingAt ? agents :
-      agents.filter((a) => state.seats.some((s) => s.agentId === a.id && s.id !== parked));
+      agents.filter((a) => state.seats.some((s) => s.agentId === a.id && !parked(seatRotation(state.rotation, s.id))));
     const options = recipientOptions(recipients, channel.orchestratorId);
     selection = recipientSelection(options, channel, selection, chosenRecipient, drafts.get(current)?.to);
     // Do not turn a lead DM into a broadcast while the member is parked.
-    const rotatingLead = channel.leadSeatId && channel.leadSeatId === r?.seatId && (parked || !channel.orchestratorId);
+    const rotatingLead = leadRotation && (parked(leadRotation) || !channel.orchestratorId);
     if (rotatingLead && !selection.chosen && !drafts.has(current)) selection.value = "";
     const to = $("channel-to");
     to.replaceChildren(...options.map((o) => new Option(o.label, o.value)));
@@ -1045,7 +1045,7 @@ export function createChannelUI({
       const old = draft && state.agents.find((a) => a.id === draft.to);
       const next = old?.seatId && state.agents.find((a) => a.seatId === old.seatId && !a.leftAt && a.sessionNumber > old.sessionNumber);
       $("channel-dm-note").textContent = next ? `${next.name} replaced ${old.name}. Choose a recipient for this draft.` :
-        old && !old.leftAt && old.seatId === state.rotation?.current?.seatId ? `${old.name} is parked. Wait or choose a recipient.` :
+        old && !old.leftAt && seatRotation(state.rotation, old.seatId) ? `${old.name} is parked. Wait or choose a recipient.` :
         draft?.to === "" ? "Choose who should receive this draft." :
         draft ? "Recipient left. Choose who should receive this draft." : "Lead is rotating. Wait or choose a recipient.";
       return;
